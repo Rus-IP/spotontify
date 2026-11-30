@@ -59,7 +59,7 @@ static const CGFloat kVolumeLift = 10;
 static NSString *const kConnectSymbol = @"airplayaudio", *const kQueueSymbol = @"list.bullet";
 
 static char kEncoreKey;
-static char kConnectKey, kShareKey, kTrimmerKey, kSharedByKey, kQueueKey, kQueueIconKey, kLyricsGlyphKey, kReachKey, kRowKey;
+static char kConnectKey, kShareKey, kTrimmerKey, kSharedByKey, kQueueKey, kQueueIconKey, kLyricsGlyphKey, kReachKey, kRowKey, kGlyphRowYKey;
 static __weak SGRGlyphButton *sg_lyricsGlyph;
 
 // The view the footer's stack view arranges around `view`.
@@ -444,13 +444,34 @@ void SGRPlayerLowerRow(UIView *row) {
     });
 }
 
+// Vertical midpoint of the footer's glyph row in `host.bounds`, preferring the first visible, non-zero-height anchor
+// among queue, Connect's glyph, and Connect so off-window layouts and hidden queues never drop Lyrics onto the AI bar
+// or y = 0.
+static CGFloat glyphRowYIn(UIView *host, UIView *queue, UIView *glyph, UIView *connect, CGFloat fallback) {
+    UIView *anchors[3] = {queue, glyph, connect};
+    for (NSUInteger i = 0; i < 3; i++) {
+        UIView *anchor = anchors[i];
+        if (anchor && [anchor isDescendantOfView:host] && SGShownUnder(anchor, host) && anchor.bounds.size.height >= 1) {
+            return round([anchor convertPoint:CGPointMake(CGRectGetMidX(anchor.bounds), CGRectGetMidY(anchor.bounds)) toView:host].y);
+        }
+    }
+    return fallback;
+}
+
+CGFloat SGRPlayerGlyphRowY(UIView *row) {
+    if (!row) return 0;
+    NSNumber *stored = objc_getAssociatedObject(row, &kGlyphRowYKey);
+    return stored ? (CGFloat)stored.doubleValue : CGRectGetMidY(row.bounds);
+}
+
 %hook _TtC20NowPlaying_ModesImpl18FooterElementsUnit
 - (void)viewDidLayoutSubviews {
     %orig;
     UIView *host = ((UIViewController *)self).viewIfLoaded;
     if (!host) return;
     // The unit lays out before its row does, and the moves are measured from where the row put things.
-    [SGFindRemembered(host, &kRowKey, ^BOOL(UIView *v) { return SGIsRow(v); }) layoutIfNeeded];
+    // Match horizontal stacks only so an outer vertical stack (glyph row + AI prompt bar) does not mask the button row.
+    [SGFindRemembered(host, &kRowKey, ^BOOL(UIView *v) { return SGIsRow(v) && ((UIStackView *)v).axis == UILayoutConstraintAxisHorizontal; }) layoutIfNeeded];
     CGFloat width = host.bounds.size.width, middleY = CGRectGetMidY(host.bounds);
     BOOL rtl = host.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
 
@@ -478,9 +499,10 @@ void SGRPlayerLowerRow(UIView *row) {
     CGFloat queueFrom = SGRPlayerTranslateArranged(arrangedAround(queue, host), queue, CGPointMake(CGRectGetMidX(queue.bounds), CGRectGetMidY(queue.bounds)), host, round(width * (rtl ? kLeading : kTrailing)));
 
     // Lyrics on the line of Spotify's own glyphs, not the unit's middle: with Spotify's AI prompt bar on the player
-    // (Labs > Agent button) the unit is taller than the row and its middle falls on the bar. The queue's arranged view
-    // is moved sideways only, so its middle is the row's.
-    CGFloat rowY = queue.window ? round([queue convertPoint:CGPointMake(CGRectGetMidX(queue.bounds), CGRectGetMidY(queue.bounds)) toView:host].y) : middleY;
+    // (Labs > Agent button) the unit is taller than the row and its middle falls on the bar. The glyphs' arranged
+    // views are moved sideways only, so their middle is the row's.
+    CGFloat rowY = glyphRowYIn(host, queue, glyph, connect, middleY);
+    objc_setAssociatedObject(host, &kGlyphRowYKey, @(rowY), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     SGRGlyphButton *lyrics = SGRPlayerLyricsGlyphIn(host);
     lyrics.bounds = CGRectMake(0, 0, 44, 44);
     lyrics.center = CGPointMake(round(width * (rtl ? kTrailing : kLeading)), rowY);

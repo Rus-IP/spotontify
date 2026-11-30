@@ -46,9 +46,11 @@ static const CGFloat kGlyphMaxWidth = 30;
 // 874), so the row's middle sat 83pt up, well clear of the home indicator, and the controls crowded it.
 // The Music app keeps that row just over the home indicator: its middle this far above the safe area's
 // bottom, and never less than kRowMinBottom above the screen's on a phone without a home indicator.
-static const CGFloat kRowAboveSafeArea = 20, kRowMinBottom = 34;
-// The controls follow a share of the row's move when nothing stands between them, so the gaps above
-// and below them even out instead of all the room opening under them.
+// A taller footer (e.g. with Spotify's AI prompt bar) keeps at least kFooterMinBottomEdge above the screen edge.
+static const CGFloat kRowAboveSafeArea = 20, kRowMinBottom = 34, kFooterMinBottomEdge = 12;
+// Half the footer glyphs' height, matching PlayerVolume.m's kGlyphsHalf.
+static const CGFloat kFooterGlyphsHalf = 14;
+// Fallback controls follow ratio when no DurationElementUnit sits above the controls (e.g. AI DJ).
 static const CGFloat kControlsShare = 0.3;
 // The volume row's sides, the player's own margin.
 static const CGFloat kVolumeMargin = 24;
@@ -391,6 +393,37 @@ static UIView *rowAbove(UIView *row) {
     return best;
 }
 
+// The duration unit straight above `above` in `stack`, found regardless of alpha so lyrics auto-hide does not shift
+// the controls while fading. Returns nil for players without a duration unit above controls (e.g. AI DJ).
+static UIView *durationAbove(UIView *above) {
+    UIView *best = nil;
+    CGFloat top = above.center.y - above.bounds.size.height / 2, bestBottom = -CGFLOAT_MAX;
+    for (UIView *sibling in above.superview.subviews) {
+        if (sibling == above || sibling.hidden || sibling.bounds.size.height < 1) continue;
+        if (!SGClassNamed(unitOf(sibling).class, @"DurationElement")) continue;
+        CGFloat bottom = sibling.center.y + sibling.bounds.size.height / 2;
+        if (bottom <= top + 1 && bottom > bestBottom) {
+            best = sibling;
+            bestBottom = bottom;
+        }
+    }
+    return best;
+}
+
+// Vertical offset for `above` (PlaybackControls) when no volume row sits between it and `row`: centers it midway
+// between the bottom of the duration unit and the top of the footer glyphs (`SGRPlayerGlyphRowY(row) - kFooterGlyphsHalf`),
+// falling back to `round(move * kControlsShare)` when no duration unit sits above it.
+static CGFloat controlsFollowOffset(UIView *stack, UIView *above, UIView *row, CGFloat move) {
+    if (!above) return 0;
+    UIView *upper = durationAbove(above);
+    if (!upper) return round(move * kControlsShare);
+    CGFloat topEdge = upper.center.y + upper.bounds.size.height / 2;
+    CGFloat glyphMidY = [row convertPoint:CGPointMake(CGRectGetMidX(row.bounds), SGRPlayerGlyphRowY(row)) toView:stack].y;
+    CGFloat bottomEdge = glyphMidY - kFooterGlyphsHalf;
+    if (bottomEdge <= topEdge) return 0;
+    return MAX(0, round((topEdge + bottomEdge) / 2 - above.center.y));
+}
+
 void SGRPlayerLowerRow(UIView *row) {
     UIView *stack = row.superview, *player = stack.superview;
     UIWindow *window = row.window;
@@ -399,7 +432,9 @@ void SGRPlayerLowerRow(UIView *row) {
     CGFloat middle = [stack convertPoint:row.center toView:player].y;
     CGFloat height = player.bounds.size.height;
     CGFloat target = height - MAX(window.safeAreaInsets.bottom + kRowAboveSafeArea, kRowMinBottom);
-    CGFloat move = MAX(0, round(target - middle));
+    CGFloat bottom = middle + row.bounds.size.height / 2;
+    CGFloat maxMove = MAX(0, round((height - kFooterMinBottomEdge) - bottom));
+    CGFloat move = MIN(MAX(0, round(target - middle)), maxMove);
     CGAffineTransform down = CGAffineTransformMakeTranslation(0, move);
     if (!CGAffineTransformEqualToTransform(row.transform, down)) row.transform = down;
 
@@ -408,17 +443,16 @@ void SGRPlayerLowerRow(UIView *row) {
     // The ordinary player's controls unit, or the AI DJ's head unit (DJPlayer.x), which holds the same buttons.
     Class unit = unitOf(above).class;
     BOOL controls = SGClassNamed(unit, @"PlaybackControlsElementsUnit") || SGClassNamed(unit, @"DJMHeadUnitViewController");
-    // With the volume row, the controls stay where Spotify put them and the row takes the room the footer leaves.
-    // The volume row is placed against the controls where they would stand for it; one that does not show leaves them
-    // following the footer as they do without it.
+    // With the volume row, the controls lift slightly and the row takes the room the footer leaves.
+    // Without it (or when it does not fit), the controls center between the duration unit and the footer glyphs.
     BOOL volume = SGRPlayerVolumeOn() && controls;
-    CGFloat share = volume ? 0 : kControlsShare, lift = volume ? kVolumeLift : 0;
-    CGAffineTransform follow = CGAffineTransformMakeTranslation(0, controls ? round(move * share) - lift : 0);
+    CGFloat controlsOffset = volume ? -kVolumeLift : (controls ? controlsFollowOffset(stack, above, row, move) : 0);
+    CGAffineTransform follow = CGAffineTransformMakeTranslation(0, controls ? controlsOffset : 0);
     if (above && controls && !CGAffineTransformEqualToTransform(above.transform, follow)) above.transform = follow;
     SGRPlayerPaintCover(stack);
     if (volume && !SGRPlayerPlaceVolume(stack, above, row, kVolumeMargin)) {
-        share = kControlsShare;
-        follow = CGAffineTransformMakeTranslation(0, round(move * share));
+        controlsOffset = controlsFollowOffset(stack, above, row, move);
+        follow = CGAffineTransformMakeTranslation(0, controlsOffset);
         if (!CGAffineTransformEqualToTransform(above.transform, follow)) above.transform = follow;
     } else if (!volume) {
         SGRPlayerPlaceVolume(stack, nil, row, kVolumeMargin);
@@ -440,7 +474,7 @@ void SGRPlayerLowerRow(UIView *row) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         SGLog(@"redesign player: footer row from %.0f to %.0f of %.0f (safe area %.0f), controls %@ %.0f, volume %@", middle, middle + move, height,
-              window.safeAreaInsets.bottom, controls ? @"follow" : @"stay", controls ? round(move * share) : 0, SGRPlayerVolumeOn() ? @"on" : @"off");
+              window.safeAreaInsets.bottom, controls ? @"follow" : @"stay", controls ? controlsOffset : 0, SGRPlayerVolumeOn() ? @"on" : @"off");
     });
 }
 

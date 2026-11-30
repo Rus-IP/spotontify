@@ -1885,7 +1885,7 @@ static BOOL linesSeek(SGRKaraokeView *lyrics) {
         check(@"hidden queue falls back to connect", fabs(hiddenQueueY - connectMidY) <= 1,
               [NSString stringWithFormat:@"lyrics y %.0f vs connect glyph y %.0f", hiddenQueueY, connectMidY]);
 
-        // 4. With Volume ON, SGRVolumeRow clears the glyph row (rowY - 14) instead of middleY.
+        // 4. With Volume ON: SGRVolumeRow clears the glyph row, and cramped fallback centers controls.
         if (SGRPlayerVolumeOn()) {
             UIView *volumeRow = nil;
             Class volClass = NSClassFromString(@"SGRVolumeRow");
@@ -1894,10 +1894,59 @@ static BOOL linesSeek(SGRKaraokeView *lyrics) {
             CGFloat glyphTop = glyphMidYInStack - 14;
             check(@"volume clears footer glyphs", volumeRow && volumeRow.alpha > 0.99 && CGRectGetMaxY(volumeRow.frame) <= glyphTop + 1,
                   [NSString stringWithFormat:@"volume maxY %.1f vs glyphTop %.1f (alpha %.2f)", CGRectGetMaxY(volumeRow.frame), glyphTop, volumeRow.alpha]);
+
+            // 5. Cramped volume fallback hides SGRVolumeRow and centers controls (not left at -kVolumeLift).
+            UIView *controlsView = controlsUnit.view, *durationView = durationUnit.view;
+            UIView *playBtn = findId(controlsView, @"SPTNowPlayingPlayButton");
+            CGPoint savedBottomCenter = bottom.center;
+            CGRect savedPlayFrame = playBtn.frame;
+            // Push bottom down so footerView has move == 0 and extend play button down so room < 19.2pt.
+            bottom.center = CGPointMake(savedBottomCenter.x, savedBottomCenter.y + 60);
+            playBtn.frame = CGRectMake(savedPlayFrame.origin.x, savedPlayFrame.origin.y, savedPlayFrame.size.width, 74);
+            [footer viewDidLayoutSubviews];
+            CGFloat crampedDurBottom = CGRectGetMaxY([durationView convertRect:durationView.bounds toView:bottom]);
+            CGFloat crampedGlyphTop = [footerView convertPoint:CGPointMake(CGRectGetMidX(footerView.bounds), SGRPlayerGlyphRowY(footerView)) toView:bottom].y - 14;
+            CGFloat crampedCtrlMid = CGRectGetMidY([controlsView convertRect:controlsView.bounds toView:bottom]);
+            CGFloat expectedMid = (crampedDurBottom + crampedGlyphTop) / 2;
+            check(@"cramped volume fallback centers controls", volumeRow && volumeRow.alpha < 0.01 && controlsView.transform.ty >= 0 && fabs(crampedCtrlMid - expectedMid) <= 1,
+                  [NSString stringWithFormat:@"vol alpha %.2f, ctrl ty %.1f, ctrlMid %.1f vs expected %.1f", volumeRow.alpha, controlsView.transform.ty, crampedCtrlMid, expectedMid]);
+            playBtn.frame = savedPlayFrame;
+            bottom.center = savedBottomCenter;
+            [footer viewDidLayoutSubviews];
+        } else {
+            // 4. Volume OFF centers PlaybackControls equally between Duration and glyph row (gap 1 == gap 2).
+            UIView *controlsView = controlsUnit.view, *durationView = durationUnit.view;
+            CGFloat durBottom = CGRectGetMaxY([durationView convertRect:durationView.bounds toView:bottom]);
+            CGFloat glyphTop = [footerView convertPoint:CGPointMake(CGRectGetMidX(footerView.bounds), SGRPlayerGlyphRowY(footerView)) toView:bottom].y - 14;
+            CGFloat ctrlMid = CGRectGetMidY([controlsView convertRect:controlsView.bounds toView:bottom]);
+            CGFloat gapAbove = ctrlMid - durBottom, gapBelow = glyphTop - ctrlMid;
+            check(@"volume off centers controls equally", fabs(gapAbove - gapBelow) <= 1,
+                  [NSString stringWithFormat:@"gapAbove %.1f vs gapBelow %.1f", gapAbove, gapBelow]);
+
+            // 5. Tall footer bottom stays at least 12pt on screen.
+            CGFloat drawnBottom = CGRectGetMaxY([footerView convertRect:footerView.bounds toView:self->_host]);
+            CGFloat maxAllowed = self->_host.bounds.size.height - 12;
+            check(@"bottom stays at least 12pt on screen", drawnBottom <= maxAllowed + 0.5,
+                  [NSString stringWithFormat:@"bottom %.1f vs max %.1f of %.1f", drawnBottom, maxAllowed, self->_host.bounds.size.height]);
+
+            // 6. Standard 44pt footer regression check (no agent bar).
+            UIStackView *outerStack = (UIStackView *)innerRow.superview;
+            UIView *agentPill = outerStack.arrangedSubviews.lastObject;
+            agentPill.hidden = YES;
+            footerView.transform = CGAffineTransformIdentity;
+            footerView.bounds = CGRectMake(0, 0, footerView.bounds.size.width, 44);
+            footerView.center = CGPointMake(footerView.center.x, 192 + 22);
+            outerStack.frame = CGRectMake(12, 0, footerView.bounds.size.width - 24, 44);
+            [outerStack layoutIfNeeded];
+            [footer viewDidLayoutSubviews];
+            CGFloat target = self->_host.bounds.size.height - MAX(self.window.safeAreaInsets.bottom + 20, 34);
+            CGFloat stdBottom = CGRectGetMaxY([footerView convertRect:footerView.bounds toView:self->_host]);
+            CGFloat stdGlyphTop = [footerView convertPoint:CGPointMake(CGRectGetMidX(footerView.bounds), SGRPlayerGlyphRowY(footerView)) toView:bottom].y - 14;
+            CGFloat stdCtrlMid = CGRectGetMidY([controlsView convertRect:controlsView.bounds toView:bottom]);
+            check(@"standard 44pt footer regression", fabs(stdBottom - (target + 22)) <= 1 && fabs((stdCtrlMid - durBottom) - (stdGlyphTop - stdCtrlMid)) <= 1,
+                  [NSString stringWithFormat:@"bottom %.1f vs %.1f, gaps %.1f/%.1f", stdBottom, target + 22, stdCtrlMid - durBottom, stdGlyphTop - stdCtrlMid]);
         }
 
-        (void)controlsUnit;
-        (void)durationUnit;
         NSLog(@"[harness] agentbar checks: %lu of %lu right -- %@", (unsigned long)right, (unsigned long)checks, right == checks ? @"PASS" : @"FAIL");
     });
 }

@@ -119,6 +119,13 @@ come late, out of order, or not at all.
   seeks for is seeked directly after a second, and that the slider lets go once the position is there. The
   log ends with `seek checks: n of 9 right -- PASS` or `FAIL`.
 
+- `agentbar` is a tall `FooterElementsUnit` with Spotify's AI prompt bar below the glyph row inside an outer
+  vertical `UIStackView` (`PlayerFooter.x`, `PlayerVolume.m`). Run with `HARNESS_AGENT_VOLUME=1` (default) to
+  check off-window pre-layout, inner horizontal stack layout, hidden-queue fallback to Connect, `SGRVolumeRow`
+  clearance above the glyph row, and cramped-volume fallback centering `PlaybackControls` (5 checks), and with
+  `HARNESS_AGENT_VOLUME=0` to check equal vertical gaps above and below `PlaybackControls`, the 12 pt bottom
+  screen clamp, and standard 44 pt footer regression (6 checks). The log ends with `agentbar checks: n of m right -- PASS` or `FAIL`.
+
 `HARNESS_VOLUME=0` leaves out the volume row that the phone has and the tree does not.
 
 A screen recording is the way to see a move:

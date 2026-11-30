@@ -550,6 +550,7 @@ static void loadLyrics(void) {
         [footerView addSubview:footerStack];
 
         UIStackView *footerRow = [UIStackView new];
+        footerRow.translatesAutoresizingMaskIntoConstraints = NO;
         footerRow.axis = UILayoutConstraintAxisHorizontal;
         footerRow.alignment = UIStackViewAlignmentCenter;
         footerRow.distribution = UIStackViewDistributionEqualSpacing;
@@ -557,6 +558,7 @@ static void loadLyrics(void) {
         [footerStack addArrangedSubview:footerRow];
 
         UIView *connect = [UIView new];
+        connect.translatesAutoresizingMaskIntoConstraints = NO;
         [connect.widthAnchor constraintEqualToConstant:153.67].active = YES;
         [connect.heightAnchor constraintEqualToConstant:36].active = YES;
         UIView *connectHolder = box(connect, UIView.class, CGRectMake(0, 0, 153.67, 36), @"Components.ConnectButtonOutputSwitcher");
@@ -567,19 +569,24 @@ static void loadLyrics(void) {
         [footerRow addArrangedSubview:connect];
 
         UIView *share = glyphButton(footerRow, CGRectMake(0, 0, 44, 44), @"square.and.arrow.up", @"ShareButtonNowPlayingView");
+        share.translatesAutoresizingMaskIntoConstraints = NO;
         [share.widthAnchor constraintEqualToConstant:44].active = YES;
         [share.heightAnchor constraintEqualToConstant:44].active = YES;
         [footerRow addArrangedSubview:share];
 
         UIView *queue = glyphButton(footerRow, CGRectMake(0, 0, 47, 32), @"list.bullet", @"QueueButtonNowPlaying");
+        queue.translatesAutoresizingMaskIntoConstraints = NO;
         [queue.widthAnchor constraintEqualToConstant:47].active = YES;
         [queue.heightAnchor constraintEqualToConstant:32].active = YES;
         [footerRow addArrangedSubview:queue];
 
         UIView *agentPill = [UIView new];
+        agentPill.translatesAutoresizingMaskIntoConstraints = NO;
         agentPill.backgroundColor = [UIColor colorWithWhite:1 alpha:0.12];
         agentPill.layer.cornerRadius = 22;
-        [agentPill.heightAnchor constraintEqualToConstant:44].active = YES;
+        NSLayoutConstraint *pillHeight = [agentPill.heightAnchor constraintEqualToConstant:44];
+        pillHeight.priority = UILayoutPriorityDefaultHigh;
+        pillHeight.active = YES;
         [footerStack addArrangedSubview:agentPill];
         [footerStack layoutIfNeeded];
     } else {
@@ -1837,6 +1844,7 @@ static BOOL linesSeek(SGRKaraokeView *lyrics) {
     }
     UIView *footerView = footer.view, *bottom = footerView.superview;
     UIView *(^findId)(UIView *, NSString *) = ^UIView *(UIView *root, NSString *ident) {
+        if (!root) return nil;
         NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
         while (q.count) {
             UIView *v = q.firstObject;
@@ -1870,11 +1878,13 @@ static BOOL linesSeek(SGRKaraokeView *lyrics) {
         check(@"off-window pre-layout", fabs(offWindowY - queueMidY) <= 1 && fabs(storedOffWindowY - queueMidY) <= 1,
               [NSString stringWithFormat:@"lyrics y %.0f, stored %.0f, expected %.0f", offWindowY, storedOffWindowY, queueMidY]);
 
-        // 2. Inner horizontal UIStackView is laid out even inside an outer vertical UIStackView.
+        // 2. Both the outer vertical UIStackView and inner horizontal UIStackView are laid out cleanly.
+        UIStackView *outerStack = (UIStackView *)innerRow.superview;
+        [outerStack setNeedsLayout];
         [innerRow setNeedsLayout];
         [footer viewDidLayoutSubviews];
-        check(@"horizontal row laid out inside vertical stack", fabs(lyrics.center.y - queueMidY) <= 1,
-              [NSString stringWithFormat:@"lyrics y %.0f vs queue y %.0f (unit mid %.0f)", lyrics.center.y, queueMidY, CGRectGetMidY(footerView.bounds)]);
+        check(@"horizontal row laid out inside vertical stack", ![outerStack.layer needsLayout] && ![innerRow.layer needsLayout] && fabs(lyrics.center.y - queueMidY) <= 1,
+              [NSString stringWithFormat:@"outerDirty %d, innerDirty %d, lyrics y %.0f vs queue y %.0f", [outerStack.layer needsLayout], [innerRow.layer needsLayout], lyrics.center.y, queueMidY]);
 
         // 3. Hidden queue falls back to Connect's glyph rather than y=0 or middleY.
         queue.hidden = YES;
@@ -1930,9 +1940,9 @@ static BOOL linesSeek(SGRKaraokeView *lyrics) {
                   [NSString stringWithFormat:@"bottom %.1f vs max %.1f of %.1f", drawnBottom, maxAllowed, self->_host.bounds.size.height]);
 
             // 6. Standard 44pt footer regression check (no agent bar).
-            UIStackView *outerStack = (UIStackView *)innerRow.superview;
             UIView *agentPill = outerStack.arrangedSubviews.lastObject;
-            agentPill.hidden = YES;
+            [outerStack removeArrangedSubview:agentPill];
+            [agentPill removeFromSuperview];
             footerView.transform = CGAffineTransformIdentity;
             footerView.bounds = CGRectMake(0, 0, footerView.bounds.size.width, 44);
             footerView.center = CGPointMake(footerView.center.x, 192 + 22);
@@ -1994,6 +2004,8 @@ __attribute__((constructor(101))) static void sgr_harnessDefaults(void) {
         const char *agentVol = getenv("HARNESS_AGENT_VOLUME");
         BOOL volOn = !(agentVol && agentVol[0] == '0');
         [NSUserDefaults.standardUserDefaults setBool:volOn forKey:SGRKeyPlayerVolume];
+    } else {
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:SGRKeyPlayerVolume];
     }
     // Animated artwork, its clip served by the picture server to the shared session too.
     if ([scenario() isEqualToString:@"visualiser"]) [NSUserDefaults.standardUserDefaults setInteger:4 forKey:@"spotifyglass.redesign.player.background"];

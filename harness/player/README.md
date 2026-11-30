@@ -121,7 +121,7 @@ come late, out of order, or not at all.
 
 - `agentbar` is a tall `FooterElementsUnit` with Spotify's AI prompt bar below the glyph row inside an outer
   vertical `UIStackView` (`PlayerFooter.x`, `PlayerVolume.m`). Run with `HARNESS_AGENT_VOLUME=1` (default) to
-  check off-window pre-layout, inner horizontal stack layout, hidden-queue fallback to Connect, `SGRVolumeRow`
+  check off-window pre-layout, outer vertical and inner horizontal stack layout, hidden-queue fallback to Connect, `SGRVolumeRow`
   clearance above the glyph row, and cramped-volume fallback centering `PlaybackControls` (5 checks), and with
   `HARNESS_AGENT_VOLUME=0` to check equal vertical gaps above and below `PlaybackControls`, the 12 pt bottom
   screen clamp, and standard 44 pt footer regression (6 checks). The log ends with `agentbar checks: n of m right -- PASS` or `FAIL`.

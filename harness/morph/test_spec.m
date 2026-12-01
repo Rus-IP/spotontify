@@ -91,6 +91,33 @@ static void test_spring_parameters(void) {
     CHECK_NEAR(SGRMorphSpringValueAt(open, 0.215), 0.9693, 0.01, "p(0.215)");
     CHECK(SGRMorphSpringValueAt(open, 0.36) > 0.99, "p(0.36) > 0.99");
 
+    // Verify closed-form SGRMorphSpringPeakOvershoot matches dense numerical sampling within 1e-5
+    // across underdamped, critically damped, and overdamped springs.
+    struct { CGFloat r; CGFloat z; CGFloat v0; } peakCases[] = {
+        { 0.31, 0.78, 0.0 },
+        { 0.31, 0.78, 5.0 },
+        { 0.31, 0.78, 30.0 },
+        { 0.32, 0.88, 0.0 },
+        { 0.32, 0.88, 30.0 },
+        { 0.30, 1.00, 0.0 },
+        { 0.30, 1.00, 30.0 },
+        { 0.30, 1.25, 0.0 },
+        { 0.30, 1.25, 40.0 },
+        { 0.30, 1.25, 60.0 },
+    };
+    for (size_t c = 0; c < sizeof(peakCases) / sizeof(peakCases[0]); c++) {
+        SGRMorphSpringParams sp = SGRMorphSpringMake(peakCases[c].r, peakCases[c].z, peakCases[c].v0, 0.5);
+        CGFloat analyticPeak = SGRMorphSpringPeakOvershoot(sp);
+        CGFloat numericPeak = 0.0;
+        for (int i = 1; i <= 20000; i++) {
+            CGFloat overVal = SGRMorphSpringValueAt(sp, i * 0.0001) - 1.0;
+            if (overVal > numericPeak) numericPeak = overVal;
+        }
+        CHECK_NEAR(analyticPeak, numericPeak, 1e-5,
+                   "closed-form peak overshoot (r=%.2f z=%.2f v0=%.1f)",
+                   (double)peakCases[c].r, (double)peakCases[c].z, (double)peakCases[c].v0);
+    }
+
     // Verify critically damped and overdamped branches also behave cleanly.
     SGRMorphSpringParams crit = SGRMorphSpringMake(0.30, 1.0, 0.0, 0.40);
     CHECK_NEAR(SGRMorphSpringValueAt(crit, 0.0), 0.0, 1e-9, "crit p(0)");
@@ -132,6 +159,20 @@ static void test_spatial_to_wallclock_conversion(void) {
     SGRMorphKeyframeRange wallClose = SGRMorphWallClockToRelativeTime(SGRMorphCloseBarWindowSec(), 1.0);
     CHECK_NEAR(wallClose.relativeStart, 0.10, 1e-6, "close bar wall start");
     CHECK_NEAR(wallClose.relativeDuration, 0.12, 1e-6, "close bar wall dur");
+
+    SGRMorphWindow closeScrim = SGRMorphCloseScrimWindowSec();
+    CHECK_NEAR(closeScrim.start, 0.00, 1e-6, "close scrim start");
+    CHECK_NEAR(closeScrim.end, 0.16, 1e-6, "close scrim end");
+    SGRMorphKeyframeRange relCloseScrim = SGRMorphWallClockToRelativeTime(closeScrim, 0.80);
+    CHECK_NEAR(relCloseScrim.relativeStart, 0.00, 1e-6, "close scrim rel start");
+    CHECK_NEAR(relCloseScrim.relativeDuration, 0.20, 1e-6, "close scrim rel dur");
+
+    SGRMorphWindow closePlayer = SGRMorphClosePlayerWindowSec();
+    CHECK_NEAR(closePlayer.start, 0.00, 1e-6, "close player start");
+    CHECK_NEAR(closePlayer.end, 0.09, 1e-6, "close player end");
+    SGRMorphKeyframeRange relClosePlayer = SGRMorphWallClockToRelativeTime(closePlayer, 0.90);
+    CHECK_NEAR(relClosePlayer.relativeStart, 0.00, 1e-6, "close player rel start");
+    CHECK_NEAR(relClosePlayer.relativeDuration, 0.10, 1e-6, "close player rel dur");
 
     // Mid-drag release at fromP = 0.85: barContent (0.06..0.75) is already past, backdrop (0.75..0.92) is mid-window.
     SGRMorphWindow remBar = SGRMorphRemainingOpenWindow(SGRMorphOpenBarWindow(), 0.85);
@@ -213,10 +254,13 @@ static void test_evaluate_open_expanded_and_compact(void) {
     for (int compact = 0; compact <= 1; compact++) {
         SGRMorphEndpoints ep = makeReferenceEndpoints((BOOL)compact, NO, YES);
 
+        CGRect expectedBarArtworkLocal = CGRectOffset(ep.barArtworkRect, -ep.cardRect.origin.x, -ep.cardRect.origin.y);
+        CGRect expectedPlayerCoverLocal = CGRectOffset(ep.playerCoverRect, -ep.containerBounds.origin.x, -ep.containerBounds.origin.y);
+
         SGRMorphFrameState s0 = SGRMorphEvaluateOpen(ep, 0.0);
         CHECK(CGRectEqualToRect(s0.sheetRect, ep.cardRect), "p=0 sheetRect");
         CHECK_NEAR(s0.sheetCornerRadius, ep.cardRadius, 1e-6, "p=0 sheetCornerRadius");
-        CHECK(CGRectEqualToRect(s0.coverRect, ep.barArtworkRect), "p=0 coverRect");
+        CHECK(CGRectEqualToRect(s0.coverRect, expectedBarArtworkLocal), "p=0 sheet-local coverRect");
         CHECK_NEAR(s0.coverCornerRadius, ep.barArtworkRadius, 1e-6, "p=0 coverRadius");
         CHECK_NEAR(s0.coverAlpha, 1.0, 1e-6, "p=0 coverAlpha");
         CHECK_NEAR(s0.scrimAlpha, 0.0, 1e-6, "p=0 scrim");
@@ -236,18 +280,24 @@ static void test_evaluate_open_expanded_and_compact(void) {
         SGRMorphFrameState s80 = SGRMorphEvaluateOpen(ep, 0.80);
         CHECK(s80.backdropAlpha > 0.0, "p=0.80 backdrop > 0");
         CHECK_NEAR(s80.playerAlpha, 0.0, 1e-6, "p=0.80 player == 0 (backdrop leads player)");
-        CHECK(s80.coverRect.origin.y > 108.0, "p=0.80 cover clears header on 428x926");
+        CHECK(s80.sheetRect.origin.y + s80.coverRect.origin.y > 108.0, "p=0.80 cover clears header in container space");
+        CHECK(s80.coverRect.origin.y > 100.0 && s80.coverRect.origin.y < ep.playerCoverRect.origin.y,
+              "p=0.80 sheet-local coverRect interpolates cleanly");
         CHECK_NEAR(s80.barContentAlpha, 0.0, 1e-6, "p=0.80 barContent gone");
 
         SGRMorphFrameState s1 = SGRMorphEvaluateOpen(ep, 1.0);
         CHECK(CGRectEqualToRect(s1.sheetRect, ep.containerBounds), "p=1 sheetRect");
         CHECK_NEAR(s1.sheetCornerRadius, ep.screenRadius, 1e-6, "p=1 sheetCornerRadius");
-        CHECK(CGRectEqualToRect(s1.coverRect, ep.playerCoverRect), "p=1 coverRect");
+        CHECK(CGRectEqualToRect(s1.coverRect, expectedPlayerCoverLocal), "p=1 sheet-local coverRect");
         CHECK_NEAR(s1.scrimAlpha, 0.37, 1e-6, "p=1 scrim");
         CHECK_NEAR(s1.barContentAlpha, 0.0, 1e-6, "p=1 barContent");
         CHECK_NEAR(s1.backdropAlpha, 1.0, 1e-6, "p=1 backdrop");
         CHECK_NEAR(s1.playerAlpha, 1.0, 1e-6, "p=1 player");
         CHECK(s1.glassActive == NO, "p=1 glassActive == NO");
+
+        // Consistency: open p=1.0 coverRect matches dragDown fraction=0.0 coverRect.
+        SGRMorphFrameState d0 = SGRMorphEvaluateDragDown(ep, 0.0);
+        CHECK(CGRectEqualToRect(s1.coverRect, d0.coverRect), "open p=1 coverRect == dragDown 0 coverRect");
     }
 
     // Animated artwork fades coverAlpha 1 -> 0 across 0.60..1.00.

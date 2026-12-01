@@ -24,6 +24,8 @@ typedef struct {
     CGFloat relativeDuration;
 } SGRMorphKeyframeRange;
 
+// Geometry endpoints, all expressed in container coordinates (`playerCoverRect` matches
+// container coordinates when `sheetRect == containerBounds`).
 typedef struct {
     CGRect containerBounds;
     CGRect cardRect;
@@ -40,6 +42,9 @@ typedef struct {
     BOOL hasJamStrip;
 } SGRMorphEndpoints;
 
+// Evaluated per-frame visual state:
+// - `sheetRect` is in container coordinates (`sheetView.frame`).
+// - `coverRect` is in sheet-local coordinates (`coverView.frame` inside `sheetView`).
 typedef struct {
     CGRect sheetRect;
     CGFloat sheetCornerRadius;

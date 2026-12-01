@@ -189,39 +189,34 @@ CGFloat SGRMorphSpringValueAt(SGRMorphSpringParams spring, CGFloat t) {
 }
 
 CGFloat SGRMorphSpringPeakOvershoot(SGRMorphSpringParams spring) {
-    static const int kSamples = 1500;
-    static const CGFloat kMaxT = 1.5;
-    CGFloat dt = kMaxT / (CGFloat)kSamples;
+    CGFloat r = (isfinite(spring.response) && spring.response > 1e-4) ? spring.response : 1e-4;
+    CGFloat z = (isfinite(spring.dampingFraction) && spring.dampingFraction >= 0.0) ? spring.dampingFraction : 0.0;
+    CGFloat v0 = isfinite(spring.initialVelocity) ? spring.initialVelocity : 0.0;
+    CGFloat wn = (2.0 * M_PI) / r;
 
-    CGFloat best = 0.0;
-    int bestIndex = 0;
-    for (int i = 1; i <= kSamples; i++) {
-        CGFloat overshoot = SGRMorphSpringValueAt(spring, i * dt) - 1.0;
-        if (overshoot > best) {
-            best = overshoot;
-            bestIndex = i;
-        }
+    CGFloat tPeak = 0.0;
+    if (z < 1.0 - 1e-6) {
+        CGFloat wd = wn * sqrt(1.0 - z * z);
+        CGFloat k = (wn * wn - z * wn * v0) / wd;
+        CGFloat theta = (v0 == 0.0) ? M_PI : (atan2(-v0, k) + M_PI);
+        tPeak = theta / wd;
+    } else if (fabs(z - 1.0) <= 1e-6) {
+        if (v0 <= wn) return 0.0;
+        tPeak = v0 / (wn * (v0 - wn));
+    } else {
+        CGFloat gamma = wn * sqrt(z * z - 1.0);
+        CGFloat r1 = -z * wn + gamma;
+        CGFloat r2 = -z * wn - gamma;
+        CGFloat c1 = (z * wn + gamma - v0) / (2.0 * gamma);
+        CGFloat c2 = 1.0 - c1;
+        if (fabs(c1 * r1) <= 1e-12) return 0.0;
+        CGFloat ratio = -(c2 * r2) / (c1 * r1);
+        if (ratio <= 1.0) return 0.0;
+        tPeak = log(ratio) / (2.0 * gamma);
     }
 
-    if (bestIndex > 0) {
-        CGFloat lo = fmax(0.0, (bestIndex - 1) * dt);
-        CGFloat hi = fmin(kMaxT, (bestIndex + 1) * dt);
-        for (int i = 0; i < 24; i++) {
-            CGFloat m1 = lo + (hi - lo) / 3.0;
-            CGFloat m2 = hi - (hi - lo) / 3.0;
-            CGFloat v1 = SGRMorphSpringValueAt(spring, m1) - 1.0;
-            CGFloat v2 = SGRMorphSpringValueAt(spring, m2) - 1.0;
-            if (v1 < v2) {
-                lo = m1;
-            } else {
-                hi = m2;
-            }
-        }
-        CGFloat refined = SGRMorphSpringValueAt(spring, 0.5 * (lo + hi)) - 1.0;
-        if (refined > best) best = refined;
-    }
-
-    return fmax(0.0, best);
+    if (!isfinite(tPeak) || tPeak <= 0.0) return 0.0;
+    return fmax(0.0, SGRMorphSpringValueAt(spring, tPeak) - 1.0);
 }
 
 CGFloat SGRMorphSpringTimeForProgress(SGRMorphSpringParams spring, CGFloat targetP) {
@@ -327,6 +322,14 @@ CGRect SGRMorphFallbackPlayerCoverRect(CGRect containerBounds,
                       scaledSide);
 }
 
+static inline CGRect SGRMorphBarArtworkLocalRect(SGRMorphEndpoints ep) {
+    return CGRectOffset(ep.barArtworkRect, -ep.cardRect.origin.x, -ep.cardRect.origin.y);
+}
+
+static inline CGRect SGRMorphPlayerCoverLocalRect(SGRMorphEndpoints ep) {
+    return CGRectOffset(ep.playerCoverRect, -ep.containerBounds.origin.x, -ep.containerBounds.origin.y);
+}
+
 SGRMorphFrameState SGRMorphEvaluateOpen(SGRMorphEndpoints ep, CGFloat p) {
     CGFloat t = SGRMorphClamp(p, 0.0, 1.0);
 
@@ -342,10 +345,13 @@ SGRMorphFrameState SGRMorphEvaluateOpen(SGRMorphEndpoints ep, CGFloat p) {
     CGFloat jamAlpha = ep.hasJamStrip ? (1.0 - SGRMorphSmoothstep(jamWin.start, jamWin.end, t)) : 0.0;
     CGFloat coverAlpha = ep.animatedArtwork ? (1.0 - SGRMorphSmoothstep(animWin.start, animWin.end, t)) : 1.0;
 
+    CGRect coverStartLocal = SGRMorphBarArtworkLocalRect(ep);
+    CGRect coverEndLocal = SGRMorphPlayerCoverLocalRect(ep);
+
     return (SGRMorphFrameState){
         .sheetRect = SGRMorphLerpRect(ep.cardRect, ep.containerBounds, t),
         .sheetCornerRadius = SGRMorphLerp(ep.cardRadius, ep.screenRadius, t),
-        .coverRect = SGRMorphLerpRect(ep.barArtworkRect, ep.playerCoverRect, t),
+        .coverRect = SGRMorphLerpRect(coverStartLocal, coverEndLocal, t),
         .coverCornerRadius = SGRMorphLerp(ep.barArtworkRadius, ep.playerCoverRadius, t),
         .coverAlpha = coverAlpha,
         .scrimAlpha = kSGRMorphScrimMaxAlpha * t,
@@ -373,7 +379,7 @@ SGRMorphFrameState SGRMorphEvaluateDragDown(SGRMorphEndpoints ep, CGFloat fracti
     return (SGRMorphFrameState){
         .sheetRect = sheetRect,
         .sheetCornerRadius = radius,
-        .coverRect = ep.playerCoverRect,
+        .coverRect = SGRMorphPlayerCoverLocalRect(ep),
         .coverCornerRadius = ep.playerCoverRadius,
         .coverAlpha = ep.animatedArtwork ? 0.0 : 1.0,
         .scrimAlpha = scrim,

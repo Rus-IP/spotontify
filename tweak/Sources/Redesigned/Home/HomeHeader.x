@@ -21,6 +21,7 @@
 // so it follows the app's language.
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
+#import "Shared/FriendsActivity/FriendsActivity.h"
 #import "Home.h"
 
 // Tries at finding the tab's name before settling for the English one: a miss walks the window.
@@ -252,6 +253,9 @@ static NSArray<UIMenuElement *> *menuElements(void) {
             if (weakShowAll) SGRActivate(weakShowAll);
         }]];
     }
+    [more addObject:[UIAction actionWithTitle:@"Friends Activity" image:[UIImage systemImageNamed:@"person.2"] identifier:nil handler:^(UIAction *a) {
+        SGOpenFriendsActivity(sg_header);
+    }]];
     if (more.count) [elements addObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:more]];
     return elements;
 }

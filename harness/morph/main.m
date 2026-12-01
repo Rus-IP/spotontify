@@ -59,6 +59,7 @@ UIImage *SGRNowPlayingArtwork(NSString **uri, NSString **identity) { return sg_a
 const CGFloat SGRRadiusArtwork = 12;
 BOOL SGRReduceMotion(void) { return NO; }
 BOOL SGRedesignedUI(void) { return YES; }
+BOOL SGRedesignAvailable(void) { return YES; }
 void SGRequireClasses(NSArray *names) {}
 
 BOOL SGUseLegacyGlass(void) { return NO; }

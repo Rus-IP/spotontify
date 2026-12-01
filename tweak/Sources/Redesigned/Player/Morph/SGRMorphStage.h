@@ -37,6 +37,7 @@ NS_ASSUME_NONNULL_BEGIN
            coverRadius:(CGFloat)coverRadius;
 - (void)applySheetHostCenterY:(CGFloat)hostMidY;
 - (void)applySheetCenterY:(CGFloat)sheetMidY coverCenterY:(CGFloat)coverMidY;
+- (void)prepareTopAnchoredClose;
 - (void)retargetFromLiveBar;
 - (void)tearDownCompleted:(BOOL)completed presenting:(BOOL)presenting;
 

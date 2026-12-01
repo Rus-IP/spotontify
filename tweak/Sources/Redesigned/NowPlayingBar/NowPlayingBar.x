@@ -476,6 +476,17 @@ static BOOL edgesTo(UIView *bar, CGRect r, CGPoint origin) {
     return !CGRectIsNull(r) && setEdges(bar, CGRectGetMinX(r) - origin.x, CGRectGetMaxX(r) - origin.x);
 }
 
+// Preserves active plump scale components (a/d) when inline layout updates vertical translation.
+static void setInlineTranslationY(UIView *view, CGFloat targetY) {
+    CGAffineTransform t = view.transform;
+    if (t.b == 0 && t.c == 0 && t.tx == 0 && t.ty == targetY) return;
+    t.b = 0;
+    t.c = 0;
+    t.tx = 0;
+    t.ty = targetY;
+    view.transform = t;
+}
+
 static void placeInline(UIViewController *container) {
     UIView *view = container.view;
     UIView *bar = container.childViewControllers.firstObject.viewIfLoaded;
@@ -499,15 +510,14 @@ static void placeInline(UIViewController *container) {
     if (!edgesTo(bar, slot, origin)) {
         if (sg_inline) tuckExtras(bar, NO);
         sg_inline = nil;
-        if (!CGAffineTransformIsIdentity(view.transform)) view.transform = CGAffineTransformIdentity;
+        setInlineTranslationY(view, 0);
         // Above the bar the card takes the glass row's edges (SGRTabBarGlassRow).
         CGRect row = bar && bar.superview == view ? SGRTabBarGlassRow(view.superview) : CGRectNull;
         if (!edgesTo(bar, row, origin)) restoreEdges(bar);
         if (bar) placeTexts(bar);
         return;
     }
-    CGAffineTransform move = CGAffineTransformMakeTranslation(0, CGRectGetMidY(slot) - origin.y - CGRectGetMidY(track));
-    if (!CGAffineTransformEqualToTransform(view.transform, move)) view.transform = move;
+    setInlineTranslationY(view, CGRectGetMidY(slot) - origin.y - CGRectGetMidY(track));
     tuckExtras(bar, YES);
     sg_inline = view;
     placeTexts(bar);

@@ -112,6 +112,19 @@ static CGFloat SGRMorphLerp(CGFloat a, CGFloat b, CGFloat t) {
     return a + (b - a) * t;
 }
 
+static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable barSource) {
+    if (!container) return CGRectNull;
+    if (barSource) {
+        CGRect s = SGRNowPlayingStripFrameIn(barSource);
+        if (!CGRectIsNull(s)) return [container convertRect:s fromView:barSource];
+    }
+    if (container.window) {
+        CGRect s = SGRNowPlayingStripFrameIn(container.window);
+        if (!CGRectIsNull(s)) return [container convertRect:s fromView:container.window];
+    }
+    return SGRNowPlayingStripFrameIn(container);
+}
+
 @implementation SGRMorphStage {
     __weak UIView *_containerView;
     __weak UIView *_originalSuperview;
@@ -158,11 +171,18 @@ static CGFloat SGRMorphLerp(CGFloat a, CGFloat b, CGFloat t) {
     CGFloat coverScale = SGRPlayerCoverScale();
     if (!isfinite(coverScale) || coverScale <= 0.0) coverScale = 1.0;
 
+    // Position overlay at containerBounds (y = 0) before layoutIfNeeded so safeAreaInsets.top
+    // is active during cold-open cover measurement.
+    _originalOverlayBgColor = CGColorRetain(overlay.layer.backgroundColor);
+    _originalOverlayAutoresizingMask = overlay.autoresizingMask;
+    overlay.autoresizingMask = UIViewAutoresizingNone;
+    overlay.frame = containerBounds;
+
     CGFloat safeTop = container.safeAreaInsets.top;
     CGRect playerCoverRect = SGRMorphResolvePlayerCoverRect(overlay, containerBounds, safeTop, coverScale);
 
     CGFloat stripHeight = SGRNowPlayingStripHeight();
-    CGRect stripRect = (stripHeight > 0.0) ? SGRNowPlayingStripFrameIn(container) : CGRectNull;
+    CGRect stripRect = (stripHeight > 0.0) ? SGRMorphResolveStripFrameIn(container, barSource) : CGRectNull;
     BOOL hasJamStrip = (stripHeight > 0.0 && !CGRectIsNull(stripRect) && !CGRectIsEmpty(stripRect));
 
     _endpoints = (SGRMorphEndpoints){
@@ -227,7 +247,7 @@ static CGFloat SGRMorphLerp(CGFloat a, CGFloat b, CGFloat t) {
     SGShapeGlass(_glassView, _sheetView.layer.cornerRadius, NO);
     [_sheetView addSubview:_glassView];
 
-    _rimView = [[UIView alloc] initWithFrame:_sheetView.bounds];
+    _rimView = [[UIView alloc] initWithFrame:_glassView.contentView.bounds];
     _rimView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _rimView.userInteractionEnabled = NO;
     _rimView.backgroundColor = UIColor.clearColor;
@@ -245,19 +265,17 @@ static CGFloat SGRMorphLerp(CGFloat a, CGFloat b, CGFloat t) {
     [_sheetView addSubview:_backdropFillView];
 
     // 3c. Full-screen player overlay temporarily reparented at unscaled 1.0x, top-anchored at {0, 0}.
-    _originalOverlayBgColor = CGColorRetain(overlay.layer.backgroundColor);
-    _originalOverlayAutoresizingMask = overlay.autoresizingMask;
-    overlay.autoresizingMask = UIViewAutoresizingNone;
     overlay.layer.backgroundColor = NULL;
     overlay.layer.sublayerTransform = CATransform3DIdentity;
     overlay.layer.mask = nil;
     overlay.frame = (CGRect){ CGPointZero, containerBounds.size };
     [_sheetView addSubview:overlay];
 
-    // 3d. Top-pinned mini-player content container cropped strictly to cardRect.
-    _barContentView = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, cardRect.size.width, cardRect.size.height)];
+    // 3d. Top-pinned mini-player content container cropped strictly to cardRect and horizontally centered.
+    CGFloat barOriginX = (_sheetView.bounds.size.width - cardRect.size.width) * 0.5;
+    _barContentView = [[UIView alloc] initWithFrame:CGRectMake(barOriginX, 0.0, cardRect.size.width, cardRect.size.height)];
     _barContentView.clipsToBounds = YES;
-    _barContentView.autoresizingMask = UIViewAutoresizingNone;
+    _barContentView.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
     _barContentView.userInteractionEnabled = NO;
     if (barSnapshot) {
         CGPoint cardOffset = [self _cardOffsetInSnapshot:barSnapshot
@@ -353,6 +371,9 @@ static CGFloat SGRMorphLerp(CGFloat a, CGFloat b, CGFloat t) {
 - (void)applyState:(SGRMorphFrameState)state {
     if (_tornDown) return;
 
+    if (!CGPointEqualToPoint(_sheetView.layer.anchorPoint, CGPointMake(0.5, 0.5))) {
+        _sheetView.layer.anchorPoint = CGPointMake(0.5, 0.5);
+    }
     _sheetPositionHost.frame = _endpoints.containerBounds;
     CGRect localSheetRect = CGRectOffset(state.sheetRect,
                                          -_endpoints.containerBounds.origin.x,
@@ -455,6 +476,13 @@ static CGFloat SGRMorphLerp(CGFloat a, CGFloat b, CGFloat t) {
     _coverView.center = CGPointMake(_coverView.center.x, coverMidY);
 }
 
+- (void)prepareTopAnchoredClose {
+    if (_tornDown) return;
+    CGRect f = _sheetView.frame;
+    _sheetView.layer.anchorPoint = CGPointMake(0.5, 0.0);
+    _sheetView.layer.position = CGPointMake(CGRectGetMidX(f), CGRectGetMinY(f));
+}
+
 - (void)retargetFromLiveBar {
     if (_tornDown) return;
     UIView *container = _containerView;
@@ -466,7 +494,8 @@ static CGFloat SGRMorphLerp(CGFloat a, CGFloat b, CGFloat t) {
     if (!CGRectIsNull(cardRect) && !CGRectIsEmpty(cardRect)) {
         _endpoints.cardRect = cardRect;
         _endpoints.cardRadius = cardRadius;
-        _barContentView.frame = CGRectMake(0.0, 0.0, cardRect.size.width, cardRect.size.height);
+        CGFloat barOriginX = (_sheetView.bounds.size.width - cardRect.size.width) * 0.5;
+        _barContentView.frame = CGRectMake(barOriginX, 0.0, cardRect.size.width, cardRect.size.height);
         UIView *snap = _barSnapshot;
         if (snap && snap.superview == _barContentView) {
             CGPoint cardOffset = [self _cardOffsetInSnapshot:snap
@@ -489,7 +518,7 @@ static CGFloat SGRMorphLerp(CGFloat a, CGFloat b, CGFloat t) {
     }
 
     if (_jamStripView) {
-        CGRect stripRect = (stripHeight > 0.0) ? SGRNowPlayingStripFrameIn(container) : CGRectNull;
+        CGRect stripRect = (stripHeight > 0.0) ? SGRMorphResolveStripFrameIn(container, _barSource) : CGRectNull;
         if (stripHeight > 0.0 && !CGRectIsNull(stripRect) && !CGRectIsEmpty(stripRect)) {
             _jamStripView.frame = stripRect;
             _endpoints.hasJamStrip = YES;

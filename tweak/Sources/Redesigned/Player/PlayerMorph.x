@@ -651,6 +651,24 @@ static void followTransition(id transition, id<UIViewControllerContextTransition
     if (logged++ < 3) SGLog(@"player morph: follows CompactOverlayTransition (%@)", to.isBeingPresented ? @"open" : @"close");
 }
 
+static void prepareForCompactReuse(id transition, id<UIViewControllerContextTransitioning> context) {
+    SGRMorphAnimator *prev = objc_getAssociatedObject(transition, &kMorphAnimatorKey);
+    if (prev && !prev.finalized && prev.transitionContext != context) {
+        [prev invalidateForReuse];
+        objc_setAssociatedObject(transition, &kMorphAnimatorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+static void restoreAbortTakeover(UIView *blocking, UIViewPropertyAnimator *origAnimator) {
+    if (blocking) {
+        blocking.hidden = NO;
+        blocking.alpha = 1.0;
+    }
+    if (origAnimator.state == UIViewAnimatingStateStopped) {
+        [origAnimator finishAnimationAtPosition:UIViewAnimatingPositionEnd];
+    }
+}
+
 static void takeOverCompactTransition(id transition, id<UIViewControllerContextTransitioning> context, BOOL interactive) {
     if (SGRReduceMotion() || !context) return;
     UIView *container = context.containerView;
@@ -716,7 +734,10 @@ static void takeOverCompactTransition(id transition, id<UIViewControllerContextT
                                                         barSnapshot:barSnapshot
                                                           barSource:barSource
                                                          presenting:presenting];
-    if (!stage) return;
+    if (!stage) {
+        restoreAbortTakeover(blocking, origAnimator);
+        return;
+    }
 
     SGRMorphAnimator *morphAnimator = [[SGRMorphAnimator alloc] initWithStage:stage
                                                                    presenting:presenting
@@ -724,6 +745,7 @@ static void takeOverCompactTransition(id transition, id<UIViewControllerContextT
                                                             transitionContext:context];
     if (!setStrongIvarOf(transition, "animator", morphAnimator)) {
         [stage tearDownCompleted:NO presenting:presenting];
+        restoreAbortTakeover(blocking, origAnimator);
         return;
     }
     objc_setAssociatedObject(transition, &kMorphAnimatorKey, morphAnimator, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -744,18 +766,24 @@ static void takeOverCompactTransition(id transition, id<UIViewControllerContextT
 
 %hook _TtC19MainUI_TabBarUIImpl24CompactOverlayTransition
 - (void)animateTransition:(id<UIViewControllerContextTransitioning>)context {
-    if (!SGUseLegacyGlass()) SGRNowPlayingBarPlumpReset();
+    if (!SGBelowiOS26()) {
+        prepareForCompactReuse(self, context);
+        SGRNowPlayingBarPlumpReset();
+    }
     %orig;
-    if (!SGUseLegacyGlass()) {
+    if (!SGBelowiOS26()) {
         takeOverCompactTransition(self, context, NO);
     } else {
         followTransition(self, context);
     }
 }
 - (void)startInteractiveTransition:(id<UIViewControllerContextTransitioning>)context {
-    if (!SGUseLegacyGlass()) SGRNowPlayingBarPlumpReset();
+    if (!SGBelowiOS26()) {
+        prepareForCompactReuse(self, context);
+        SGRNowPlayingBarPlumpReset();
+    }
     %orig;
-    if (!SGUseLegacyGlass()) {
+    if (!SGBelowiOS26()) {
         takeOverCompactTransition(self, context, YES);
     } else {
         followTransition(self, context);

@@ -33,6 +33,7 @@ extern CALayerCornerCurve const kCACornerCurveCircular;
 @property (nonatomic) CGRect bounds;
 @property (nonatomic) CGRect frame;
 @property (nonatomic) CGPoint position;
+@property (nonatomic) CGPoint anchorPoint;
 @property (nonatomic) CGFloat cornerRadius;
 @property (nonatomic, copy, nullable) CALayerCornerCurve cornerCurve;
 @property (nonatomic, nullable) CGColorRef backgroundColor;

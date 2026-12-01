@@ -137,6 +137,7 @@ typedef NSString *UIContentSizeCategory;
 - (void)insertSubview:(UIView *)view belowSubview:(UIView *)siblingSubview;
 - (void)insertSubview:(UIView *)view atIndex:(NSInteger)index;
 - (void)removeFromSuperview;
+- (BOOL)isDescendantOfView:(UIView *)view;
 - (CGRect)convertRect:(CGRect)rect fromView:(nullable UIView *)view;
 - (void)setNeedsLayout;
 - (void)layoutIfNeeded;

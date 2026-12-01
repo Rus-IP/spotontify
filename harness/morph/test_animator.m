@@ -23,6 +23,16 @@ const CATransform3D CATransform3DIdentity = {
 CALayerCornerCurve const kCACornerCurveContinuous = @"continuous";
 CALayerCornerCurve const kCACornerCurveCircular = @"circular";
 
+static NSMutableArray<NSValue *> *gRecordedKeyframes = nil;
+static NSMutableArray<UIViewPropertyAnimator *> *gCreatedAnimators = nil;
+static NSMutableArray<UIView *> *gCenterMutatedViews = nil;
+
+static void resizeSubviews(UIView *parent, CGSize oldSize, CGSize newSize);
+
+@interface CALayer ()
+@property (nonatomic, weak) UIView *owningView;
+@end
+
 @implementation CALayer {
     NSMutableArray<CALayer *> *_sublayersMutable;
     CGColorRef _bgColor;
@@ -34,12 +44,37 @@ CALayerCornerCurve const kCACornerCurveCircular = @"circular";
         _sublayerTransform = CATransform3DIdentity;
         _opacity = 1.0f;
         _cornerCurve = kCACornerCurveCircular;
+        _anchorPoint = CGPointMake(0.5, 0.5);
     }
     return self;
 }
 - (void)dealloc {
     CGColorRelease(_bgColor);
     CGColorRelease(_bdColor);
+}
+- (CGRect)frame {
+    return CGRectMake(_position.x - _anchorPoint.x * _bounds.size.width,
+                      _position.y - _anchorPoint.y * _bounds.size.height,
+                      _bounds.size.width,
+                      _bounds.size.height);
+}
+- (void)setFrame:(CGRect)frame {
+    CGSize oldSize = _bounds.size;
+    _bounds.size = frame.size;
+    _position = CGPointMake(frame.origin.x + _anchorPoint.x * frame.size.width,
+                            frame.origin.y + _anchorPoint.y * frame.size.height);
+    if (_owningView) resizeSubviews(_owningView, oldSize, _bounds.size);
+}
+- (void)setBounds:(CGRect)bounds {
+    CGSize oldSize = _bounds.size;
+    _bounds = bounds;
+    if (_owningView) resizeSubviews(_owningView, oldSize, _bounds.size);
+}
+- (void)setPosition:(CGPoint)position {
+    if (_owningView && gCenterMutatedViews && ![gCenterMutatedViews containsObject:_owningView]) {
+        [gCenterMutatedViews addObject:_owningView];
+    }
+    _position = position;
 }
 - (CGColorRef)backgroundColor { return _bgColor; }
 - (void)setBackgroundColor:(CGColorRef)backgroundColor {
@@ -142,9 +177,28 @@ typedef struct {
     double duration;
 } MockKeyframeEntry;
 
-static NSMutableArray<NSValue *> *gRecordedKeyframes = nil;
-static NSMutableArray<UIViewPropertyAnimator *> *gCreatedAnimators = nil;
-static NSMutableArray<UIView *> *gCenterMutatedViews = nil;
+static void resizeAxis(CGFloat oldParentLen, CGFloat delta,
+                       CGFloat *origin, CGFloat *len,
+                       BOOL flexMin, BOOL flexLen, BOOL flexMax) {
+    if (!flexMin && !flexLen && !flexMax) return;
+    CGFloat minMargin = *origin;
+    CGFloat curLen = *len;
+    CGFloat maxMargin = oldParentLen - (minMargin + curLen);
+    CGFloat totalFlex = (flexMin ? minMargin : 0.0) +
+                        (flexLen ? curLen : 0.0) +
+                        (flexMax ? maxMargin : 0.0);
+    if (totalFlex > 1e-6) {
+        if (flexMin) *origin += delta * (minMargin / totalFlex);
+        if (flexLen) *len += delta * (curLen / totalFlex);
+    } else {
+        int n = (flexMin ? 1 : 0) + (flexLen ? 1 : 0) + (flexMax ? 1 : 0);
+        if (n > 0) {
+            CGFloat share = delta / (CGFloat)n;
+            if (flexMin) *origin += share;
+            if (flexLen) *len += share;
+        }
+    }
+}
 
 static void resizeSubviews(UIView *parent, CGSize oldSize, CGSize newSize) {
     if (!parent.autoresizesSubviews) return;
@@ -155,8 +209,14 @@ static void resizeSubviews(UIView *parent, CGSize oldSize, CGSize newSize) {
         UIViewAutoresizing mask = sub.autoresizingMask;
         if (mask == UIViewAutoresizingNone) continue;
         CGRect f = sub.frame;
-        if (mask & UIViewAutoresizingFlexibleWidth) f.size.width += dw;
-        if (mask & UIViewAutoresizingFlexibleHeight) f.size.height += dh;
+        resizeAxis(oldSize.width, dw, &f.origin.x, &f.size.width,
+                   (mask & UIViewAutoresizingFlexibleLeftMargin) != 0,
+                   (mask & UIViewAutoresizingFlexibleWidth) != 0,
+                   (mask & UIViewAutoresizingFlexibleRightMargin) != 0);
+        resizeAxis(oldSize.height, dh, &f.origin.y, &f.size.height,
+                   (mask & UIViewAutoresizingFlexibleTopMargin) != 0,
+                   (mask & UIViewAutoresizingFlexibleHeight) != 0,
+                   (mask & UIViewAutoresizingFlexibleBottomMargin) != 0);
         sub.frame = f;
     }
 }
@@ -166,21 +226,16 @@ static void resizeSubviews(UIView *parent, CGSize oldSize, CGSize newSize) {
     __weak UIView *_superviewWeak;
     CALayer *_layer;
     UIColor *_backgroundColor;
-    BOOL _hasWindow;
 }
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super init])) {
         _subviewsMutable = [NSMutableArray array];
         _layer = [[CALayer alloc] init];
-        _frame = frame;
-        _bounds = CGRectMake(0, 0, frame.size.width, frame.size.height);
-        _center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
+        _layer.owningView = self;
+        _layer.frame = frame;
         _alpha = 1.0;
         _autoresizesSubviews = YES;
         _userInteractionEnabled = YES;
-        _layer.bounds = _bounds;
-        _layer.frame = _frame;
-        _layer.position = _center;
     }
     return self;
 }
@@ -191,39 +246,17 @@ static void resizeSubviews(UIView *parent, CGSize oldSize, CGSize newSize) {
     if ([self isKindOfClass:UIWindow.class]) return (UIWindow *)self;
     return _superviewWeak.window;
 }
-- (void)setFrame:(CGRect)frame {
-    CGSize oldSize = _bounds.size;
-    _frame = frame;
-    _bounds.size = frame.size;
-    _center = CGPointMake(frame.origin.x + frame.size.width * 0.5,
-                          frame.origin.y + frame.size.height * 0.5);
-    _layer.frame = _frame;
-    _layer.bounds = _bounds;
-    _layer.position = _center;
-    resizeSubviews(self, oldSize, _bounds.size);
-}
-- (void)setBounds:(CGRect)bounds {
-    CGSize oldSize = _bounds.size;
-    _bounds = bounds;
-    _frame = CGRectMake(_center.x - bounds.size.width * 0.5,
-                        _center.y - bounds.size.height * 0.5,
-                        bounds.size.width,
-                        bounds.size.height);
-    _layer.bounds = _bounds;
-    _layer.frame = _frame;
-    resizeSubviews(self, oldSize, _bounds.size);
-}
-- (void)setCenter:(CGPoint)center {
-    if (gCenterMutatedViews && ![gCenterMutatedViews containsObject:self]) {
-        [gCenterMutatedViews addObject:self];
+- (CGRect)frame { return _layer.frame; }
+- (void)setFrame:(CGRect)frame { _layer.frame = frame; }
+- (CGRect)bounds { return _layer.bounds; }
+- (void)setBounds:(CGRect)bounds { _layer.bounds = bounds; }
+- (CGPoint)center { return _layer.position; }
+- (void)setCenter:(CGPoint)center { _layer.position = center; }
+- (BOOL)isDescendantOfView:(UIView *)view {
+    for (UIView *v = self; v; v = v.superview) {
+        if (v == view) return YES;
     }
-    _center = center;
-    _frame = CGRectMake(_center.x - _bounds.size.width * 0.5,
-                        _center.y - _bounds.size.height * 0.5,
-                        _bounds.size.width,
-                        _bounds.size.height);
-    _layer.position = _center;
-    _layer.frame = _frame;
+    return NO;
 }
 - (UIColor *)backgroundColor { return _backgroundColor; }
 - (void)setBackgroundColor:(UIColor *)backgroundColor {
@@ -513,12 +546,16 @@ static CGRect gMockStripRect;
 static SGRArtworkField *gMockPlayerField = nil;
 static UIImage *gMockArtworkImage = nil;
 static BOOL gMockPlayerCoverHidden = NO;
+static __weak UIView *gMockStripView = nil;
+static CGFloat gLastCoverProbeOverlayOriginY = NAN;
 
 static void resetMockEnvironment(BOOL compact, BOOL hasJamStrip) {
     gMockCompact = compact;
     gMockCoverScale = 1.0;
     gMockMotionShowing = NO;
     gMockPlayerCoverHidden = NO;
+    gMockStripView = nil;
+    gLastCoverProbeOverlayOriginY = NAN;
 
     if (compact) {
         gMockCardRect = CGRectMake(82, 838, 264, 48);
@@ -573,10 +610,16 @@ UIImage *SGRNowPlayingArtwork(__unused NSString **trackURI, __unused NSString **
 CGFloat SGRNowPlayingStripHeight(void) {
     return gMockStripHeight;
 }
-CGRect SGRNowPlayingStripFrameIn(__unused UIView *host) {
+CGRect SGRNowPlayingStripFrameIn(UIView *host) {
+    if (gMockStripHeight <= 0.0 || !host) return CGRectNull;
+    if (gMockStripView) {
+        if (![gMockStripView isDescendantOfView:host]) return CGRectNull;
+        return [host convertRect:gMockStripView.bounds fromView:gMockStripView];
+    }
     return gMockStripRect;
 }
-CGRect SGRPlayerCoverFrameIn(__unused UIView *host) {
+CGRect SGRPlayerCoverFrameIn(UIView *host) {
+    gLastCoverProbeOverlayOriginY = host ? host.frame.origin.y : NAN;
     return gMockPlayerCoverRect;
 }
 void SGRPlayerSetCoverHidden(BOOL hidden) {
@@ -748,9 +791,12 @@ static void test_tap_close_dual_spring_gate(void) {
     CHECK([mutated containsObject:stage.sheetView], "sizeAnimator updates sheetView center.x");
     CHECK([mutated containsObject:stage.coverView], "sizeAnimator updates coverView center");
     CHECK([mutated containsObject:stage.sheetPositionHost], "positionAnimator updates sheetPositionHost center.y");
-    CGFloat expectedHostMidY = CGRectGetMidY(container.bounds) + (CGRectGetMidY(gMockCardRect) - CGRectGetMidY(container.bounds));
-    CHECK_NEAR(stage.sheetPositionHost.center.y, expectedHostMidY, 1e-4, "sheetPositionHost lands at card vertical delta");
-    CHECK_NEAR(stage.sheetView.center.y, CGRectGetMidY(container.bounds), 1e-4, "sheetView center.y stays untouched by sizeAnimator (no CALayer.position collision)");
+    CGFloat expectedHostMidY = CGRectGetMidY(container.bounds) + (CGRectGetMinY(gMockCardRect) - CGRectGetMinY(container.bounds));
+    CHECK_NEAR(stage.sheetPositionHost.center.y, expectedHostMidY, 1e-4, "sheetPositionHost lands at card top-edge vertical delta");
+    CHECK_NEAR(stage.sheetView.layer.anchorPoint.y, 0.0, 1e-6, "sheetView top-anchored during close");
+    CHECK_NEAR(stage.sheetView.layer.position.y, CGRectGetMinY(container.bounds), 1e-4, "sheetView position.y stays untouched by sizeAnimator (no CALayer.position collision)");
+    CGRect worldClosedSheet = [container convertRect:stage.sheetView.bounds fromView:stage.sheetView];
+    CHECK(CGRectEqualToRect(worldClosedSheet, gMockCardRect), "top-anchored close lands sheetView exactly on compact cardRect");
 
     UIViewPropertyAnimator *sizeAnim = gCreatedAnimators[0];
     UIViewPropertyAnimator *posAnim = gCreatedAnimators[1];
@@ -1039,16 +1085,83 @@ static void test_rapid_reopen_and_reuse_idempotency(void) {
     gCreatedAnimators = nil;
 }
 
+static void test_swipe_down_past_halfway_top_anchored_overshoot(void) {
+    // Release past p = 0.44 (at p = 0.60) in BOTH expanded and compact modes:
+    // top-anchored deltaY must remain strictly positive, velocity downward, and top-edge overshoot bounded.
+    for (int compact = 0; compact <= 1; compact++) {
+        resetMockEnvironment((BOOL)compact, NO);
+        UIWindow *container = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 428, 926)];
+        UIView *overlay = [[UIView alloc] initWithFrame:container.bounds];
+        [container addSubview:overlay];
+
+        UIViewPropertyAnimator *orig = [[UIViewPropertyAnimator alloc] initWithDuration:0.3 curve:UIViewAnimationCurveEaseInOut animations:nil];
+        [orig startAnimation];
+        [orig stopAnimation:NO];
+
+        SGRMorphStage *stage = [[SGRMorphStage alloc] initWithContainer:container overlay:overlay barSnapshot:nil barSource:nil presenting:NO];
+        SGRMorphAnimator *morph = [[SGRMorphAnimator alloc] initWithStage:stage presenting:NO originalAnimator:orig transitionContext:nil];
+
+        [morph pauseAnimation];
+        for (int i = 1; i <= 4; i++) {
+            usleep(20000);
+            [morph setFractionComplete:(0.60 * i / 4.0)];
+        }
+        CHECK_NEAR(morph.fractionComplete, 0.60, 1e-6, "p = 0.60 scrubbed");
+
+        gCreatedAnimators = [NSMutableArray array];
+        morph.reversed = NO;
+        [morph continueAnimationWithTimingParameters:nil durationFactor:1.0];
+        CHECK(gCreatedAnimators.count == 2, "p = 0.60 close launches dual springs");
+
+        CGFloat deltaY = stage.sheetPositionHost.center.y - CGRectGetMidY(container.bounds);
+        CGFloat expectedDeltaY = gMockCardRect.origin.y * (1.0 - 0.60);
+        CHECK(deltaY > 0.0, "top-anchored deltaY > 0 at p = 0.60 (got %.2f, compact=%d)", (double)deltaY, compact);
+        CHECK_NEAR(deltaY, expectedDeltaY, 1e-3, "deltaY equals remaining top-edge travel");
+
+        UISpringTimingParameters *posTP = (UISpringTimingParameters *)gCreatedAnimators[1].timingParameters;
+        CHECK(posTP.initialVelocity.dy > 0.0, "posSpring initialVelocity.dy > 0 at p = 0.60 (got %.4f, compact=%d)",
+              (double)posTP.initialVelocity.dy, compact);
+
+        CGFloat zeta = posTP.damping / (2.0 * sqrt(posTP.stiffness));
+        CGFloat response = (2.0 * M_PI) / sqrt(posTP.stiffness);
+        SGRMorphSpringParams posSpring = SGRMorphSpringMake(response, zeta, posTP.initialVelocity.dy, 0.48);
+        CGFloat maxTopOvershootPt = SGRMorphSpringPeakOvershoot(posSpring) * deltaY;
+        CGFloat cap = compact ? 8.0 : 15.0;
+        CHECK(maxTopOvershootPt <= cap + 1e-3,
+              "top-edge downward overshoot <= %.1f pt (got %.3f pt, compact=%d)",
+              (double)cap, (double)maxTopOvershootPt, compact);
+
+        CGRect worldSheet = [container convertRect:stage.sheetView.bounds fromView:stage.sheetView];
+        CHECK_NEAR(worldSheet.origin.y, gMockCardRect.origin.y, 1e-4, "world sheetView origin.y lands on cardRect");
+        CHECK(CGRectEqualToRect(worldSheet, gMockCardRect), "world sheetView frame lands exactly on cardRect");
+
+        spinRunLoop(0.52);
+        CHECK(morph.finalized == YES, "p = 0.60 close finalizes cleanly");
+        CHECK(orig.finishCount == 1 && orig.lastFinishPosition == UIViewAnimatingPositionEnd, "p = 0.60 finishes at End");
+    }
+    gCreatedAnimators = nil;
+}
+
 static void test_compact_inline_crop_and_jam_isolation(void) {
     resetMockEnvironment(YES, YES);
 
-    UIWindow *container = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 428, 926)];
+    UIWindow *hostWindow = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 428, 926)];
+    UIView *container = [[UIView alloc] initWithFrame:hostWindow.bounds];
+    [hostWindow addSubview:container];
     UIView *overlay = [[UIView alloc] initWithFrame:container.bounds];
     [container addSubview:overlay];
 
-    // Full-width bar source (428pt wide) holding both Jam strip above (y=794..838) and compact inline card (x=82, y=838, w=264, h=48).
+    // Full-width bar source (428pt wide) as a sibling of container inside hostWindow, holding both Jam strip above
+    // (y=794..838) and compact inline card (x=82, y=838, w=264, h=48).
     UIView *barSource = [[UIView alloc] initWithFrame:CGRectMake(0, 794, 428, 92)];
-    [container addSubview:barSource];
+    [hostWindow addSubview:barSource];
+    UIView *stripView = [[UIView alloc] initWithFrame:CGRectMake(20, 0, gMockCardRect.size.width, 44)];
+    [barSource addSubview:stripView];
+    gMockStripView = stripView;
+
+    CHECK(CGRectIsNull(SGRNowPlayingStripFrameIn(container)), "SGRNowPlayingStripFrameIn(container) returns CGRectNull when strip lives in barSource");
+    CHECK(!CGRectIsNull(SGRNowPlayingStripFrameIn(barSource)), "SGRNowPlayingStripFrameIn(barSource) returns strip rect");
+
     UIView *barSnapshot = [[UIView alloc] initWithFrame:CGRectMake(0, 794, 428, 92)];
     [container addSubview:barSnapshot];
 
@@ -1057,10 +1170,11 @@ static void test_compact_inline_crop_and_jam_isolation(void) {
     CHECK(stage.endpoints.compact == YES, "compact flag set");
     CHECK(stage.endpoints.hasJamStrip == YES, "hasJamStrip flag set");
 
-    // barContentView is top-pinned inside sheetView with exact cardRect.size (264 x 48) and clipsToBounds = YES.
+    // barContentView is top-pinned inside sheetView with exact cardRect.size (264 x 48), horizontally centered, and clipsToBounds = YES.
     CHECK(stage.barContentView.superview == stage.sheetView, "barContentView inside sheetView");
     CHECK(stage.barContentView.clipsToBounds == YES, "barContentView clipsToBounds");
     CHECK(CGRectEqualToRect(stage.barContentView.frame, CGRectMake(0, 0, 264, 48)), "barContentView sized to compact card");
+    CHECK_NEAR(stage.barContentView.center.x, stage.sheetView.bounds.size.width * 0.5, 1e-4, "barContentView centered at p=0");
     CHECK(barSnapshot.superview == stage.barContentView, "barSnapshot hosted inside barContentView");
     CHECK(CGRectEqualToRect(barSnapshot.frame, CGRectMake(-82, -44, 428, 92)),
           "barSnapshot offset by (-cardInBar.x, -cardInBar.y) (got %.1f, %.1f)",
@@ -1075,12 +1189,36 @@ static void test_compact_inline_crop_and_jam_isolation(void) {
 
     [stage applyState:SGRMorphEvaluateOpen(stage.endpoints, 0.0)];
     CHECK_NEAR(stage.jamStripView.alpha, 1.0, 1e-6, "jam strip visible at p=0");
+    CHECK_NEAR(stage.barContentView.center.x, stage.sheetView.bounds.size.width * 0.5, 1e-4, "barContentView centered in sheet at p=0");
     [stage applyState:SGRMorphEvaluateOpen(stage.endpoints, 0.25)];
     CHECK_NEAR(stage.jamStripView.alpha, 0.0, 1e-6, "jam strip faded by p=0.25");
+    CHECK_NEAR(stage.barContentView.center.x, stage.sheetView.bounds.size.width * 0.5, 1e-4, "barContentView remains centered mid-open (p=0.25)");
+    [stage applyState:SGRMorphEvaluateOpen(stage.endpoints, 1.0)];
+    CHECK_NEAR(stage.barContentView.center.x, stage.sheetView.bounds.size.width * 0.5, 1e-4, "barContentView remains centered at full width (428pt)");
+    [stage retargetFromLiveBar];
+    CHECK(stage.endpoints.hasJamStrip == YES, "retargetFromLiveBar keeps hasJamStrip when strip lives in barSource");
+    CHECK(CGRectEqualToRect(stage.jamStripView.frame, gMockStripRect), "retargetFromLiveBar preserves jamStripView frame");
+    CHECK_NEAR(stage.barContentView.center.x, stage.sheetView.bounds.size.width * 0.5, 1e-4, "retargetFromLiveBar keeps barContentView centered");
 
     [stage tearDownCompleted:YES presenting:YES];
     CHECK(stage.jamStripView.superview == nil, "jamStripView removed on teardown");
     CHECK(stage.sheetPositionHost.superview == nil, "sheetPositionHost removed on teardown");
+
+    // Verify barContentView stays horizontally centered during compact close (428pt -> 264pt).
+    {
+        UIView *closeSnap = [[UIView alloc] initWithFrame:CGRectMake(0, 794, 428, 92)];
+        [container addSubview:closeSnap];
+        SGRMorphStage *closeStage = [[SGRMorphStage alloc] initWithContainer:container overlay:overlay barSnapshot:closeSnap barSource:barSource presenting:NO];
+        CHECK(closeStage != nil, "compact close stage created");
+        CHECK_NEAR(closeStage.barContentView.center.x, closeStage.sheetView.bounds.size.width * 0.5, 1e-4,
+                   "compact close starts with barContentView centered in 428pt sheet");
+        [closeStage prepareTopAnchoredClose];
+        SGRMorphFrameState target = SGRMorphEvaluateOpen(closeStage.endpoints, 0.0);
+        [closeStage applySheetSize:target.sheetRect.size cornerRadius:target.sheetCornerRadius coverSize:target.coverRect.size coverRadius:target.coverCornerRadius];
+        CHECK_NEAR(closeStage.barContentView.center.x, closeStage.sheetView.bounds.size.width * 0.5, 1e-4,
+                   "compact close ends with barContentView centered in 264pt sheet");
+        [closeStage tearDownCompleted:YES presenting:NO];
+    }
 
     // Detached barSnapshot (superview == nil, frame == {0, 0, 428, 52}) must NOT subtract cardRect.origin.y (-776pt),
     // and repeated retargetFromLiveBar calls with barSource == nil must keep it aligned (never -776 / -1358).
@@ -1110,13 +1248,15 @@ static void test_cold_open_fallback_and_context_only_completion(void) {
     // Distinct container size (393x852) misses the 428x926 cache and genuinely exercises SGRMorphFallbackPlayerCoverRect.
     UIWindow *container = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 393, 852)];
     container.safeAreaInsets = (UIEdgeInsets){ 59.0, 0.0, 34.0, 0.0 };
-    UIView *overlay = [[UIView alloc] initWithFrame:container.bounds];
+    // Simulate Spotify parking overlay at y = 776 before morph stage takes over.
+    UIView *overlay = [[UIView alloc] initWithFrame:CGRectOffset(container.bounds, 0, 776.0)];
     [container addSubview:overlay];
     MockTransitionContext *ctx = [[MockTransitionContext alloc] init];
     ctx.containerView = container;
 
     SGRMorphStage *stage = [[SGRMorphStage alloc] initWithContainer:container overlay:overlay barSnapshot:nil barSource:nil presenting:YES];
     CHECK(stage != nil, "cold open stage created");
+    CHECK_NEAR(gLastCoverProbeOverlayOriginY, 0.0, 1e-6, "overlay positioned at origin.y == 0 before SGRPlayerCoverFrameIn / layoutIfNeeded");
     CHECK(overlay.layoutCount == 1, "triggers one-time layoutIfNeeded when cover frame is null");
     CGRect expectedFallback = SGRMorphFallbackPlayerCoverRect(container.bounds, 59.0, 1.0);
     CHECK(CGRectEqualToRect(stage.endpoints.playerCoverRect, expectedFallback), "uses deterministic fallback playerCoverRect");
@@ -1138,6 +1278,7 @@ int main(void) {
         test_interactive_drag_down_velocity_and_cancel();
         test_interactive_drag_up_linear_and_handoff();
         test_rapid_reopen_and_reuse_idempotency();
+        test_swipe_down_past_halfway_top_anchored_overshoot();
         test_compact_inline_crop_and_jam_isolation();
         test_cold_open_fallback_and_context_only_completion();
     }

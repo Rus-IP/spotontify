@@ -83,7 +83,11 @@ static void resetPlump(BOOL animated) {
                          animations:applyRest
                          completion:nil];
     } else {
-        [host.layer removeAnimationForKey:@"transform"];
+        for (NSString *key in [host.layer.animationKeys copy]) {
+            if ([key hasPrefix:@"transform"]) {
+                [host.layer removeAnimationForKey:key];
+            }
+        }
         [rim.layer removeAllAnimations];
         [UIView performWithoutAnimation:applyRest];
     }

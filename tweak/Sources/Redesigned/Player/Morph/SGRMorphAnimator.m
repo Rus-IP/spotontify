@@ -6,7 +6,7 @@
 @implementation SGRMorphAnimator {
     SGRMorphStage *_stage;
     UIViewPropertyAnimator *_originalAnimator;
-    id<UIViewControllerContextTransitioning> _transitionContext;
+    __weak id<UIViewControllerContextTransitioning> _transitionContext;
     UIViewPropertyAnimator *_openAnimator;
     UIViewPropertyAnimator *_sizeAnimator;
     UIViewPropertyAnimator *_positionAnimator;
@@ -276,6 +276,7 @@
         }
         UIViewPropertyAnimator *orig = _originalAnimator;
         _originalAnimator = nil;
+        _transitionContext = nil;
         if (orig) {
             if (orig.state == UIViewAnimatingStateActive) {
                 [orig stopAnimation:YES];
@@ -411,9 +412,13 @@
     SGRMorphFrameState sTarget = SGRMorphEvaluateOpen(ep, 0.0);
     SGRMorphSpringParams sizeSpring = SGRMorphCloseSizeSpring();
 
-    CGFloat currentSheetMidY = _stage.sheetPositionHost.frame.origin.y + _stage.sheetView.center.y;
-    CGFloat targetSheetMidY = CGRectGetMidY(sTarget.sheetRect);
-    CGFloat deltaY = targetSheetMidY - currentSheetMidY;
+    [UIView performWithoutAnimation:^{
+        [_stage prepareTopAnchoredClose];
+    }];
+
+    CGFloat currentSheetTopY = _stage.sheetPositionHost.frame.origin.y + _stage.sheetView.frame.origin.y;
+    CGFloat targetSheetTopY = CGRectGetMinY(sTarget.sheetRect);
+    CGFloat deltaY = targetSheetTopY - currentSheetTopY;
     SGRMorphSpringParams posSpring = SGRMorphClosePositionSpring(velocityPtPerSec, deltaY, ep.compact);
     CGFloat targetHostMidY = _stage.sheetPositionHost.center.y + deltaY;
 
@@ -588,17 +593,22 @@
         block(pos);
     }
 
-    if (_originalAnimator) {
-        if (_originalAnimator.state == UIViewAnimatingStateActive) {
-            [_originalAnimator stopAnimation:NO];
+    UIViewPropertyAnimator *orig = _originalAnimator;
+    id<UIViewControllerContextTransitioning> ctx = _transitionContext;
+    _originalAnimator = nil;
+    _transitionContext = nil;
+
+    if (orig) {
+        if (orig.state == UIViewAnimatingStateActive) {
+            [orig stopAnimation:NO];
         }
-        if (_originalAnimator.state == UIViewAnimatingStateStopped) {
-            [_originalAnimator finishAnimationAtPosition:pos];
-        } else if (_transitionContext) {
-            [_transitionContext completeTransition:completed];
+        if (orig.state == UIViewAnimatingStateStopped) {
+            [orig finishAnimationAtPosition:pos];
+        } else if (ctx) {
+            [ctx completeTransition:completed];
         }
-    } else if (_transitionContext) {
-        [_transitionContext completeTransition:completed];
+    } else if (ctx) {
+        [ctx completeTransition:completed];
     }
 }
 

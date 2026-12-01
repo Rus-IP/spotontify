@@ -16,6 +16,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)invalidateForReuse;
 
 @property (nonatomic, readonly) BOOL finalized;
+@property (nonatomic, readonly, weak, nullable) id<UIViewControllerContextTransitioning> transitionContext;
 
 @end
 

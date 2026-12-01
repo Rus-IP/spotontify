@@ -1,0 +1,1004 @@
+#import <Foundation/Foundation.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
+#import <math.h>
+#import <stdio.h>
+#import <stdlib.h>
+#import <unistd.h>
+
+#import "Redesigned/Player/Morph/SGRMorphSpec.h"
+#import "Redesigned/Player/Morph/SGRMorphStage.h"
+#import "Redesigned/Player/Morph/SGRMorphAnimator.h"
+#import "Redesigned/Kit/SGRField.h"
+
+#pragma mark - Mock QuartzCore & UIKit Implementation
+
+const CATransform3D CATransform3DIdentity = {
+    1, 0, 0, 0,
+    0, 1, 0, 0,
+    0, 0, 1, 0,
+    0, 0, 0, 1
+};
+CALayerCornerCurve const kCACornerCurveContinuous = @"continuous";
+CALayerCornerCurve const kCACornerCurveCircular = @"circular";
+
+@implementation CALayer {
+    NSMutableArray<CALayer *> *_sublayersMutable;
+    CGColorRef _bgColor;
+    CGColorRef _bdColor;
+}
+- (instancetype)init {
+    if ((self = [super init])) {
+        _sublayersMutable = [NSMutableArray array];
+        _sublayerTransform = CATransform3DIdentity;
+        _opacity = 1.0f;
+        _cornerCurve = kCACornerCurveCircular;
+    }
+    return self;
+}
+- (void)dealloc {
+    CGColorRelease(_bgColor);
+    CGColorRelease(_bdColor);
+}
+- (CGColorRef)backgroundColor { return _bgColor; }
+- (void)setBackgroundColor:(CGColorRef)backgroundColor {
+    if (_bgColor == backgroundColor) return;
+    CGColorRelease(_bgColor);
+    _bgColor = CGColorRetain(backgroundColor);
+}
+- (CGColorRef)borderColor { return _bdColor; }
+- (void)setBorderColor:(CGColorRef)borderColor {
+    if (_bdColor == borderColor) return;
+    CGColorRelease(_bdColor);
+    _bdColor = CGColorRetain(borderColor);
+}
+- (NSArray<CALayer *> *)sublayers { return [_sublayersMutable copy]; }
+- (void)addSublayer:(CALayer *)layer {
+    if (layer) [_sublayersMutable addObject:layer];
+}
+- (void)removeAllAnimations {}
+@end
+
+@implementation CATransaction
++ (void)begin {}
++ (void)commit {}
++ (void)setDisableActions:(__unused BOOL)flag {}
+@end
+
+@implementation UIColor {
+    CGFloat _r, _g, _b, _a;
+    CGColorRef _cgColor;
+}
+- (instancetype)initWithR:(CGFloat)r g:(CGFloat)g b:(CGFloat)b a:(CGFloat)a {
+    if ((self = [super init])) {
+        _r = r; _g = g; _b = b; _a = a;
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGFloat comps[4] = { r, g, b, a };
+        _cgColor = CGColorCreate(cs, comps);
+        CGColorSpaceRelease(cs);
+    }
+    return self;
+}
+- (void)dealloc {
+    CGColorRelease(_cgColor);
+}
+- (CGColorRef)CGColor { return _cgColor; }
++ (instancetype)blackColor { return [[self alloc] initWithR:0 g:0 b:0 a:1]; }
++ (instancetype)whiteColor { return [[self alloc] initWithR:1 g:1 b:1 a:1]; }
++ (instancetype)clearColor { return [[self alloc] initWithR:0 g:0 b:0 a:0]; }
++ (instancetype)colorWithRed:(CGFloat)red green:(CGFloat)green blue:(CGFloat)blue alpha:(CGFloat)alpha {
+    return [[self alloc] initWithR:red g:green b:blue a:alpha];
+}
++ (instancetype)colorWithWhite:(CGFloat)white alpha:(CGFloat)alpha {
+    return [[self alloc] initWithR:white g:white b:white a:alpha];
+}
+- (BOOL)getRed:(CGFloat *)red green:(CGFloat *)green blue:(CGFloat *)blue alpha:(CGFloat *)alpha {
+    if (red) *red = _r;
+    if (green) *green = _g;
+    if (blue) *blue = _b;
+    if (alpha) *alpha = _a;
+    return YES;
+}
+@end
+
+@implementation UIImage {
+    CGImageRef _cgImage;
+}
++ (instancetype)imageWithCGImage:(CGImageRef)cgImage {
+    return [[self alloc] initWithCGImage:cgImage];
+}
+- (instancetype)initWithCGImage:(CGImageRef)cgImage {
+    if ((self = [super init])) {
+        _cgImage = CGImageRetain(cgImage);
+        _size = cgImage ? CGSizeMake(CGImageGetWidth(cgImage), CGImageGetHeight(cgImage)) : CGSizeZero;
+    }
+    return self;
+}
+- (void)dealloc {
+    CGImageRelease(_cgImage);
+}
+- (CGImageRef)CGImage { return _cgImage; }
+@end
+
+@implementation UIVisualEffect
+- (id)copyWithZone:(__unused NSZone *)zone { return self; }
+@end
+
+@implementation UIBlurEffect
++ (instancetype)effectWithStyle:(__unused UIBlurEffectStyle)style { return [[self alloc] init]; }
+@end
+
+@implementation UIGlassEffect
++ (instancetype)effectWithStyle:(__unused NSInteger)style { return [[self alloc] init]; }
+@end
+
+@implementation UIResponder
+- (UIResponder *)nextResponder { return nil; }
+@end
+
+typedef struct {
+    double start;
+    double duration;
+} MockKeyframeEntry;
+
+static NSMutableArray<NSValue *> *gRecordedKeyframes = nil;
+static NSMutableArray<UIViewPropertyAnimator *> *gCreatedAnimators = nil;
+
+@implementation UIView {
+    NSMutableArray<UIView *> *_subviewsMutable;
+    __weak UIView *_superviewWeak;
+    CALayer *_layer;
+    UIColor *_backgroundColor;
+    BOOL _hasWindow;
+}
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super init])) {
+        _subviewsMutable = [NSMutableArray array];
+        _layer = [[CALayer alloc] init];
+        _frame = frame;
+        _bounds = CGRectMake(0, 0, frame.size.width, frame.size.height);
+        _center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
+        _alpha = 1.0;
+        _autoresizesSubviews = YES;
+        _userInteractionEnabled = YES;
+        _layer.bounds = _bounds;
+        _layer.frame = _frame;
+        _layer.position = _center;
+    }
+    return self;
+}
+- (CALayer *)layer { return _layer; }
+- (UIView *)superview { return _superviewWeak; }
+- (NSArray<UIView *> *)subviews { return [_subviewsMutable copy]; }
+- (UIWindow *)window {
+    if ([self isKindOfClass:UIWindow.class]) return (UIWindow *)self;
+    return _superviewWeak.window;
+}
+- (void)setFrame:(CGRect)frame {
+    _frame = frame;
+    _bounds.size = frame.size;
+    _center = CGPointMake(frame.origin.x + frame.size.width * 0.5,
+                          frame.origin.y + frame.size.height * 0.5);
+    _layer.frame = _frame;
+    _layer.bounds = _bounds;
+    _layer.position = _center;
+}
+- (void)setBounds:(CGRect)bounds {
+    _bounds = bounds;
+    _frame = CGRectMake(_center.x - bounds.size.width * 0.5,
+                        _center.y - bounds.size.height * 0.5,
+                        bounds.size.width,
+                        bounds.size.height);
+    _layer.bounds = _bounds;
+    _layer.frame = _frame;
+}
+- (void)setCenter:(CGPoint)center {
+    _center = center;
+    _frame = CGRectMake(_center.x - _bounds.size.width * 0.5,
+                        _center.y - _bounds.size.height * 0.5,
+                        _bounds.size.width,
+                        _bounds.size.height);
+    _layer.position = _center;
+    _layer.frame = _frame;
+}
+- (UIColor *)backgroundColor { return _backgroundColor; }
+- (void)setBackgroundColor:(UIColor *)backgroundColor {
+    _backgroundColor = backgroundColor;
+    _layer.backgroundColor = backgroundColor.CGColor;
+}
+- (void)addSubview:(UIView *)view {
+    if (!view) return;
+    [view removeFromSuperview];
+    view->_superviewWeak = self;
+    [_subviewsMutable addObject:view];
+}
+- (void)insertSubview:(UIView *)view belowSubview:(UIView *)siblingSubview {
+    if (!view) return;
+    [view removeFromSuperview];
+    view->_superviewWeak = self;
+    NSUInteger idx = [_subviewsMutable indexOfObject:siblingSubview];
+    if (idx == NSNotFound) {
+        [_subviewsMutable addObject:view];
+    } else {
+        [_subviewsMutable insertObject:view atIndex:idx];
+    }
+}
+- (void)insertSubview:(UIView *)view atIndex:(NSInteger)index {
+    if (!view) return;
+    [view removeFromSuperview];
+    view->_superviewWeak = self;
+    NSUInteger clamped = (index < 0) ? 0 : MIN((NSUInteger)index, _subviewsMutable.count);
+    [_subviewsMutable insertObject:view atIndex:clamped];
+}
+- (void)removeFromSuperview {
+    UIView *sup = _superviewWeak;
+    if (sup) {
+        [sup->_subviewsMutable removeObject:self];
+        _superviewWeak = nil;
+    }
+}
+- (CGPoint)originInWindow {
+    CGPoint p = CGPointZero;
+    UIView *v = self;
+    while (v) {
+        p.x += v.frame.origin.x - v.bounds.origin.x;
+        p.y += v.frame.origin.y - v.bounds.origin.y;
+        v = v.superview;
+    }
+    return p;
+}
+- (CGRect)convertRect:(CGRect)rect fromView:(UIView *)view {
+    if (!view) return rect;
+    CGPoint selfWin = [self originInWindow];
+    CGPoint otherWin = [view originInWindow];
+    return CGRectOffset(rect, otherWin.x - selfWin.x, otherWin.y - selfWin.y);
+}
+- (void)setNeedsLayout {}
+- (void)layoutIfNeeded { _layoutCount++; }
+- (UIView *)snapshotViewAfterScreenUpdates:(__unused BOOL)afterUpdates {
+    return [[UIView alloc] initWithFrame:self.bounds];
+}
+- (UIView *)resizableSnapshotViewFromRect:(CGRect)rect afterScreenUpdates:(__unused BOOL)afterUpdates withCapInsets:(__unused UIEdgeInsets)capInsets {
+    UIView *snap = [[UIView alloc] initWithFrame:CGRectMake(0, 0, rect.size.width, rect.size.height)];
+    return snap;
+}
++ (void)animateKeyframesWithDuration:(__unused NSTimeInterval)duration delay:(__unused NSTimeInterval)delay options:(__unused UIViewKeyframeAnimationOptions)options animations:(void (^)(void))animations completion:(void (^)(BOOL))completion {
+    if (animations) animations();
+    if (completion) completion(YES);
+}
++ (void)addKeyframeWithRelativeStartTime:(double)frameStartTime relativeDuration:(double)frameDuration animations:(void (^)(void))animations {
+    if (gRecordedKeyframes) {
+        MockKeyframeEntry entry = { frameStartTime, frameDuration };
+        [gRecordedKeyframes addObject:[NSValue valueWithBytes:&entry objCType:@encode(MockKeyframeEntry)]];
+    }
+    if (animations) animations();
+}
++ (void)performWithoutAnimation:(void (^)(void))actionsWithoutAnimation {
+    if (actionsWithoutAnimation) actionsWithoutAnimation();
+}
+@end
+
+@implementation UIWindow
+@end
+
+@implementation UIImageView
+- (instancetype)initWithImage:(UIImage *)image {
+    if ((self = [super initWithFrame:CGRectZero])) {
+        _image = image;
+    }
+    return self;
+}
+@end
+
+@implementation UIVisualEffectView
+- (instancetype)initWithEffect:(UIVisualEffect *)effect {
+    if ((self = [super initWithFrame:CGRectZero])) {
+        _effect = effect;
+        _contentView = [[UIView alloc] initWithFrame:CGRectZero];
+        [self addSubview:_contentView];
+    }
+    return self;
+}
+- (void)setFrame:(CGRect)frame {
+    [super setFrame:frame];
+    _contentView.frame = CGRectMake(0, 0, frame.size.width, frame.size.height);
+}
+- (void)setBounds:(CGRect)bounds {
+    [super setBounds:bounds];
+    _contentView.frame = CGRectMake(0, 0, bounds.size.width, bounds.size.height);
+}
+@end
+
+@implementation UISlider @end
+@implementation UISwitch @end
+@implementation UITabBar @end
+@implementation UIPresentationController @end
+@implementation UIViewController @end
+
+@implementation UIScreen
++ (UIScreen *)mainScreen {
+    static UIScreen *s = nil;
+    if (!s) s = [[UIScreen alloc] init];
+    return s;
+}
+- (id)valueForKey:(NSString *)key {
+    if ([key isEqualToString:@"_displayCornerRadius"]) return @(54.0);
+    return nil;
+}
+@end
+
+@implementation UICubicTimingParameters
+- (instancetype)initWithAnimationCurve:(UIViewAnimationCurve)curve {
+    if ((self = [super init])) {
+        _animationCurve = curve;
+    }
+    return self;
+}
+@end
+
+@implementation UISpringTimingParameters
+- (instancetype)initWithMass:(CGFloat)mass stiffness:(CGFloat)stiffness damping:(CGFloat)damping initialVelocity:(CGVector)velocity {
+    if ((self = [super init])) {
+        _mass = mass;
+        _stiffness = stiffness;
+        _damping = damping;
+        _initialVelocity = velocity;
+    }
+    return self;
+}
+@end
+
+@interface UIViewPropertyAnimator ()
+@property (nonatomic) NSUInteger finishCount;
+@property (nonatomic) UIViewAnimatingPosition lastFinishPosition;
+@property (nonatomic) NSUInteger stopCount;
+- (void)mockSimulateFinishAtPosition:(UIViewAnimatingPosition)pos;
+@end
+
+@implementation UIViewPropertyAnimator {
+    NSMutableArray<void (^)(void)> *_animations;
+    NSMutableArray<void (^)(UIViewAnimatingPosition)> *_completions;
+    UIViewAnimatingState _state;
+    BOOL _running;
+}
+- (instancetype)initWithDuration:(NSTimeInterval)duration timingParameters:(id<UITimingCurveProvider>)parameters {
+    if ((self = [super init])) {
+        _timingParameters = parameters;
+        _animations = [NSMutableArray array];
+        _completions = [NSMutableArray array];
+        _state = UIViewAnimatingStateInactive;
+        if ([parameters isKindOfClass:UISpringTimingParameters.class] && duration <= 0.0) {
+            _duration = 0.85;
+        } else {
+            _duration = duration;
+        }
+        if (gCreatedAnimators && ![self isKindOfClass:SGRMorphAnimator.class]) {
+            [gCreatedAnimators addObject:self];
+        }
+    }
+    return self;
+}
+- (instancetype)initWithDuration:(NSTimeInterval)duration curve:(UIViewAnimationCurve)curve animations:(void (^)(void))animations {
+    self = [self initWithDuration:duration timingParameters:[[UICubicTimingParameters alloc] initWithAnimationCurve:curve]];
+    if (self && animations) {
+        [_animations addObject:[animations copy]];
+    }
+    return self;
+}
+- (UIViewAnimatingState)state { return _state; }
+- (BOOL)isRunning { return _running; }
+- (void)addAnimations:(void (^)(void))animation {
+    if (animation) [_animations addObject:[animation copy]];
+}
+- (void)addCompletion:(void (^)(UIViewAnimatingPosition))completion {
+    if (completion) [_completions addObject:[completion copy]];
+}
+- (void)startAnimation {
+    _state = UIViewAnimatingStateActive;
+    _running = YES;
+    NSArray *anims = [_animations copy];
+    [_animations removeAllObjects];
+    for (void (^b)(void) in anims) b();
+}
+- (void)pauseAnimation {
+    if (_state == UIViewAnimatingStateInactive) {
+        NSArray *anims = [_animations copy];
+        [_animations removeAllObjects];
+        for (void (^b)(void) in anims) b();
+    }
+    _state = UIViewAnimatingStateActive;
+    _running = NO;
+}
+- (void)continueAnimationWithTimingParameters:(__unused id<UITimingCurveProvider>)parameters durationFactor:(__unused CGFloat)durationFactor {
+    _state = UIViewAnimatingStateActive;
+    _running = YES;
+}
+- (void)stopAnimation:(BOOL)withoutFinishing {
+    _stopCount++;
+    _running = NO;
+    _state = withoutFinishing ? UIViewAnimatingStateInactive : UIViewAnimatingStateStopped;
+}
+- (void)finishAnimationAtPosition:(UIViewAnimatingPosition)finalPosition {
+    _finishCount++;
+    _lastFinishPosition = finalPosition;
+    _running = NO;
+    _state = UIViewAnimatingStateInactive;
+    NSArray *comps = [_completions copy];
+    [_completions removeAllObjects];
+    for (void (^c)(UIViewAnimatingPosition) in comps) c(finalPosition);
+}
+- (void)mockSimulateFinishAtPosition:(UIViewAnimatingPosition)pos {
+    _running = NO;
+    _state = UIViewAnimatingStateInactive;
+    NSArray *comps = [_completions copy];
+    [_completions removeAllObjects];
+    for (void (^c)(UIViewAnimatingPosition) in comps) c(pos);
+}
+@end
+
+#pragma mark - Mock Transition Context & Vitrine Environment Stubs
+
+@interface MockTransitionContext : NSObject <UIViewControllerContextTransitioning>
+@property (nonatomic, strong) UIView *containerView;
+@property (nonatomic) NSUInteger completeCount;
+@property (nonatomic) BOOL lastCompleteResult;
+@end
+
+@implementation MockTransitionContext
+- (void)completeTransition:(BOOL)didComplete {
+    _completeCount++;
+    _lastCompleteResult = didComplete;
+}
+- (void)updateInteractiveTransition:(__unused CGFloat)percentComplete {}
+- (void)finishInteractiveTransition {}
+- (void)cancelInteractiveTransition {}
+@end
+
+static UIColor *gMockFieldColor = nil;
+
+@implementation SGRArtworkField
+- (UIColor *)fieldColor { return gMockFieldColor; }
+- (void)setProvisionalColor:(__unused UIColor *)color {}
+- (void)setArtwork:(__unused UIImage *)image identity:(__unused NSString *)identity animated:(__unused BOOL)animated {}
+- (void)holdPage:(__unused UIView *)page {}
+- (void)showPage {}
+@end
+
+const CGFloat SGRRadiusArtwork = 12.0;
+
+static CGRect gMockCardRect;
+static CGFloat gMockCardRadius = 24.0;
+static CGRect gMockArtworkRect;
+static CGRect gMockPlayerCoverRect;
+static CGFloat gMockCoverScale = 1.0;
+static BOOL gMockMotionShowing = NO;
+static BOOL gMockCompact = NO;
+static CGFloat gMockStripHeight = 0.0;
+static CGRect gMockStripRect;
+static SGRArtworkField *gMockPlayerField = nil;
+static UIImage *gMockArtworkImage = nil;
+static BOOL gMockPlayerCoverHidden = NO;
+static NSUInteger gRetargetCallCount = 0;
+
+static void resetMockEnvironment(BOOL compact, BOOL hasJamStrip) {
+    gMockCompact = compact;
+    gMockCoverScale = 1.0;
+    gMockMotionShowing = NO;
+    gMockPlayerCoverHidden = NO;
+    gRetargetCallCount = 0;
+
+    if (compact) {
+        gMockCardRect = CGRectMake(82, 838, 264, 48);
+        gMockCardRadius = 24.0;
+        gMockArtworkRect = CGRectMake(92, 845, 34, 34);
+    } else {
+        gMockCardRect = CGRectMake(20, 776, 388, 52);
+        gMockCardRadius = 24.0;
+        gMockArtworkRect = CGRectMake(28, 782, 40, 40);
+    }
+
+    gMockPlayerCoverRect = SGRMorphFallbackPlayerCoverRect(CGRectMake(0, 0, 428, 926), 59.0, 1.0);
+    if (hasJamStrip) {
+        gMockStripHeight = 44.0;
+        gMockStripRect = CGRectMake(20, gMockCardRect.origin.y - 44.0, gMockCardRect.size.width, 44.0);
+    } else {
+        gMockStripHeight = 0.0;
+        gMockStripRect = CGRectNull;
+    }
+
+    if (!gMockPlayerField) gMockPlayerField = [[SGRArtworkField alloc] initWithFrame:CGRectZero];
+    gMockFieldColor = [UIColor colorWithRed:0.12 green:0.16 blue:0.22 alpha:1.0];
+
+    if (!gMockArtworkImage) {
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(NULL, 4, 4, 8, 16, cs, kCGImageAlphaPremultipliedLast);
+        CGContextSetRGBFillColor(ctx, 0.4, 0.6, 0.8, 1.0);
+        CGContextFillRect(ctx, CGRectMake(0, 0, 4, 4));
+        CGImageRef img = CGBitmapContextCreateImage(ctx);
+        gMockArtworkImage = [UIImage imageWithCGImage:img];
+        CGImageRelease(img);
+        CGContextRelease(ctx);
+        CGColorSpaceRelease(cs);
+    }
+}
+
+UIVisualEffect *SGGlassEffect(void) { return [UIGlassEffect effectWithStyle:0]; }
+void SGShapeGlass(UIView *glass, CGFloat radius, __unused BOOL capsule) {
+    glass.layer.cornerRadius = radius;
+    glass.layer.cornerCurve = kCACornerCurveContinuous;
+}
+CGRect SGRNowPlayingCardFrameIn(__unused UIView *host, CGFloat *radius) {
+    if (radius) *radius = gMockCardRadius;
+    return gMockCardRect;
+}
+CGRect SGRNowPlayingArtworkFrameIn(__unused UIView *host) {
+    return gMockArtworkRect;
+}
+UIImage *SGRNowPlayingArtwork(__unused NSString **trackURI, __unused NSString **identity) {
+    return gMockArtworkImage;
+}
+CGFloat SGRNowPlayingStripHeight(void) {
+    return gMockStripHeight;
+}
+CGRect SGRNowPlayingStripFrameIn(__unused UIView *host) {
+    return gMockStripRect;
+}
+CGRect SGRPlayerCoverFrameIn(__unused UIView *host) {
+    return gMockPlayerCoverRect;
+}
+void SGRPlayerSetCoverHidden(BOOL hidden) {
+    gMockPlayerCoverHidden = hidden;
+}
+CGFloat SGRPlayerCoverScale(void) {
+    return gMockCoverScale;
+}
+BOOL SGRPlayerMotionShowing(void) {
+    return gMockMotionShowing;
+}
+SGRArtworkField *SGRPlayerField(void) {
+    return gMockPlayerField;
+}
+BOOL SGRTabBarMinimized(void) {
+    return gMockCompact;
+}
+
+#pragma mark - Test Helpers & Assertions
+
+static int gFailures = 0;
+
+#define CHECK(cond, fmt, ...) do { \
+    if (!(cond)) { \
+        fprintf(stderr, "FAIL [%s:%d]: " fmt "\n", __func__, __LINE__, ##__VA_ARGS__); \
+        gFailures++; \
+    } \
+} while (0)
+
+#define CHECK_NEAR(actual, expected, tol, fmt, ...) do { \
+    CGFloat _a = (actual); \
+    CGFloat _e = (expected); \
+    if (!isfinite(_a) || fabs(_a - _e) > (tol)) { \
+        fprintf(stderr, "FAIL [%s:%d]: " fmt " (actual=%.6f expected=%.6f tol=%.6f)\n", \
+                __func__, __LINE__, ##__VA_ARGS__, (double)_a, (double)_e, (double)(tol)); \
+        gFailures++; \
+    } \
+} while (0)
+
+static void spinRunLoop(NSTimeInterval seconds) {
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:seconds];
+    while ([until timeIntervalSinceNow] > 0) {
+        [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+}
+
+static UIVisualEffectView *findGlassViewInStage(SGRMorphStage *stage) {
+    for (UIView *sub in stage.sheetView.subviews) {
+        if ([sub isKindOfClass:UIVisualEffectView.class]) return (UIVisualEffectView *)sub;
+    }
+    return nil;
+}
+
+static void test_tap_open_single_spring_and_cutoff(void) {
+    resetMockEnvironment(NO, NO);
+    gCreatedAnimators = [NSMutableArray array];
+    gRecordedKeyframes = [NSMutableArray array];
+
+    UIWindow *container = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 428, 926)];
+    container.safeAreaInsets = UIEdgeInsetsZero;
+    UIView *overlay = [[UIView alloc] initWithFrame:container.bounds];
+    overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    UIColor *origBg = [UIColor colorWithRed:0.1 green:0.1 blue:0.1 alpha:1.0];
+    overlay.backgroundColor = origBg;
+    [container addSubview:overlay];
+    UIView *barSnapshot = [[UIView alloc] initWithFrame:gMockCardRect];
+    MockTransitionContext *ctx = [[MockTransitionContext alloc] init];
+    ctx.containerView = container;
+
+    UIViewPropertyAnimator *origAnimator = [[UIViewPropertyAnimator alloc] initWithDuration:0.3 curve:UIViewAnimationCurveEaseInOut animations:nil];
+    [origAnimator startAnimation];
+    [origAnimator stopAnimation:NO];
+
+    SGRMorphStage *stage = [[SGRMorphStage alloc] initWithContainer:container overlay:overlay barSnapshot:barSnapshot barSource:nil presenting:YES];
+    CHECK(stage != nil, "stage created");
+    CHECK(overlay.superview == stage.sheetView, "overlay reparented into sheetView");
+    CHECK(overlay.layer.backgroundColor == NULL, "overlay bg color lifted");
+    CHECK(CATransform3DIsIdentity(overlay.layer.sublayerTransform), "overlay remains 1.0x unscaled");
+    CHECK(gMockPlayerCoverHidden == YES, "player cover hidden during morph");
+    CHECK(stage.scrimView.overrideUserInterfaceStyle == UIUserInterfaceStyleDark, "scrim dark style");
+    CHECK(stage.sheetView.overrideUserInterfaceStyle == UIUserInterfaceStyleDark, "sheet dark style");
+
+    UIVisualEffectView *glass = findGlassViewInStage(stage);
+    CHECK(glass != nil && glass.effect != nil, "glassView starts with SGGlassEffect");
+    CHECK(glass.overrideUserInterfaceStyle == UIUserInterfaceStyleDark, "glass dark style");
+
+    gCreatedAnimators = [NSMutableArray array];
+    SGRMorphAnimator *morph = [[SGRMorphAnimator alloc] initWithStage:stage presenting:YES originalAnimator:origAnimator transitionContext:ctx];
+    CHECK(morph.state == UIViewAnimatingStateInactive, "initial state Inactive");
+
+    [morph startAnimation];
+    CHECK(morph.state == UIViewAnimatingStateActive && morph.isRunning, "active + running after startAnimation");
+    CHECK(gCreatedAnimators.count == 1, "tap open launches exactly 1 spring animator (got %lu)", (unsigned long)gCreatedAnimators.count);
+    UIViewPropertyAnimator *openAnim = gCreatedAnimators.firstObject;
+    CHECK([openAnim.timingParameters isKindOfClass:UISpringTimingParameters.class], "open timing is spring");
+    UISpringTimingParameters *tp = (UISpringTimingParameters *)openAnim.timingParameters;
+    SGRMorphSpringParams expected = SGRMorphOpenSpring();
+    CHECK_NEAR(tp.stiffness, expected.stiffness, 0.1, "open stiffness matches 0.32/0.88");
+    CHECK_NEAR(tp.damping, expected.damping, 0.1, "open damping matches 0.32/0.88");
+    CHECK(gRecordedKeyframes.count >= 3, "open keyframes scheduled");
+    CHECK_NEAR(glass.alpha, 1.0, 1e-6, "glass alpha never faded");
+
+    // Wait past opaque point (~0.18s) and visual settle cutoff (0.36s).
+    spinRunLoop(0.22);
+    CHECK(glass.effect == nil, "glass disabled once backdrop opaque");
+    CHECK_NEAR(glass.alpha, 1.0, 1e-6, "glass alpha still 1.0");
+
+    spinRunLoop(0.20);
+    CHECK(morph.finalized == YES, "finalized by cutoff at 0.36s");
+    CHECK(stage.tornDown == YES, "stage torn down at cutoff");
+    CHECK(overlay.superview == container, "overlay restored to container");
+    CHECK(overlay.layer.backgroundColor == origBg.CGColor, "overlay bg restored");
+    CHECK(overlay.autoresizingMask == (UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight), "overlay autoresizingMask restored");
+    CHECK(gMockPlayerCoverHidden == NO, "player cover restored");
+    CHECK(origAnimator.finishCount == 1, "origAnimator finished once (got %lu)", (unsigned long)origAnimator.finishCount);
+    CHECK(origAnimator.lastFinishPosition == UIViewAnimatingPositionEnd, "origAnimator finished at End");
+    CHECK(ctx.completeCount == 0, "does not double-complete transitionContext when origAnimator handles it");
+
+    // Fire underlying completion after cutoff — must NOT double-complete!
+    [openAnim mockSimulateFinishAtPosition:UIViewAnimatingPositionEnd];
+    CHECK(origAnimator.finishCount == 1, "completion after cutoff does not double-complete");
+
+    gCreatedAnimators = nil;
+    gRecordedKeyframes = nil;
+}
+
+static void test_tap_close_dual_spring_gate(void) {
+    resetMockEnvironment(NO, NO);
+    gCreatedAnimators = [NSMutableArray array];
+    gRecordedKeyframes = [NSMutableArray array];
+
+    UIWindow *container = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 428, 926)];
+    UIView *overlay = [[UIView alloc] initWithFrame:container.bounds];
+    [container addSubview:overlay];
+    UIView *barSnapshot = [[UIView alloc] initWithFrame:gMockCardRect];
+    MockTransitionContext *ctx = [[MockTransitionContext alloc] init];
+    ctx.containerView = container;
+
+    UIViewPropertyAnimator *origAnimator = [[UIViewPropertyAnimator alloc] initWithDuration:0.3 curve:UIViewAnimationCurveEaseInOut animations:nil];
+    [origAnimator startAnimation];
+    [origAnimator stopAnimation:NO];
+
+    SGRMorphStage *stage = [[SGRMorphStage alloc] initWithContainer:container overlay:overlay barSnapshot:barSnapshot barSource:nil presenting:NO];
+    // Simulate tab bar switching to compact while player was open (ADR 0004 retarget check).
+    gMockCompact = YES;
+    gMockCardRect = CGRectMake(82, 838, 264, 48);
+    gMockArtworkRect = CGRectMake(92, 845, 34, 34);
+
+    gCreatedAnimators = [NSMutableArray array];
+    SGRMorphAnimator *morph = [[SGRMorphAnimator alloc] initWithStage:stage presenting:NO originalAnimator:origAnimator transitionContext:ctx];
+    [morph startAnimation];
+
+    CHECK(stage.endpoints.compact == YES, "retargetFromLiveBar updated compact flag");
+    CHECK(CGRectEqualToRect(stage.endpoints.cardRect, gMockCardRect), "retargetFromLiveBar updated cardRect");
+    CHECK(gCreatedAnimators.count == 2, "tap close launches 2 concurrent animators (got %lu)", (unsigned long)gCreatedAnimators.count);
+
+    UIViewPropertyAnimator *sizeAnim = gCreatedAnimators[0];
+    UIViewPropertyAnimator *posAnim = gCreatedAnimators[1];
+    UISpringTimingParameters *sizeTP = (UISpringTimingParameters *)sizeAnim.timingParameters;
+    UISpringTimingParameters *posTP = (UISpringTimingParameters *)posAnim.timingParameters;
+    CHECK_NEAR(sizeTP.stiffness, SGRMorphCloseSizeSpring().stiffness, 0.1, "close size stiffness 0.35/0.90");
+    CHECK_NEAR(sizeTP.damping, SGRMorphCloseSizeSpring().damping, 0.1, "close size damping 0.35/0.90");
+    SGRMorphSpringParams tapPos = SGRMorphClosePositionSpring(0.0, 350.0, YES);
+    CHECK_NEAR(posTP.stiffness, tapPos.stiffness, 0.1, "tap close pos stiffness 0.32/0.84");
+    CHECK_NEAR(posTP.damping, tapPos.damping, 0.1, "tap close pos damping 0.32/0.84");
+
+    // Completing ONLY sizeAnim must NOT finalize yet.
+    [sizeAnim mockSimulateFinishAtPosition:UIViewAnimatingPositionEnd];
+    CHECK(morph.finalized == NO, "must wait for both size and position animators");
+    CHECK(origAnimator.finishCount == 0, "origAnimator not finished until both settle");
+
+    // Completing posAnim too MUST finalize once.
+    [posAnim mockSimulateFinishAtPosition:UIViewAnimatingPositionEnd];
+    CHECK(morph.finalized == YES, "finalized once both complete");
+    CHECK(stage.tornDown == YES, "stage torn down");
+    CHECK(origAnimator.finishCount == 1, "origAnimator finished once");
+    CHECK(origAnimator.lastFinishPosition == UIViewAnimatingPositionEnd, "finished at End");
+
+    // Waiting past 0.48s cutoff must not double-finish.
+    spinRunLoop(0.52);
+    CHECK(origAnimator.finishCount == 1, "cutoff does not double-finish");
+
+    gCreatedAnimators = nil;
+    gRecordedKeyframes = nil;
+}
+
+static void test_interactive_drag_down_velocity_and_cancel(void) {
+    resetMockEnvironment(NO, NO);
+
+    // Subcase A: drag down 0.0 -> 0.25 over 80ms, release with !reversed -> dual close springs with clamped velocity.
+    {
+        UIWindow *container = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 428, 926)];
+        UIView *overlay = [[UIView alloc] initWithFrame:container.bounds];
+        [container addSubview:overlay];
+        MockTransitionContext *ctx = [[MockTransitionContext alloc] init];
+        ctx.containerView = container;
+
+        UIViewPropertyAnimator *orig = [[UIViewPropertyAnimator alloc] initWithDuration:0.3 curve:UIViewAnimationCurveEaseInOut animations:nil];
+        [orig startAnimation];
+        [orig stopAnimation:NO];
+
+        SGRMorphStage *stage = [[SGRMorphStage alloc] initWithContainer:container overlay:overlay barSnapshot:nil barSource:nil presenting:NO];
+        gCreatedAnimators = [NSMutableArray array];
+        SGRMorphAnimator *morph = [[SGRMorphAnimator alloc] initWithStage:stage presenting:NO originalAnimator:orig transitionContext:ctx];
+
+        [morph pauseAnimation];
+        CHECK(morph.state == UIViewAnimatingStateActive && !morph.isRunning, "paused active state");
+        CHECK(gCreatedAnimators.count == 1, "creates 1 linear scrub animator");
+
+        for (int i = 1; i <= 4; i++) {
+            usleep(20000);
+            [morph setFractionComplete:(0.25 * i / 4.0)];
+        }
+        CHECK_NEAR(morph.fractionComplete, 0.25, 1e-6, "fractionComplete tracks scrub");
+        CHECK_NEAR(gCreatedAnimators[0].fractionComplete, 0.25, 1e-6, "scrubAnimator fractionComplete tracks");
+
+        gCreatedAnimators = [NSMutableArray array];
+        morph.reversed = NO;
+        [morph continueAnimationWithTimingParameters:[[UICubicTimingParameters alloc] initWithAnimationCurve:UIViewAnimationCurveEaseInOut] durationFactor:1.0];
+
+        CHECK(gCreatedAnimators.count == 2, "drag release launches dual close springs");
+        UISpringTimingParameters *posTP = (UISpringTimingParameters *)gCreatedAnimators[1].timingParameters;
+        CHECK(posTP.initialVelocity.dy > 0.0, "downward drag imparts positive initialVelocity (got %.4f)", (double)posTP.initialVelocity.dy);
+
+        spinRunLoop(0.52);
+        CHECK(morph.finalized == YES, "cutoff finalizes close release");
+        CHECK(orig.finishCount == 1 && orig.lastFinishPosition == UIViewAnimatingPositionEnd, "close release finishes at End");
+    }
+
+    // Subcase B: drag down 0.0 -> 0.20, release with reversed == YES -> single cancel spring 0.28/0.90 -> Start.
+    {
+        UIWindow *container = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 428, 926)];
+        UIView *overlay = [[UIView alloc] initWithFrame:container.bounds];
+        [container addSubview:overlay];
+        UIViewPropertyAnimator *orig = [[UIViewPropertyAnimator alloc] initWithDuration:0.3 curve:UIViewAnimationCurveEaseInOut animations:nil];
+        [orig startAnimation];
+        [orig stopAnimation:NO];
+
+        SGRMorphStage *stage = [[SGRMorphStage alloc] initWithContainer:container overlay:overlay barSnapshot:nil barSource:nil presenting:NO];
+        gCreatedAnimators = [NSMutableArray array];
+        SGRMorphAnimator *morph = [[SGRMorphAnimator alloc] initWithStage:stage presenting:NO originalAnimator:orig transitionContext:nil];
+
+        [morph pauseAnimation];
+        [morph setFractionComplete:0.20];
+        morph.reversed = YES;
+        CHECK(morph.isReversed == YES, "reversed setter/getter");
+
+        gCreatedAnimators = [NSMutableArray array];
+        [morph continueAnimationWithTimingParameters:[[UICubicTimingParameters alloc] initWithAnimationCurve:UIViewAnimationCurveEaseInOut] durationFactor:1.0];
+        CHECK(gCreatedAnimators.count == 1, "cancelled drag down launches 1 cancel spring");
+        UISpringTimingParameters *tp = (UISpringTimingParameters *)gCreatedAnimators[0].timingParameters;
+        CHECK_NEAR(tp.stiffness, SGRMorphCancelSpring().stiffness, 0.1, "cancel spring stiffness 0.28/0.90");
+        CHECK_NEAR(tp.damping, SGRMorphCancelSpring().damping, 0.1, "cancel spring damping 0.28/0.90");
+
+        spinRunLoop(0.36);
+        CHECK(morph.finalized == YES, "cancel spring finalizes by 0.32s cutoff");
+        CHECK(orig.finishCount == 1 && orig.lastFinishPosition == UIViewAnimatingPositionStart, "cancel finishes at Start");
+        CHECK(overlay.superview == container && overlay.alpha == 1.0, "cancelled close restores overlay visible in container");
+    }
+
+    gCreatedAnimators = nil;
+}
+
+static void test_interactive_drag_up_linear_and_handoff(void) {
+    resetMockEnvironment(NO, NO);
+
+    // Subcase A: drag up 0.0 -> 0.55, finish open (!reversed).
+    {
+        UIWindow *container = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 428, 926)];
+        UIView *overlay = [[UIView alloc] initWithFrame:container.bounds];
+        [container addSubview:overlay];
+        UIViewPropertyAnimator *orig = [[UIViewPropertyAnimator alloc] initWithDuration:0.3 curve:UIViewAnimationCurveEaseInOut animations:nil];
+        [orig startAnimation];
+        [orig stopAnimation:NO];
+
+        SGRMorphStage *stage = [[SGRMorphStage alloc] initWithContainer:container overlay:overlay barSnapshot:nil barSource:nil presenting:YES];
+        gCreatedAnimators = [NSMutableArray array];
+        SGRMorphAnimator *morph = [[SGRMorphAnimator alloc] initWithStage:stage presenting:YES originalAnimator:orig transitionContext:nil];
+
+        [morph pauseAnimation];
+        CHECK(gCreatedAnimators.count == 1, "creates linear scrub animator");
+        CHECK([gCreatedAnimators[0].timingParameters isKindOfClass:UICubicTimingParameters.class], "scrub animator is cubic/linear");
+        UICubicTimingParameters *cubic = (UICubicTimingParameters *)gCreatedAnimators[0].timingParameters;
+        CHECK(cubic.animationCurve == UIViewAnimationCurveLinear, "scrub animator uses Linear curve");
+
+        [morph setFractionComplete:0.55];
+        CHECK_NEAR(morph.fractionComplete, 0.55, 1e-6, "fractionComplete == 0.55");
+        CHECK_NEAR(gCreatedAnimators[0].fractionComplete, 0.55, 1e-6, "scrubAnimator 1:1 linear progress");
+
+        gCreatedAnimators = [NSMutableArray array];
+        morph.reversed = NO;
+        [morph continueAnimationWithTimingParameters:nil durationFactor:1.0];
+        CHECK(gCreatedAnimators.count == 1, "handoff launches remaining open spring");
+        UISpringTimingParameters *tp = (UISpringTimingParameters *)gCreatedAnimators[0].timingParameters;
+        CHECK_NEAR(tp.stiffness, SGRMorphOpenSpring().stiffness, 0.1, "handoff uses open spring");
+
+        spinRunLoop(0.40);
+        CHECK(morph.finalized == YES, "open handoff finalizes");
+        CHECK(orig.finishCount == 1 && orig.lastFinishPosition == UIViewAnimatingPositionEnd, "open handoff finishes at End");
+    }
+
+    // Subcase B: drag up 0.0 -> 0.30, cancel (reversed == YES).
+    {
+        UIWindow *container = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 428, 926)];
+        UIView *overlay = [[UIView alloc] initWithFrame:container.bounds];
+        [container addSubview:overlay];
+        UIViewPropertyAnimator *orig = [[UIViewPropertyAnimator alloc] initWithDuration:0.3 curve:UIViewAnimationCurveEaseInOut animations:nil];
+        [orig startAnimation];
+        [orig stopAnimation:NO];
+
+        SGRMorphStage *stage = [[SGRMorphStage alloc] initWithContainer:container overlay:overlay barSnapshot:nil barSource:nil presenting:YES];
+        gCreatedAnimators = [NSMutableArray array];
+        SGRMorphAnimator *morph = [[SGRMorphAnimator alloc] initWithStage:stage presenting:YES originalAnimator:orig transitionContext:nil];
+
+        [morph pauseAnimation];
+        [morph setFractionComplete:0.30];
+        morph.reversed = YES;
+
+        gCreatedAnimators = [NSMutableArray array];
+        [morph continueAnimationWithTimingParameters:nil durationFactor:1.0];
+        CHECK(gCreatedAnimators.count == 1, "cancel open launches return spring");
+        UISpringTimingParameters *tp = (UISpringTimingParameters *)gCreatedAnimators[0].timingParameters;
+        CHECK_NEAR(tp.stiffness, SGRMorphCancelSpring().stiffness, 0.1, "cancel spring 0.28/0.90");
+
+        spinRunLoop(0.36);
+        CHECK(morph.finalized == YES, "cancel open finalizes");
+        CHECK(orig.finishCount == 1 && orig.lastFinishPosition == UIViewAnimatingPositionStart, "cancel open finishes at Start");
+        CHECK_NEAR(overlay.alpha, 0.0, 1e-6, "cancelled open hides overlay");
+    }
+
+    gCreatedAnimators = nil;
+}
+
+static void test_rapid_reopen_and_reuse_idempotency(void) {
+    resetMockEnvironment(NO, NO);
+    gCreatedAnimators = [NSMutableArray array];
+
+    UIWindow *container = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 428, 926)];
+    UIView *overlay = [[UIView alloc] initWithFrame:container.bounds];
+    [container addSubview:overlay];
+    UIViewPropertyAnimator *orig = [[UIViewPropertyAnimator alloc] initWithDuration:0.3 curve:UIViewAnimationCurveEaseInOut animations:nil];
+    [orig startAnimation];
+    [orig stopAnimation:NO];
+
+    SGRMorphStage *stage = [[SGRMorphStage alloc] initWithContainer:container overlay:overlay barSnapshot:nil barSource:nil presenting:YES];
+    SGRMorphAnimator *morph = [[SGRMorphAnimator alloc] initWithStage:stage presenting:YES originalAnimator:orig transitionContext:nil];
+
+    __block NSUInteger extraCompletionCalls = 0;
+    [morph addCompletion:^(__unused UIViewAnimatingPosition pos) {
+        extraCompletionCalls++;
+    }];
+
+    [morph startAnimation];
+    [morph invalidateForReuse];
+    [morph invalidateForReuse]; // second call must be no-op
+
+    CHECK(morph.finalized == YES, "finalized on invalidateForReuse");
+    CHECK(stage.tornDown == YES, "stage torn down cleanly");
+    CHECK(orig.finishCount == 1, "origAnimator completed at most once (got %lu)", (unsigned long)orig.finishCount);
+    CHECK(extraCompletionCalls == 1, "addCompletion block invoked once");
+
+    // Wait past cutoff to verify invalidated generation timer does nothing.
+    spinRunLoop(0.40);
+    CHECK(orig.finishCount == 1, "stale timer does not double-complete");
+    CHECK(extraCompletionCalls == 1, "stale timer does not re-invoke completion");
+
+    gCreatedAnimators = nil;
+}
+
+static void test_compact_inline_crop_and_jam_isolation(void) {
+    resetMockEnvironment(YES, YES);
+
+    UIWindow *container = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 428, 926)];
+    UIView *overlay = [[UIView alloc] initWithFrame:container.bounds];
+    [container addSubview:overlay];
+
+    // Full-width bar source (428pt wide) holding both Jam strip above (y=794..838) and compact inline card (x=82, y=838, w=264, h=48).
+    UIView *barSource = [[UIView alloc] initWithFrame:CGRectMake(0, 794, 428, 92)];
+    [container addSubview:barSource];
+    UIView *barSnapshot = [[UIView alloc] initWithFrame:CGRectMake(0, 794, 428, 92)];
+    [container addSubview:barSnapshot];
+
+    SGRMorphStage *stage = [[SGRMorphStage alloc] initWithContainer:container overlay:overlay barSnapshot:barSnapshot barSource:barSource presenting:YES];
+    CHECK(stage != nil, "compact + jam stage created");
+    CHECK(stage.endpoints.compact == YES, "compact flag set");
+    CHECK(stage.endpoints.hasJamStrip == YES, "hasJamStrip flag set");
+
+    // barContentView is top-pinned inside sheetView with exact cardRect.size (264 x 48) and clipsToBounds = YES.
+    CHECK(stage.barContentView.superview == stage.sheetView, "barContentView inside sheetView");
+    CHECK(stage.barContentView.clipsToBounds == YES, "barContentView clipsToBounds");
+    CHECK(CGRectEqualToRect(stage.barContentView.frame, CGRectMake(0, 0, 264, 48)), "barContentView sized to compact card");
+    CHECK(barSnapshot.superview == stage.barContentView, "barSnapshot hosted inside barContentView");
+    CHECK(CGRectEqualToRect(barSnapshot.frame, CGRectMake(-82, -44, 428, 92)),
+          "barSnapshot offset by (-cardInBar.x, -cardInBar.y) (got %.1f, %.1f)",
+          (double)barSnapshot.frame.origin.x, (double)barSnapshot.frame.origin.y);
+
+    // Jam strip is isolated outside sheetView in container.
+    CHECK(stage.jamStripView != nil, "jamStripView created");
+    CHECK(stage.jamStripView.superview == container, "jamStripView lives in container outside sheetView");
+    CHECK(stage.jamStripView.clipsToBounds == YES, "jamStripView clipsToBounds");
+    CHECK(CGRectEqualToRect(stage.jamStripView.frame, gMockStripRect), "jamStripView positioned at strip frame");
+    CHECK(stage.jamStripView.overrideUserInterfaceStyle == UIUserInterfaceStyleDark, "jamStripView dark style");
+
+    [stage applyState:SGRMorphEvaluateOpen(stage.endpoints, 0.0)];
+    CHECK_NEAR(stage.jamStripView.alpha, 1.0, 1e-6, "jam strip visible at p=0");
+    [stage applyState:SGRMorphEvaluateOpen(stage.endpoints, 0.25)];
+    CHECK_NEAR(stage.jamStripView.alpha, 0.0, 1e-6, "jam strip faded by p=0.25");
+
+    [stage tearDownCompleted:YES presenting:YES];
+    CHECK(stage.jamStripView.superview == nil, "jamStripView removed on teardown");
+}
+
+static void test_cold_open_fallback_and_context_only_completion(void) {
+    resetMockEnvironment(NO, NO);
+    gMockPlayerCoverRect = CGRectNull;
+    gMockFieldColor = nil;
+
+    UIWindow *container = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 428, 926)];
+    container.safeAreaInsets = (UIEdgeInsets){ 59.0, 0.0, 34.0, 0.0 };
+    UIView *overlay = [[UIView alloc] initWithFrame:container.bounds];
+    [container addSubview:overlay];
+    MockTransitionContext *ctx = [[MockTransitionContext alloc] init];
+    ctx.containerView = container;
+
+    SGRMorphStage *stage = [[SGRMorphStage alloc] initWithContainer:container overlay:overlay barSnapshot:nil barSource:nil presenting:YES];
+    CHECK(stage != nil, "cold open stage created");
+    CHECK(overlay.layoutCount == 1, "triggers one-time layoutIfNeeded when cover frame is null");
+    CGRect expectedFallback = SGRMorphFallbackPlayerCoverRect(container.bounds, 59.0, 1.0);
+    CHECK(CGRectEqualToRect(stage.endpoints.playerCoverRect, expectedFallback), "uses deterministic fallback playerCoverRect");
+    CGFloat r = 1.0, g = 1.0, b = 1.0, a = 0.0;
+    [stage.backdropFillView.backgroundColor getRed:&r green:&g blue:&b alpha:&a];
+    CHECK(a > 0.99 && r < 0.3 && g < 0.3 && b < 0.35, "samples darkened color from artwork when fieldColor is nil");
+
+    SGRMorphAnimator *morph = [[SGRMorphAnimator alloc] initWithStage:stage presenting:YES originalAnimator:nil transitionContext:ctx];
+    [morph startAnimation];
+    spinRunLoop(0.40);
+    CHECK(morph.finalized == YES, "finalized with nil originalAnimator");
+    CHECK(ctx.completeCount == 1 && ctx.lastCompleteResult == YES, "falls back to transitionContext completeTransition:YES");
+}
+
+int main(void) {
+    @autoreleasepool {
+        test_tap_open_single_spring_and_cutoff();
+        test_tap_close_dual_spring_gate();
+        test_interactive_drag_down_velocity_and_cancel();
+        test_interactive_drag_up_linear_and_handoff();
+        test_rapid_reopen_and_reuse_idempotency();
+        test_compact_inline_crop_and_jam_isolation();
+        test_cold_open_fallback_and_context_only_completion();
+    }
+    if (gFailures > 0) {
+        fprintf(stderr, "ANIMATOR & STAGE TESTS FAILED: %d failure(s)\n", gFailures);
+        return 1;
+    }
+    printf("ALL ANIMATOR & STAGE TESTS PASSED\n");
+    return 0;
+}

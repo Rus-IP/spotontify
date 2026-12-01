@@ -1,0 +1,41 @@
+#import <UIKit/UIKit.h>
+#import "Redesigned/Player/Morph/SGRMorphSpec.h"
+
+NS_ASSUME_NONNULL_BEGIN
+
+// UIKit presentation stage for the iOS 26 mini-player <-> full-screen player morph.
+// Hosts the dimming scrim, unified clipping sheet, live Liquid Glass pane, opaque backdrop
+// bridge, unscaled (1.0x) top-anchored player overlay, cropped mini-player content,
+// flown artwork cover, and isolated Jam strip.
+@interface SGRMorphStage : NSObject
+
+- (nullable instancetype)initWithContainer:(UIView *)container
+                                   overlay:(UIView *)overlay
+                               barSnapshot:(nullable UIView *)barSnapshot
+                                 barSource:(nullable UIView *)barSource
+                                presenting:(BOOL)presenting;
+
+@property (nonatomic, readonly) SGRMorphEndpoints endpoints;
+@property (nonatomic, readonly) UIView *sheetView;
+@property (nonatomic, readonly) UIView *scrimView;
+@property (nonatomic, readonly) UIView *backdropFillView;
+@property (nonatomic, readonly) UIView *barContentView;
+@property (nonatomic, readonly, nullable) UIView *jamStripView;
+@property (nonatomic, readonly) UIImageView *coverView;
+@property (nonatomic, readonly, weak, nullable) UIView *overlayView;
+@property (nonatomic, readonly) BOOL tornDown;
+
+- (void)applyState:(SGRMorphFrameState)state;
+- (void)setGlassEnabled:(BOOL)enabled;
+- (void)setRimAlpha:(CGFloat)alpha;
+- (void)applySheetSize:(CGSize)size
+          cornerRadius:(CGFloat)radius
+             coverSize:(CGSize)coverSize
+           coverRadius:(CGFloat)coverRadius;
+- (void)applySheetCenterY:(CGFloat)sheetMidY coverCenterY:(CGFloat)coverMidY;
+- (void)retargetFromLiveBar;
+- (void)tearDownCompleted:(BOOL)completed presenting:(BOOL)presenting;
+
+@end
+
+NS_ASSUME_NONNULL_END

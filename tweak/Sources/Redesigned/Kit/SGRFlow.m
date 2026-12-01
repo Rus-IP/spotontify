@@ -259,6 +259,8 @@ static NSArray *discColors(UIColor *color) {
     if (hasSrcSize && hasDstSize) {
         _hasCopiedPose = NO;
         _laidOutFor = dstSize;
+        _base.frame = self.bounds;
+        _shade.frame = self.bounds;
         CGFloat side = MAX(dstSize.width, dstSize.height);
         CGFloat sx = dstSize.width / srcSize.width;
         CGFloat sy = dstSize.height / srcSize.height;
@@ -267,6 +269,7 @@ static NSArray *discColors(UIColor *color) {
             _discs[i].bounds = CGRectMake(0, 0, diameter, diameter);
             _discs[i].position = CGPointMake(_copiedPos[i].x * sx, _copiedPos[i].y * sy);
         }
+        [self setNeedsLayout];
     } else if (hasSrcSize) {
         _copiedFromSize = srcSize;
         _hasCopiedPose = YES;

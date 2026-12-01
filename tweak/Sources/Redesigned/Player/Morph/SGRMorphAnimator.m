@@ -134,6 +134,7 @@
     _smoothedVelocityPtPerSec = 0.0;
 
     if (_scrubAnimator) return;
+    [self _stopChildAnimators];
 
     SGRMorphEndpoints ep = _stage.endpoints;
     if (_presenting) {

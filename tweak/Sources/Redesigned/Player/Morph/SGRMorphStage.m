@@ -285,7 +285,10 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     if (!presenting && liveField && liveField.window != nil && liveField.bounds.size.width > 1.0) {
         backdropProxy = [liveField snapshotViewAfterScreenUpdates:NO];
         if (backdropProxy) {
-            backdropProxy.frame = CGRectMake(0.0, 0.0, liveField.bounds.size.width, liveField.bounds.size.height);
+            CGRect fieldInContainer = [liveField convertRect:liveField.bounds toView:container];
+            backdropProxy.frame = CGRectOffset(fieldInContainer,
+                                               -containerBounds.origin.x,
+                                               -containerBounds.origin.y);
             backdropProxy.autoresizingMask = UIViewAutoresizingNone;
             backdropProxy.userInteractionEnabled = NO;
             [_backdropFillView addSubview:backdropProxy];
@@ -300,9 +303,6 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
         proxyField.userInteractionEnabled = NO;
         proxyField.bleed = UIEdgeInsetsZero;
         proxyField.motionHeld = YES;
-        if (!container.window) {
-            proxyField.backdropHeight = containerBounds.size.height;
-        }
         [_backdropFillView addSubview:proxyField];
 
         BOOL needsArtworkSetup = (liveField == nil);
@@ -310,6 +310,9 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
             [proxyField copyVisualStateFrom:liveField];
             BOOL neutral = (!liveField.fieldColor || CGColorEqualToColor(liveField.fieldColor.CGColor, SGRNeutralField().CGColor));
             needsArtworkSetup = (neutral && artwork != nil);
+        }
+        if (!container.window && proxyField.backdropHeight <= 0.0) {
+            proxyField.backdropHeight = containerBounds.size.height;
         }
         if (needsArtworkSetup) {
             proxyField.showsBackdrop = YES;

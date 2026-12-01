@@ -78,6 +78,8 @@
             _smoothedVelocityPtPerSec = (_smoothedVelocityPtPerSec == 0.0)
                 ? instV
                 : (0.65 * instV + 0.35 * _smoothedVelocityPtPerSec);
+        } else if (dt >= 0.25) {
+            _smoothedVelocityPtPerSec = 0.0;
         }
     }
     _lastFraction = f;
@@ -90,8 +92,6 @@
     }
     if (_presenting && _interactive) {
         [_stage setGlassEnabled:(f < SGRMorphOpenBackdropWindow().end)];
-        CGFloat bdAlpha = SGRMorphEvaluateOpen(_stage.endpoints, f).backdropAlpha;
-        [_stage setRimAlpha:fmax(0.0, 1.0 - bdAlpha)];
     }
 }
 
@@ -143,10 +143,10 @@
         [_stage applyState:s0];
 
         SGRMorphFrameState s1 = SGRMorphEvaluateOpen(ep, 1.0);
+        CGRect s1Local = CGRectOffset(s1.sheetRect, -ep.containerBounds.origin.x, -ep.containerBounds.origin.y);
         SGRMorphStage *stage = _stage;
         _scrubAnimator = [[UIViewPropertyAnimator alloc] initWithDuration:1.0 curve:UIViewAnimationCurveLinear animations:^{
-            stage.sheetView.frame = s1.sheetRect;
-            stage.sheetView.layer.cornerRadius = s1.sheetCornerRadius;
+            [stage applySheetFrame:s1Local cornerRadius:s1.sheetCornerRadius];
             stage.coverView.frame = s1.coverRect;
             stage.coverView.layer.cornerRadius = s1.coverCornerRadius;
             stage.scrimView.alpha = s1.scrimAlpha;
@@ -196,15 +196,16 @@
         [_stage applyState:d0];
 
         SGRMorphFrameState d1 = SGRMorphEvaluateDragDown(ep, 1.0);
+        CGRect d1Local = CGRectOffset(d1.sheetRect, -ep.containerBounds.origin.x, -ep.containerBounds.origin.y);
         SGRMorphStage *stage = _stage;
         _scrubAnimator = [[UIViewPropertyAnimator alloc] initWithDuration:1.0 curve:UIViewAnimationCurveLinear animations:^{
-            stage.sheetView.frame = d1.sheetRect;
+            stage.sheetView.frame = d1Local;
 
             [UIView animateKeyframesWithDuration:0.0 delay:0.0 options:0 animations:^{
                 [UIView addKeyframeWithRelativeStartTime:0.0
                                         relativeDuration:0.30
                                               animations:^{
-                    stage.sheetView.layer.cornerRadius = kSGRMorphDragCornerRadius;
+                    [stage applyCornerRadius:kSGRMorphDragCornerRadius];
                 }];
                 [UIView addKeyframeWithRelativeStartTime:0.0
                                         relativeDuration:0.50
@@ -227,6 +228,11 @@
 
     CGFloat p = _scrubAnimator ? _scrubAnimator.fractionComplete : _fractionComplete;
     p = isfinite(p) ? fmax(0.0, fmin(1.0, p)) : 0.0;
+
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (_hasLastFraction && (now - _lastTimestamp) > 0.12) {
+        _smoothedVelocityPtPerSec = 0.0;
+    }
 
     if (_scrubAnimator) {
         [_scrubAnimator stopAnimation:YES];
@@ -263,6 +269,14 @@
     _running = NO;
     if (withoutFinishing) {
         _state = UIViewAnimatingStateInactive;
+        if (_originalAnimator) {
+            if (_originalAnimator.state == UIViewAnimatingStateActive) {
+                [_originalAnimator stopAnimation:YES];
+            } else if (_originalAnimator.state == UIViewAnimatingStateStopped) {
+                [_originalAnimator finishAnimationAtPosition:UIViewAnimatingPositionStart];
+            }
+            _originalAnimator = nil;
+        }
         if (!_finalized) {
             _finalized = YES;
             [_stage tearDownCompleted:NO presenting:_presenting];
@@ -290,17 +304,17 @@
     UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithMass:1.0
                                                                             stiffness:spring.stiffness
                                                                               damping:spring.damping
-                                                                      initialVelocity:CGVectorZero];
+                                                                      initialVelocity:CGVectorMake(0.0, 0.0)];
     _openAnimator = [[UIViewPropertyAnimator alloc] initWithDuration:0.0 timingParameters:timing];
     NSTimeInterval uikitSettle = (_openAnimator.duration > 0.0) ? _openAnimator.duration : 0.85;
 
     SGRMorphEndpoints ep = _stage.endpoints;
     SGRMorphFrameState s1 = SGRMorphEvaluateOpen(ep, 1.0);
+    CGRect s1Local = CGRectOffset(s1.sheetRect, -ep.containerBounds.origin.x, -ep.containerBounds.origin.y);
     SGRMorphStage *stage = _stage;
 
     [_openAnimator addAnimations:^{
-        stage.sheetView.frame = s1.sheetRect;
-        stage.sheetView.layer.cornerRadius = s1.sheetCornerRadius;
+        [stage applySheetFrame:s1Local cornerRadius:s1.sheetCornerRadius];
         stage.coverView.frame = s1.coverRect;
         stage.coverView.layer.cornerRadius = s1.coverCornerRadius;
         stage.scrimView.alpha = s1.scrimAlpha;
@@ -396,11 +410,11 @@
     SGRMorphFrameState sTarget = SGRMorphEvaluateOpen(ep, 0.0);
     SGRMorphSpringParams sizeSpring = SGRMorphCloseSizeSpring();
 
-    CGFloat currentSheetMidY = _stage.sheetView.center.y;
+    CGFloat currentSheetMidY = _stage.sheetPositionHost.frame.origin.y + _stage.sheetView.center.y;
     CGFloat targetSheetMidY = CGRectGetMidY(sTarget.sheetRect);
-    CGFloat remainingDist = targetSheetMidY - currentSheetMidY;
-    SGRMorphSpringParams posSpring = SGRMorphClosePositionSpring(velocityPtPerSec, remainingDist, ep.compact);
-    CGFloat targetCoverMidY = CGRectGetMidY(sTarget.coverRect);
+    CGFloat deltaY = targetSheetMidY - currentSheetMidY;
+    SGRMorphSpringParams posSpring = SGRMorphClosePositionSpring(velocityPtPerSec, deltaY, ep.compact);
+    CGFloat targetHostMidY = _stage.sheetPositionHost.center.y + deltaY;
 
     SGRMorphStage *stage = _stage;
     NSUInteger gen = ++_generation;
@@ -411,7 +425,7 @@
     UISpringTimingParameters *sizeTP = [[UISpringTimingParameters alloc] initWithMass:1.0
                                                                             stiffness:sizeSpring.stiffness
                                                                               damping:sizeSpring.damping
-                                                                      initialVelocity:CGVectorZero];
+                                                                      initialVelocity:CGVectorMake(0.0, 0.0)];
     _sizeAnimator = [[UIViewPropertyAnimator alloc] initWithDuration:0.0 timingParameters:sizeTP];
     NSTimeInterval sizeSettle = (_sizeAnimator.duration > 0.0) ? _sizeAnimator.duration : 0.90;
 
@@ -475,7 +489,7 @@
     _positionAnimator = [[UIViewPropertyAnimator alloc] initWithDuration:0.0 timingParameters:posTP];
 
     [_positionAnimator addAnimations:^{
-        [stage applySheetCenterY:targetSheetMidY coverCenterY:targetCoverMidY];
+        [stage applySheetHostCenterY:targetHostMidY];
     }];
 
     [_positionAnimator addCompletion:^(__unused UIViewAnimatingPosition pos) {
@@ -504,7 +518,7 @@
     UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithMass:1.0
                                                                             stiffness:spring.stiffness
                                                                               damping:spring.damping
-                                                                      initialVelocity:CGVectorZero];
+                                                                      initialVelocity:CGVectorMake(0.0, 0.0)];
     _openAnimator = [[UIViewPropertyAnimator alloc] initWithDuration:0.0 timingParameters:timing];
 
     SGRMorphEndpoints ep = _stage.endpoints;

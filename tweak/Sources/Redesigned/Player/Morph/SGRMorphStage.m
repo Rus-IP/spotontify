@@ -123,7 +123,6 @@ static CGFloat SGRMorphLerp(CGFloat a, CGFloat b, CGFloat t) {
     UIViewAutoresizing _originalOverlayAutoresizingMask;
     BOOL _glassEnabled;
     BOOL _hasBarArtwork;
-    BOOL _hidPlayerCover;
 }
 
 - (nullable instancetype)initWithContainer:(UIView *)container
@@ -187,7 +186,7 @@ static CGFloat SGRMorphLerp(CGFloat a, CGFloat b, CGFloat t) {
     if (!fillColor) fillColor = SGRMorphSampleDarkenedColor(artwork);
     if (!fillColor) fillColor = UIColor.blackColor;
 
-    // 1. Background dimming scrim behind sheetView.
+    // 1. Background dimming scrim behind sheetPositionHost.
     _scrimView = [[UIView alloc] initWithFrame:containerBounds];
     _scrimView.backgroundColor = UIColor.blackColor;
     _scrimView.alpha = 0.0;
@@ -195,18 +194,30 @@ static CGFloat SGRMorphLerp(CGFloat a, CGFloat b, CGFloat t) {
     _scrimView.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     [container addSubview:_scrimView];
 
-    // 2. Unified clipping morph sheet.
-    _sheetView = [[UIView alloc] initWithFrame:presenting ? cardRect : containerBounds];
+    // 2. Non-clipping vertical position carrier so close position spring never collides with size spring on CALayer.position.
+    _sheetPositionHost = [[UIView alloc] initWithFrame:containerBounds];
+    _sheetPositionHost.backgroundColor = UIColor.clearColor;
+    _sheetPositionHost.clipsToBounds = NO;
+    _sheetPositionHost.autoresizesSubviews = NO;
+    _sheetPositionHost.userInteractionEnabled = NO;
+    _sheetPositionHost.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    [container addSubview:_sheetPositionHost];
+
+    // 3. Unified clipping morph sheet inside sheetPositionHost.
+    CGRect initialSheetFrame = CGRectOffset(presenting ? cardRect : containerBounds,
+                                            -containerBounds.origin.x,
+                                            -containerBounds.origin.y);
+    _sheetView = [[UIView alloc] initWithFrame:initialSheetFrame];
     _sheetView.clipsToBounds = YES;
-    _sheetView.autoresizesSubviews = NO;
+    _sheetView.autoresizesSubviews = YES;
     _sheetView.layer.cornerCurve = kCACornerCurveContinuous;
     _sheetView.layer.cornerRadius = presenting ? cardRadius : _endpoints.screenRadius;
     _sheetView.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _sheetView.userInteractionEnabled = NO;
     _sheetView.backgroundColor = UIColor.clearColor;
-    [container addSubview:_sheetView];
+    [_sheetPositionHost addSubview:_sheetView];
 
-    // 2a. Live Liquid Glass layer inside sheetView (never animated by alpha).
+    // 3a. Live Liquid Glass layer inside sheetView (never animated by alpha).
     _glassEnabled = YES;
     _glassView = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
     _glassView.frame = _sheetView.bounds;
@@ -216,7 +227,7 @@ static CGFloat SGRMorphLerp(CGFloat a, CGFloat b, CGFloat t) {
     SGShapeGlass(_glassView, _sheetView.layer.cornerRadius, NO);
     [_sheetView addSubview:_glassView];
 
-    _rimView = [[UIView alloc] initWithFrame:_glassView.contentView.bounds];
+    _rimView = [[UIView alloc] initWithFrame:_sheetView.bounds];
     _rimView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _rimView.userInteractionEnabled = NO;
     _rimView.backgroundColor = UIColor.clearColor;
@@ -226,17 +237,14 @@ static CGFloat SGRMorphLerp(CGFloat a, CGFloat b, CGFloat t) {
     _rimView.layer.cornerRadius = _sheetView.layer.cornerRadius;
     [_glassView.contentView addSubview:_rimView];
 
-    // 2b. Opaque backdrop bridge in front of glassView.
+    // 3b. Opaque backdrop bridge in front of glassView (clipped by _sheetView).
     _backdropFillView = [[UIView alloc] initWithFrame:_sheetView.bounds];
     _backdropFillView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    _backdropFillView.layer.cornerCurve = kCACornerCurveContinuous;
-    _backdropFillView.layer.cornerRadius = _sheetView.layer.cornerRadius;
-    _backdropFillView.clipsToBounds = YES;
     _backdropFillView.userInteractionEnabled = NO;
     _backdropFillView.backgroundColor = fillColor;
     [_sheetView addSubview:_backdropFillView];
 
-    // 2c. Full-screen player overlay temporarily reparented at unscaled 1.0x, top-anchored at {0, 0}.
+    // 3c. Full-screen player overlay temporarily reparented at unscaled 1.0x, top-anchored at {0, 0}.
     _originalOverlayBgColor = CGColorRetain(overlay.layer.backgroundColor);
     _originalOverlayAutoresizingMask = overlay.autoresizingMask;
     overlay.autoresizingMask = UIViewAutoresizingNone;
@@ -246,29 +254,17 @@ static CGFloat SGRMorphLerp(CGFloat a, CGFloat b, CGFloat t) {
     overlay.frame = (CGRect){ CGPointZero, containerBounds.size };
     [_sheetView addSubview:overlay];
 
-    // 2d. Top-pinned mini-player content container cropped strictly to cardRect.
+    // 3d. Top-pinned mini-player content container cropped strictly to cardRect.
     _barContentView = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, cardRect.size.width, cardRect.size.height)];
     _barContentView.clipsToBounds = YES;
+    _barContentView.autoresizingMask = UIViewAutoresizingNone;
     _barContentView.userInteractionEnabled = NO;
     if (barSnapshot) {
-        CGRect barFrameInContainer = CGRectNull;
-        if (barSource && barSource.window && container.window) {
-            barFrameInContainer = [container convertRect:barSource.bounds fromView:barSource];
-        } else if (barSnapshot.superview == container) {
-            barFrameInContainer = barSnapshot.frame;
-        } else if (!CGRectIsEmpty(barSnapshot.frame)) {
-            barFrameInContainer = barSnapshot.frame;
-        }
-
-        CGPoint cardOffset = CGPointZero;
-        if (!CGRectIsNull(barFrameInContainer) && !CGRectIsEmpty(barFrameInContainer)) {
-            cardOffset.x = cardRect.origin.x - barFrameInContainer.origin.x;
-            cardOffset.y = cardRect.origin.y - barFrameInContainer.origin.y;
-        } else {
-            cardOffset.x = fmax(0.0, (barSnapshot.bounds.size.width - cardRect.size.width) * 0.5);
-            cardOffset.y = fmax(0.0, stripHeight);
-        }
-
+        CGPoint cardOffset = [self _cardOffsetInSnapshot:barSnapshot
+                                               barSource:barSource
+                                               container:container
+                                                cardRect:cardRect
+                                             stripHeight:stripHeight];
         barSnapshot.frame = CGRectMake(-cardOffset.x,
                                        -cardOffset.y,
                                        barSnapshot.bounds.size.width,
@@ -277,21 +273,21 @@ static CGFloat SGRMorphLerp(CGFloat a, CGFloat b, CGFloat t) {
     }
     [_sheetView addSubview:_barContentView];
 
-    // 2e. Flown artwork image view clipped inside sheetView above overlayView.
+    // 3e. Flown artwork image view clipped inside sheetView above overlayView.
     _coverView = [[UIImageView alloc] initWithImage:artwork];
     _coverView.contentMode = UIViewContentModeScaleAspectFill;
     _coverView.clipsToBounds = YES;
+    _coverView.autoresizingMask = UIViewAutoresizingNone;
     _coverView.layer.cornerCurve = kCACornerCurveContinuous;
     _coverView.userInteractionEnabled = NO;
     if (!artwork || !_hasBarArtwork) {
         _coverView.hidden = YES;
     } else {
         SGRPlayerSetCoverHidden(YES);
-        _hidPlayerCover = YES;
     }
     [_sheetView addSubview:_coverView];
 
-    // 3. Isolated Jam strip outside sheetView so it never stretches with the card.
+    // 4. Isolated Jam strip outside sheetPositionHost/sheetView so it never stretches with the card.
     if (hasJamStrip) {
         _jamStripView = [[UIView alloc] initWithFrame:stripRect];
         _jamStripView.clipsToBounds = YES;
@@ -330,19 +326,39 @@ static CGFloat SGRMorphLerp(CGFloat a, CGFloat b, CGFloat t) {
     _originalOverlayBgColor = NULL;
 }
 
+- (CGPoint)_cardOffsetInSnapshot:(UIView *)barSnapshot
+                       barSource:(nullable UIView *)barSource
+                       container:(UIView *)container
+                        cardRect:(CGRect)cardRect
+                     stripHeight:(CGFloat)stripHeight {
+    CGRect barFrameInContainer = CGRectNull;
+    if (barSource && barSource.window && container.window) {
+        barFrameInContainer = [container convertRect:barSource.bounds fromView:barSource];
+    } else if (barSnapshot.superview == container) {
+        barFrameInContainer = barSnapshot.frame;
+    } else if (barSnapshot.superview && barSnapshot.superview.window && container.window) {
+        barFrameInContainer = [container convertRect:barSnapshot.frame fromView:barSnapshot.superview];
+    }
+
+    if (!CGRectIsNull(barFrameInContainer) && !CGRectIsEmpty(barFrameInContainer)) {
+        return CGPointMake(cardRect.origin.x - barFrameInContainer.origin.x,
+                           cardRect.origin.y - barFrameInContainer.origin.y);
+    }
+
+    return CGPointMake(fmax(0.0, (barSnapshot.bounds.size.width - cardRect.size.width) * 0.5),
+                       fmax(0.0, stripHeight));
+}
+
 - (void)applyState:(SGRMorphFrameState)state {
     if (_tornDown) return;
 
-    _sheetView.frame = state.sheetRect;
-    _sheetView.layer.cornerRadius = state.sheetCornerRadius;
-    _glassView.frame = _sheetView.bounds;
-    SGShapeGlass(_glassView, state.sheetCornerRadius, NO);
-    _rimView.frame = _glassView.contentView.bounds;
-    _rimView.layer.cornerRadius = state.sheetCornerRadius;
-    _rimView.alpha = fmax(0.0, 1.0 - state.backdropAlpha);
+    _sheetPositionHost.frame = _endpoints.containerBounds;
+    CGRect localSheetRect = CGRectOffset(state.sheetRect,
+                                         -_endpoints.containerBounds.origin.x,
+                                         -_endpoints.containerBounds.origin.y);
+    [self applySheetFrame:localSheetRect cornerRadius:state.sheetCornerRadius];
 
-    _backdropFillView.frame = _sheetView.bounds;
-    _backdropFillView.layer.cornerRadius = state.sheetCornerRadius;
+    _rimView.alpha = fmax(0.0, 1.0 - state.backdropAlpha);
     _backdropFillView.alpha = state.backdropAlpha;
 
     _overlayView.alpha = state.playerAlpha;
@@ -357,6 +373,19 @@ static CGFloat SGRMorphLerp(CGFloat a, CGFloat b, CGFloat t) {
     _jamStripView.alpha = state.jamStripAlpha;
 
     [self setGlassEnabled:state.glassActive];
+}
+
+- (void)applySheetFrame:(CGRect)frame cornerRadius:(CGFloat)radius {
+    if (_tornDown) return;
+    _sheetView.frame = frame;
+    [self applyCornerRadius:radius];
+}
+
+- (void)applyCornerRadius:(CGFloat)radius {
+    if (_tornDown) return;
+    _sheetView.layer.cornerRadius = radius;
+    SGShapeGlass(_glassView, radius, NO);
+    _rimView.layer.cornerRadius = radius;
 }
 
 - (void)setGlassEnabled:(BOOL)enabled {
@@ -378,26 +407,19 @@ static CGFloat SGRMorphLerp(CGFloat a, CGFloat b, CGFloat t) {
 
     CGFloat fullW = _endpoints.containerBounds.size.width;
     CGFloat cardW = _endpoints.cardRect.size.width;
-    CGFloat sheetMidX = CGRectGetMidX(_endpoints.cardRect);
+    CGFloat targetSheetMidX = CGRectGetMidX(_endpoints.cardRect) - _endpoints.containerBounds.origin.x;
+    CGFloat startSheetMidX = CGRectGetMidX(_endpoints.containerBounds) - _endpoints.containerBounds.origin.x;
+    CGFloat sheetMidX = targetSheetMidX;
     if (fabs(fullW - cardW) > 0.5) {
         CGFloat frac = fmax(0.0, fmin(1.0, (fullW - size.width) / (fullW - cardW)));
-        sheetMidX = SGRMorphLerp(CGRectGetMidX(_endpoints.containerBounds),
-                                 CGRectGetMidX(_endpoints.cardRect),
-                                 frac);
+        sheetMidX = SGRMorphLerp(startSheetMidX, targetSheetMidX, frac);
     }
 
     CGRect sb = _sheetView.bounds;
     sb.size = size;
     _sheetView.bounds = sb;
     _sheetView.center = CGPointMake(sheetMidX, _sheetView.center.y);
-    _sheetView.layer.cornerRadius = radius;
-
-    _glassView.frame = _sheetView.bounds;
-    SGShapeGlass(_glassView, radius, NO);
-    _rimView.frame = _glassView.contentView.bounds;
-    _rimView.layer.cornerRadius = radius;
-    _backdropFillView.frame = _sheetView.bounds;
-    _backdropFillView.layer.cornerRadius = radius;
+    [self applyCornerRadius:radius];
 
     CGRect startCoverLocal = CGRectOffset(_endpoints.playerCoverRect,
                                           -_endpoints.containerBounds.origin.x,
@@ -406,19 +428,24 @@ static CGFloat SGRMorphLerp(CGFloat a, CGFloat b, CGFloat t) {
                                         -_endpoints.cardRect.origin.x,
                                         -_endpoints.cardRect.origin.y);
     CGFloat coverMidX = CGRectGetMidX(endCoverLocal);
+    CGFloat coverMidY = CGRectGetMidY(endCoverLocal);
     if (fabs(startCoverLocal.size.width - endCoverLocal.size.width) > 0.5) {
         CGFloat cFrac = fmax(0.0, fmin(1.0, (startCoverLocal.size.width - coverSize.width) /
                                              (startCoverLocal.size.width - endCoverLocal.size.width)));
-        coverMidX = SGRMorphLerp(CGRectGetMidX(startCoverLocal),
-                                 CGRectGetMidX(endCoverLocal),
-                                 cFrac);
+        coverMidX = SGRMorphLerp(CGRectGetMidX(startCoverLocal), CGRectGetMidX(endCoverLocal), cFrac);
+        coverMidY = SGRMorphLerp(CGRectGetMidY(startCoverLocal), CGRectGetMidY(endCoverLocal), cFrac);
     }
 
     CGRect cb = _coverView.bounds;
     cb.size = coverSize;
     _coverView.bounds = cb;
-    _coverView.center = CGPointMake(coverMidX, _coverView.center.y);
+    _coverView.center = CGPointMake(coverMidX, coverMidY);
     _coverView.layer.cornerRadius = coverRadius;
+}
+
+- (void)applySheetHostCenterY:(CGFloat)hostMidY {
+    if (_tornDown) return;
+    _sheetPositionHost.center = CGPointMake(_sheetPositionHost.center.x, hostMidY);
 }
 
 - (void)applySheetCenterY:(CGFloat)sheetMidY coverCenterY:(CGFloat)coverMidY {
@@ -434,23 +461,18 @@ static CGFloat SGRMorphLerp(CGFloat a, CGFloat b, CGFloat t) {
 
     CGFloat cardRadius = 0.0;
     CGRect cardRect = SGRNowPlayingCardFrameIn(container, &cardRadius);
+    CGFloat stripHeight = SGRNowPlayingStripHeight();
     if (!CGRectIsNull(cardRect) && !CGRectIsEmpty(cardRect)) {
         _endpoints.cardRect = cardRect;
         _endpoints.cardRadius = cardRadius;
         _barContentView.frame = CGRectMake(0.0, 0.0, cardRect.size.width, cardRect.size.height);
         UIView *snap = _barSnapshot;
         if (snap && snap.superview == _barContentView) {
-            UIView *source = _barSource;
-            CGRect barFrameInContainer = CGRectNull;
-            if (source && source.window && container.window) {
-                barFrameInContainer = [container convertRect:source.bounds fromView:source];
-            }
-            CGFloat stripHeight = SGRNowPlayingStripHeight();
-            CGPoint cardOffset = (!CGRectIsNull(barFrameInContainer) && !CGRectIsEmpty(barFrameInContainer))
-                ? CGPointMake(cardRect.origin.x - barFrameInContainer.origin.x,
-                              cardRect.origin.y - barFrameInContainer.origin.y)
-                : CGPointMake(fmax(0.0, (snap.bounds.size.width - cardRect.size.width) * 0.5),
-                              fmax(0.0, stripHeight));
+            CGPoint cardOffset = [self _cardOffsetInSnapshot:snap
+                                                   barSource:_barSource
+                                                   container:container
+                                                    cardRect:cardRect
+                                                 stripHeight:stripHeight];
             snap.frame = CGRectMake(-cardOffset.x,
                                     -cardOffset.y,
                                     snap.bounds.size.width,
@@ -463,6 +485,17 @@ static CGFloat SGRMorphLerp(CGFloat a, CGFloat b, CGFloat t) {
         _endpoints.barArtworkRect = barArtworkRect;
         _endpoints.barArtworkRadius = barArtworkRect.size.width * 0.5;
         _hasBarArtwork = YES;
+    }
+
+    if (_jamStripView) {
+        CGRect stripRect = (stripHeight > 0.0) ? SGRNowPlayingStripFrameIn(container) : CGRectNull;
+        if (stripHeight > 0.0 && !CGRectIsNull(stripRect) && !CGRectIsEmpty(stripRect)) {
+            _jamStripView.frame = stripRect;
+            _endpoints.hasJamStrip = YES;
+        } else {
+            _jamStripView.alpha = 0.0;
+            _endpoints.hasJamStrip = NO;
+        }
     }
 
     _endpoints.compact = SGRTabBarMinimized();
@@ -494,14 +527,12 @@ static CGFloat SGRMorphLerp(CGFloat a, CGFloat b, CGFloat t) {
 
     [_barSnapshot removeFromSuperview];
     [_sheetView removeFromSuperview];
+    [_sheetPositionHost removeFromSuperview];
     [_scrimView removeFromSuperview];
     [_jamStripView removeFromSuperview];
     [CATransaction commit];
 
-    if (_hidPlayerCover) {
-        SGRPlayerSetCoverHidden(NO);
-        _hidPlayerCover = NO;
-    }
+    SGRPlayerSetCoverHidden(NO);
 }
 
 @end

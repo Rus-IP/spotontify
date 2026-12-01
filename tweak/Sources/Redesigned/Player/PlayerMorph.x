@@ -28,6 +28,10 @@
 #import "Redesigned/NowPlayingBar/NowPlayingBar.h"
 #import "Player.h"
 #import "Core/SGLegacyGlass.h"
+#import "Redesigned/Player/Morph/SGRMorphSpec.h"
+#import "Redesigned/Player/Morph/SGRMorphStage.h"
+#import "Redesigned/Player/Morph/SGRMorphAnimator.h"
+#import <objc/runtime.h>
 
 extern BOOL SGRLegacyTabBarMinimized(void);
 
@@ -559,7 +563,33 @@ static id ivarOf(id object, const char *name) {
     return ivar ? object_getIvar(object, ivar) : nil;
 }
 
+static BOOL hasObjectIvarOf(id object, const char *name) {
+    if (!object || !name) return NO;
+    Class cls = object_getClass(object);
+    Ivar ivar = class_getInstanceVariable(cls, name);
+    if (!ivar) return NO;
+    ptrdiff_t offset = ivar_getOffset(ivar);
+    if (offset < 0 || (size_t)offset + sizeof(id) > class_getInstanceSize(cls)) return NO;
+    const char *type = ivar_getTypeEncoding(ivar);
+    return !type || !*type || type[0] == '@';
+}
+
+static BOOL setStrongIvarOf(id object, const char *name, id value) {
+    if (!object || !name) return NO;
+    Class cls = object_getClass(object);
+    Ivar ivar = class_getInstanceVariable(cls, name);
+    if (!ivar) return NO;
+    ptrdiff_t offset = ivar_getOffset(ivar);
+    if (offset < 0 || (size_t)offset + sizeof(id) > class_getInstanceSize(cls)) return NO;
+    const char *type = ivar_getTypeEncoding(ivar);
+    if (type && *type && type[0] != '@') return NO;
+    __strong id *slot = (__strong id *)((char *)(__bridge void *)object + offset);
+    *slot = value;
+    return YES;
+}
+
 static char kFollowerKey;
+static char kMorphAnimatorKey;
 
 // A CGRect a Swift object keeps, read at its ivar's offset; CGRectNull without that ivar, or when it cannot be a CGRect
 // (an Objective-C type other than one, or too little room in the object), and the class's ivars are then logged once.
@@ -621,14 +651,111 @@ static void followTransition(id transition, id<UIViewControllerContextTransition
     if (logged++ < 3) SGLog(@"player morph: follows CompactOverlayTransition (%@)", to.isBeingPresented ? @"open" : @"close");
 }
 
+static void takeOverCompactTransition(id transition, id<UIViewControllerContextTransitioning> context, BOOL interactive) {
+    if (SGRReduceMotion() || !context) return;
+    UIView *container = context.containerView;
+    if (!container || container.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassRegular) return;
+    if (!hasObjectIvarOf(transition, "animator") || !hasObjectIvarOf(transition, "overlayView")) return;
+
+    SGRNowPlayingBarPlumpReset();
+    CGRect card = SGRNowPlayingCardFrameIn(container, NULL);
+    if (CGRectIsNull(card) || CGRectIsEmpty(card)) return;
+
+    SGRMorphAnimator *prev = objc_getAssociatedObject(transition, &kMorphAnimatorKey);
+    if (prev) {
+        [prev invalidateForReuse];
+        objc_setAssociatedObject(transition, &kMorphAnimatorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    UIViewController *to = [context viewControllerForKey:UITransitionContextToViewControllerKey];
+    BOOL presenting = to.isBeingPresented;
+    UIView *overlay = ivarOf(transition, "overlayView")
+        ?: (presenting ? [context viewForKey:UITransitionContextToViewKey]
+                       : [context viewForKey:UITransitionContextFromViewKey]);
+    if (!overlay || overlay.superview != container) return;
+
+    UIView *barSnapshot = ivarOf(transition, "npbSnapshotView");
+    UIView *barSource = ivarOf(transition, "npbView");
+    UIView *tabStandIn = ivarOf(transition, "tabBarSnapshotView");
+    UIView *blocking = ivarOf(transition, "blockingContentView");
+
+    // Build stage before mutating/stopping Spotify's origAnimator or hiding blockingContentView
+    // so nil stage falls back cleanly to Spotify's %orig transition.
+    SGRMorphStage *stage = [[SGRMorphStage alloc] initWithContainer:container
+                                                            overlay:overlay
+                                                        barSnapshot:barSnapshot
+                                                          barSource:barSource
+                                                         presenting:presenting];
+    if (!stage) return;
+
+    id rawOrig = ivarOf(transition, "animator");
+    UIViewPropertyAnimator *origAnimator = [rawOrig isKindOfClass:UIViewPropertyAnimator.class]
+        ? (UIViewPropertyAnimator *)rawOrig
+        : nil;
+    if (origAnimator.state == UIViewAnimatingStateActive) {
+        [origAnimator stopAnimation:NO];
+    }
+
+    [overlay.layer removeAllAnimations];
+    [barSnapshot.layer removeAllAnimations];
+    [tabStandIn.layer removeAllAnimations];
+    [blocking.layer removeAllAnimations];
+
+    if (barSnapshot) {
+        barSnapshot.alpha = 1.0;
+        barSnapshot.hidden = NO;
+        barSnapshot.transform = CGAffineTransformIdentity;
+    }
+    if (tabStandIn) {
+        tabStandIn.alpha = 0.0;
+        tabStandIn.hidden = YES;
+        SGRTabBarStandInDropped(tabStandIn);
+    }
+    if (blocking) {
+        blocking.alpha = 0.0;
+        blocking.hidden = YES;
+    }
+
+    SGRMorphAnimator *morphAnimator = [[SGRMorphAnimator alloc] initWithStage:stage
+                                                                   presenting:presenting
+                                                             originalAnimator:origAnimator
+                                                            transitionContext:context];
+    if (!setStrongIvarOf(transition, "animator", morphAnimator)) {
+        [stage tearDownCompleted:NO presenting:presenting];
+        return;
+    }
+    objc_setAssociatedObject(transition, &kMorphAnimatorKey, morphAnimator, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    if (interactive) {
+        [morphAnimator pauseAnimation];
+    } else {
+        [morphAnimator startAnimation];
+    }
+
+    static NSUInteger logged;
+    if (logged++ < 3) {
+        SGLog(@"player morph: took over CompactOverlayTransition (%@, %@)",
+              presenting ? @"open" : @"close",
+              interactive ? @"interactive" : @"tap");
+    }
+}
+
 %hook _TtC19MainUI_TabBarUIImpl24CompactOverlayTransition
 - (void)animateTransition:(id<UIViewControllerContextTransitioning>)context {
     %orig;
-    followTransition(self, context);
+    if (!SGUseLegacyGlass()) {
+        takeOverCompactTransition(self, context, NO);
+    } else {
+        followTransition(self, context);
+    }
 }
 - (void)startInteractiveTransition:(id<UIViewControllerContextTransitioning>)context {
     %orig;
-    followTransition(self, context);
+    if (!SGUseLegacyGlass()) {
+        takeOverCompactTransition(self, context, YES);
+    } else {
+        followTransition(self, context);
+    }
 }
 %end
 

@@ -11,7 +11,6 @@
 #import "Core/SGCore.h"
 #import "Navbar.h"
 #import "MinimizeStep.h"
-#import "Shared/Player/PlayerEvents.h"
 
 static Class sg_containerClass;
 static __weak UIScrollView *sg_page, *sg_other;
@@ -80,12 +79,6 @@ static void scrolled(UIScrollView *scrollView, CGFloat before) {
     sg_containerClass = NSClassFromString(@"_TtC23NavigationUI_TabBarImpl19TabBarContainerImpl");
     if (!sg_containerClass) return;
     %init;
-    [NSNotificationCenter.defaultCenter addObserverForName:SGPlayerTransitionNotification object:nil queue:nil
-                                                usingBlock:^(NSNotification *note) {
-        // The capsule bar (iOS < 26) stays as it is: Spotify's pictures of the bars are of the minimized row, and
-        // growing the real bar back under them drew a full bar beneath the circles (two bars in the swipe that
-        // opens the player from the minimized bar).
-        if (SGRLegacyTabBarOn()) return;
-        SGRSetTabBarMinimized(NO, NO);
-    }];
+    // Per ADR 0004, opening or closing the player preserves the minimized tab bar slot on both
+    // Legacy Glass and iOS 26 (SGRMorphStage retargets from the live bar on close).
 }

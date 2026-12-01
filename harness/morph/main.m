@@ -1,18 +1,43 @@
-// Morph harness: PlayerMorph.x run for real against a mock of Spotify's
-// SPTBarOverlayPresentationTransition, which sets the player's frame, its alpha and the bar stand-in's
-// frame and alpha from -setProgress: the way 9.1.78 does (0x109815464), driven by a display link on a
-// spring. The page opens the player one second after launch, closes it two seconds later, and repeats.
-// Stubbed: the bar's card and artwork (NowPlayingBar.x), the player's cover (PlayerArtwork.x), the
-// artwork, the field and the log.
+// Morph harness: PlayerMorph.x run for real against mocks of Spotify's
+// SPTBarOverlayPresentationTransition (9.1.78, driven by -setProgress:) and
+// _TtC19MainUI_TabBarUIImpl24CompactOverlayTransition (9.1.90+, iOS 26 UIKit animator
+// takeover selected via MORPH_MODE=compact).
+// The page opens the player one second after launch, closes it two seconds later, and repeats.
+// Stubbed: the bar's card and artwork (NowPlayingBar.x), the player's cover (PlayerArtwork.x),
+// glass helpers, the artwork, the field and the log.
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/message.h>
 
 static const CGFloat kW = 402, kH = 874;
 
-#pragma mark - stubs for what PlayerMorph.x reads
+#pragma mark - stubs for what PlayerMorph.x and SGRMorphStage.m read
 
 static __weak UIView *sg_card, *sg_barArt, *sg_cover;
 static UIImage *sg_art;
+
+@interface SGLegacyGlassView : UIView
+@property (nonatomic, strong, readonly) UIView *contentView;
+@property (nonatomic) CGFloat cornerRadius;
+@property (nonatomic) BOOL capsule;
+@property (nonatomic) CGFloat blurRadius;
+@property (nonatomic) CGFloat magnification;
+@property (nonatomic) CGFloat lensScale;
+@property (nonatomic) BOOL clear;
+@property (nonatomic) BOOL sharp;
+@property (nonatomic) BOOL rimless;
+@end
+
+@implementation SGLegacyGlassView
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        _contentView = [[UIView alloc] initWithFrame:self.bounds];
+        _contentView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [self addSubview:_contentView];
+    }
+    return self;
+}
+@end
 
 CGRect SGRNowPlayingCardFrameIn(UIView *host, CGFloat *radius) {
     if (!sg_card.window) return CGRectNull;
@@ -35,6 +60,53 @@ const CGFloat SGRRadiusArtwork = 12;
 BOOL SGRReduceMotion(void) { return NO; }
 BOOL SGRedesignedUI(void) { return YES; }
 void SGRequireClasses(NSArray *names) {}
+
+BOOL SGUseLegacyGlass(void) { return NO; }
+UIVisualEffect *SGGlassEffect(void) {
+    Class glass = NSClassFromString(@"UIGlassEffect");
+    if ([glass respondsToSelector:@selector(effectWithStyle:)]) return [glass effectWithStyle:0];
+    return [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark];
+}
+void SGShapeGlass(UIView *glass, CGFloat radius, BOOL capsule) {
+    static Class config, cornerRadiusCls;
+    static BOOL capsules, uniform;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        config = NSClassFromString(@"UICornerConfiguration");
+        cornerRadiusCls = NSClassFromString(@"UICornerRadius");
+        capsules = [config respondsToSelector:@selector(capsuleConfiguration)];
+        uniform = [config respondsToSelector:@selector(configurationWithUniformRadius:)] &&
+                  [cornerRadiusCls respondsToSelector:@selector(fixedRadius:)];
+    });
+    id shape = nil;
+    SEL setConfigSel = NSSelectorFromString(@"setCornerConfiguration:");
+    if (config && [glass respondsToSelector:setConfigSel]) {
+        if (capsule && capsules) {
+            shape = ((id (*)(Class, SEL))objc_msgSend)(config, NSSelectorFromString(@"capsuleConfiguration"));
+        } else if (uniform) {
+            id fixed = ((id (*)(Class, SEL, CGFloat))objc_msgSend)(cornerRadiusCls, NSSelectorFromString(@"fixedRadius:"), radius);
+            shape = ((id (*)(Class, SEL, id))objc_msgSend)(config, NSSelectorFromString(@"configurationWithUniformRadius:"), fixed);
+        }
+    }
+    if (shape) {
+        ((void (*)(id, SEL, id))objc_msgSend)(glass, setConfigSel, shape);
+        glass.clipsToBounds = NO;
+    } else {
+        glass.layer.cornerRadius = capsule ? glass.bounds.size.height / 2 : radius;
+        glass.layer.cornerCurve = kCACornerCurveContinuous;
+        glass.clipsToBounds = YES;
+    }
+}
+void SGRTabBarStandInDropped(UIView *standIn) {}
+CGFloat SGRNowPlayingStripHeight(void) { return 0; }
+CGRect SGRNowPlayingStripFrameIn(UIView *host) { return CGRectNull; }
+UIView *SGRNowPlayingBarGlassPane(void) { return sg_card; }
+CGFloat SGRNowPlayingBarInlineShift(void) { return 0; }
+void SGRNowPlayingBarRestoreLegacyCard(void) {}
+BOOL SGRLegacyTabBarMinimized(void) { return NO; }
+void SGRNowPlayingBarPlumpReset(void) {}
+BOOL SGRTabBarMinimized(void) { return NO; }
+UIView *SGRDarkenGlass(UIView *pane, const void *key, CGFloat radius, CGFloat alpha) { return nil; }
 
 #pragma mark - Spotify's transition, as 9.1.78 runs it
 
@@ -131,6 +203,155 @@ void SGRequireClasses(NSArray *names) {}
 }
 @end
 
+#pragma mark - Spotify's transition, as 9.1.90+ runs it (CompactOverlayTransition)
+
+@interface SGCompactMockVC : UIViewController
+@property (nonatomic) BOOL mockBeingPresented;
+@end
+
+@implementation SGCompactMockVC
+- (BOOL)isBeingPresented {
+    return self.mockBeingPresented;
+}
+@end
+
+@interface SGCompactHarnessContext : NSObject <UIViewControllerContextTransitioning>
+@property (nonatomic, strong) UIView *containerView;
+@property (nonatomic, strong) UIViewController *fromVC;
+@property (nonatomic, strong) UIViewController *toVC;
+@property (nonatomic, strong) UIView *fromView;
+@property (nonatomic, strong) UIView *toView;
+@property (nonatomic, getter=isInteractive) BOOL interactive;
+@property (nonatomic, copy) void (^completionHandler)(BOOL didComplete);
+@end
+
+@implementation SGCompactHarnessContext
+- (BOOL)isAnimated { return YES; }
+- (BOOL)transitionWasCancelled { return NO; }
+- (UIModalPresentationStyle)presentationStyle { return UIModalPresentationOverFullScreen; }
+- (CGAffineTransform)targetTransform { return CGAffineTransformIdentity; }
+- (void)updateInteractiveTransition:(CGFloat)percentComplete {}
+- (void)finishInteractiveTransition {}
+- (void)cancelInteractiveTransition {}
+- (void)pauseInteractiveTransition {}
+- (void)completeTransition:(BOOL)didComplete {
+    if (self.completionHandler) {
+        void (^cb)(BOOL) = self.completionHandler;
+        self.completionHandler = nil;
+        cb(didComplete);
+    }
+}
+- (nullable __kindof UIViewController *)viewControllerForKey:(UITransitionContextViewControllerKey)key {
+    if ([key isEqualToString:UITransitionContextToViewControllerKey]) return self.toVC;
+    if ([key isEqualToString:UITransitionContextFromViewControllerKey]) return self.fromVC;
+    return nil;
+}
+- (nullable __kindof UIView *)viewForKey:(UITransitionContextViewKey)key {
+    if ([key isEqualToString:UITransitionContextToViewKey]) return self.toView;
+    if ([key isEqualToString:UITransitionContextFromViewKey]) return self.fromView;
+    return nil;
+}
+- (CGRect)initialFrameForViewController:(UIViewController *)vc { return self.containerView.bounds; }
+- (CGRect)finalFrameForViewController:(UIViewController *)vc { return self.containerView.bounds; }
+@end
+
+// Ivar layout mirrors MainUI_TabBarUIImpl.CompactOverlayTransition without leading underscores
+// so PlayerMorph.x's ivarOf/hasObjectIvarOf/setStrongIvarOf/rectIvarOf resolve directly.
+@interface _TtC19MainUI_TabBarUIImpl24CompactOverlayTransition : NSObject <UIViewControllerAnimatedTransitioning, UIViewControllerInteractiveTransitioning> {
+@public
+    UIViewPropertyAnimator *animator;
+    UIView *overlayView;
+    UIView *npbView;
+    UIView *npbSnapshotView;
+    UIView *tabBarView;
+    UIView *tabBarSnapshotView;
+    UIView *blockingContentView;
+    CGRect npbFrame;
+}
+@end
+
+@implementation _TtC19MainUI_TabBarUIImpl24CompactOverlayTransition
+
+- (NSTimeInterval)transitionDuration:(id<UIViewControllerContextTransitioning>)transitionContext {
+    return 0.5;
+}
+
+- (void)_prepareTransitionWithContext:(id<UIViewControllerContextTransitioning>)context interactive:(BOOL)interactive {
+    UIView *container = context.containerView;
+    BOOL presenting = [context viewControllerForKey:UITransitionContextToViewControllerKey].isBeingPresented;
+    if (!container || !overlayView) return;
+
+    npbFrame = [container convertRect:npbView.bounds fromView:npbView];
+    if (overlayView.superview != container) {
+        [container addSubview:overlayView];
+    }
+
+    blockingContentView = [[UIView alloc] initWithFrame:container.bounds];
+    blockingContentView.backgroundColor = [UIColor colorWithWhite:0 alpha:0.3];
+    [container insertSubview:blockingContentView belowSubview:overlayView];
+
+    if (presenting) {
+        npbSnapshotView = [npbView snapshotViewAfterScreenUpdates:NO];
+    } else {
+        npbView.hidden = NO;
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:npbView.bounds];
+        UIView *bar = npbView;
+        npbSnapshotView = [[UIImageView alloc] initWithImage:[renderer imageWithActions:^(UIGraphicsImageRendererContext *c) {
+            [bar.layer renderInContext:c.CGContext];
+        }]];
+    }
+    npbSnapshotView.frame = npbFrame;
+    [container addSubview:npbSnapshotView];
+    npbView.hidden = YES;
+
+    if (tabBarView) {
+        tabBarSnapshotView = [tabBarView snapshotViewAfterScreenUpdates:NO];
+        tabBarSnapshotView.frame = [container convertRect:tabBarView.bounds fromView:tabBarView];
+        [container addSubview:tabBarSnapshotView];
+    }
+
+    overlayView.frame = presenting ? CGRectOffset(container.bounds, 0, npbFrame.origin.y) : container.bounds;
+    overlayView.alpha = presenting ? 0.0 : 1.0;
+
+    CGRect endFrame = presenting ? container.bounds : CGRectOffset(container.bounds, 0, npbFrame.origin.y);
+    CGFloat endAlpha = presenting ? 1.0 : 0.0;
+    UIView *ov = overlayView;
+    animator = [[UIViewPropertyAnimator alloc] initWithDuration:0.5 dampingRatio:1.0 animations:^{
+        ov.frame = endFrame;
+        ov.alpha = endAlpha;
+    }];
+
+    __weak typeof(self) weakSelf = self;
+    [animator addCompletion:^(UIViewAnimatingPosition finalPosition) {
+        __strong typeof(self) s = weakSelf;
+        if (!s) return;
+        BOOL completed = (finalPosition == UIViewAnimatingPositionEnd);
+        BOOL keepVisible = (presenting && completed) || (!presenting && !completed);
+        [s->npbSnapshotView removeFromSuperview];
+        [s->tabBarSnapshotView removeFromSuperview];
+        [s->blockingContentView removeFromSuperview];
+        if (!keepVisible) [s->overlayView removeFromSuperview];
+        s->npbView.hidden = keepVisible;
+        [context completeTransition:completed];
+    }];
+
+    if (interactive) {
+        [animator pauseAnimation];
+    } else {
+        [animator startAnimation];
+    }
+}
+
+- (void)animateTransition:(id<UIViewControllerContextTransitioning>)transitionContext {
+    [self _prepareTransitionWithContext:transitionContext interactive:NO];
+}
+
+- (void)startInteractiveTransition:(id<UIViewControllerContextTransitioning>)transitionContext {
+    [self _prepareTransitionWithContext:transitionContext interactive:YES];
+}
+
+@end
+
 #pragma mark - the page
 
 static UIImage *artworkImage(void) {
@@ -158,7 +379,8 @@ static UILabel *label(NSString *text, CGRect frame, CGFloat size, UIColor *color
 @end
 
 @implementation VC {
-    UIView *_bar, *_player, *_container;
+    UIView *_bar, *_player, *_container, *_tabs;
+    BOOL _compactMode;
 }
 
 - (UIView *)makeBar {
@@ -219,22 +441,37 @@ static UILabel *label(NSString *text, CGRect frame, CGFloat size, UIColor *color
     tabs.layer.cornerRadius = 31;
     tabs.clipsToBounds = YES;
     [self.view addSubview:tabs];
+    _tabs = tabs;
     _bar = [self makeBar];
     [self.view addSubview:_bar];
     _player = [self makePlayer];
     _container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, kW, kH)];
     _container.userInteractionEnabled = NO;
     [self.view addSubview:_container];
+
+    NSString *mode = NSProcessInfo.processInfo.environment[@"MORPH_MODE"];
+    _compactMode = [mode isEqualToString:@"compact"];
+
     // SIMCTL_CHILD_MORPH_T=0.4 holds the open at that progress, for a screenshot.
     NSString *hold = NSProcessInfo.processInfo.environment[@"MORPH_T"];
     if (hold) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{ [self holdAt:hold.doubleValue]; });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{
+            if (self->_compactMode) {
+                [self holdCompactAt:hold.doubleValue];
+            } else {
+                [self holdAt:hold.doubleValue];
+            }
+        });
         return;
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self cycle]; });
 }
 
 - (void)transition:(BOOL)presenting done:(void (^)(void))done {
+    if (_compactMode) {
+        [self compactTransition:presenting done:done];
+        return;
+    }
     SPTBarOverlayPresentationTransition *t = [SPTBarOverlayPresentationTransition new];
     t.presenting = presenting;
     t.overlayView = _player;
@@ -242,6 +479,59 @@ static UILabel *label(NSString *text, CGRect frame, CGFloat size, UIColor *color
     static SPTBarOverlayPresentationTransition *running;
     running = t;
     [t runFrom:_container done:done];
+}
+
+- (SGCompactHarnessContext *)makeCompactContextPresenting:(BOOL)presenting interactive:(BOOL)interactive done:(void (^)(void))done {
+    SGCompactMockVC *fromVC = [SGCompactMockVC new];
+    SGCompactMockVC *toVC = [SGCompactMockVC new];
+    toVC.mockBeingPresented = presenting;
+
+    SGCompactHarnessContext *ctx = [SGCompactHarnessContext new];
+    ctx.containerView = _container;
+    ctx.fromVC = fromVC;
+    ctx.toVC = toVC;
+    ctx.fromView = presenting ? nil : _player;
+    ctx.toView = presenting ? _player : nil;
+    ctx.interactive = interactive;
+    if (done) {
+        ctx.completionHandler = ^(__unused BOOL didComplete) {
+            done();
+        };
+    }
+    return ctx;
+}
+
+- (void)compactTransition:(BOOL)presenting done:(void (^)(void))done {
+    _TtC19MainUI_TabBarUIImpl24CompactOverlayTransition *t = [_TtC19MainUI_TabBarUIImpl24CompactOverlayTransition new];
+    t->overlayView = _player;
+    t->npbView = _bar;
+    t->tabBarView = _tabs;
+    static _TtC19MainUI_TabBarUIImpl24CompactOverlayTransition *running;
+    running = t;
+    SGCompactHarnessContext *ctx = [self makeCompactContextPresenting:presenting interactive:NO done:done];
+    [t animateTransition:ctx];
+}
+
+- (void)holdCompactAt:(double)progress {
+    static _TtC19MainUI_TabBarUIImpl24CompactOverlayTransition *held;
+    static SGCompactHarnessContext *heldCtx;
+    held = [_TtC19MainUI_TabBarUIImpl24CompactOverlayTransition new];
+    held->overlayView = _player;
+    held->npbView = _bar;
+    held->tabBarView = _tabs;
+    heldCtx = [self makeCompactContextPresenting:YES interactive:YES done:nil];
+    [held startInteractiveTransition:heldCtx];
+    held->animator.fractionComplete = progress;
+
+    UIView *player = _player, *container = _container, *cover = sg_cover;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{
+        NSLog(@"MORPH compact mode hold t=%.2f animator=%@", progress, held->animator);
+        NSLog(@"MORPH overlay frame %@ alpha %.2f", NSStringFromCGRect(player.frame), player.alpha);
+        CALayer *shown = container.layer.presentationLayer ?: container.layer;
+        NSLog(@"MORPH cover model %@ presented top-left %@", NSStringFromCGRect([container convertRect:cover.bounds fromView:cover]),
+              NSStringFromCGPoint([cover.layer.presentationLayer convertPoint:CGPointZero toLayer:shown]));
+        for (UIView *v in container.subviews) NSLog(@"MORPH sub %@ %@", v.class, NSStringFromCGRect(v.frame));
+    });
 }
 
 - (void)holdAt:(double)progress {

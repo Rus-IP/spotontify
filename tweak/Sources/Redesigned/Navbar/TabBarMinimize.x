@@ -1,10 +1,9 @@
 // What minimizes the glass bar and what brings it back (TabBar.x draws it): a page scrolled down by a
 // finger or the fling after it, and scrolled back up or to its top (MinimizeStep.h; the capsule bar of iOS < 26 only at the top,
 // unless SGRKeyNavbarExpandOnScrollUp is on). After the bar changes some
-// other way (a tap on its circle, a tab, the player), only a new touch minimizes it again: the fling still
-// running would otherwise undo the tap at once; another tab (TabBar.x);
-// and the full screen player opening or closing, which takes Spotify's pictures of the bars to move with it
-// and would have moved the card from the tab bar's row back up to its place above the bar.
+// other way (a tap on its circle, a tab), only a new touch minimizes it again: the fling still
+// running would otherwise undo the tap at once; another tab (TabBar.x).
+// Opening or closing the full screen player preserves the minimized tab bar slot (ADR 0004).
 //
 // Only a page's own scroll views count: those inside Spotify's tab bar container. The player and the now
 // playing bar are outside it, and a shelf scrolling sideways has nothing to scroll down.

@@ -583,7 +583,7 @@ static BOOL setStrongIvarOf(id object, const char *name, id value) {
     if (offset < 0 || (size_t)offset + sizeof(id) > class_getInstanceSize(cls)) return NO;
     const char *type = ivar_getTypeEncoding(ivar);
     if (type && *type && type[0] != '@') return NO;
-    __strong id *slot = (__strong id *)((char *)(__bridge void *)object + offset);
+    __strong id *slot = (__strong id *)(void *)((char *)(__bridge void *)object + offset);
     *slot = value;
     return YES;
 }
@@ -657,11 +657,14 @@ static void takeOverCompactTransition(id transition, id<UIViewControllerContextT
     if (!container || container.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassRegular) return;
     if (!hasObjectIvarOf(transition, "animator") || !hasObjectIvarOf(transition, "overlayView")) return;
 
+    id rawOrig = ivarOf(transition, "animator");
+    SGRMorphAnimator *prev = objc_getAssociatedObject(transition, &kMorphAnimatorKey);
+    if (prev && !prev.finalized && rawOrig == prev) return;
+
     SGRNowPlayingBarPlumpReset();
     CGRect card = SGRNowPlayingCardFrameIn(container, NULL);
     if (CGRectIsNull(card) || CGRectIsEmpty(card)) return;
 
-    SGRMorphAnimator *prev = objc_getAssociatedObject(transition, &kMorphAnimatorKey);
     if (prev) {
         [prev invalidateForReuse];
         objc_setAssociatedObject(transition, &kMorphAnimatorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -679,17 +682,8 @@ static void takeOverCompactTransition(id transition, id<UIViewControllerContextT
     UIView *tabStandIn = ivarOf(transition, "tabBarSnapshotView");
     UIView *blocking = ivarOf(transition, "blockingContentView");
 
-    // Build stage before mutating/stopping Spotify's origAnimator or hiding blockingContentView
-    // so nil stage falls back cleanly to Spotify's %orig transition.
-    SGRMorphStage *stage = [[SGRMorphStage alloc] initWithContainer:container
-                                                            overlay:overlay
-                                                        barSnapshot:barSnapshot
-                                                          barSource:barSource
-                                                         presenting:presenting];
-    if (!stage) return;
-
-    id rawOrig = ivarOf(transition, "animator");
-    UIViewPropertyAnimator *origAnimator = [rawOrig isKindOfClass:UIViewPropertyAnimator.class]
+    UIViewPropertyAnimator *origAnimator = ([rawOrig isKindOfClass:UIViewPropertyAnimator.class] &&
+                                            ![rawOrig isKindOfClass:SGRMorphAnimator.class])
         ? (UIViewPropertyAnimator *)rawOrig
         : nil;
     if (origAnimator.state == UIViewAnimatingStateActive) {
@@ -701,6 +695,7 @@ static void takeOverCompactTransition(id transition, id<UIViewControllerContextT
     [tabStandIn.layer removeAllAnimations];
     [blocking.layer removeAllAnimations];
 
+    overlay.transform = CGAffineTransformIdentity;
     if (barSnapshot) {
         barSnapshot.alpha = 1.0;
         barSnapshot.hidden = NO;
@@ -715,6 +710,13 @@ static void takeOverCompactTransition(id transition, id<UIViewControllerContextT
         blocking.alpha = 0.0;
         blocking.hidden = YES;
     }
+
+    SGRMorphStage *stage = [[SGRMorphStage alloc] initWithContainer:container
+                                                            overlay:overlay
+                                                        barSnapshot:barSnapshot
+                                                          barSource:barSource
+                                                         presenting:presenting];
+    if (!stage) return;
 
     SGRMorphAnimator *morphAnimator = [[SGRMorphAnimator alloc] initWithStage:stage
                                                                    presenting:presenting
@@ -742,6 +744,7 @@ static void takeOverCompactTransition(id transition, id<UIViewControllerContextT
 
 %hook _TtC19MainUI_TabBarUIImpl24CompactOverlayTransition
 - (void)animateTransition:(id<UIViewControllerContextTransitioning>)context {
+    if (!SGUseLegacyGlass()) SGRNowPlayingBarPlumpReset();
     %orig;
     if (!SGUseLegacyGlass()) {
         takeOverCompactTransition(self, context, NO);
@@ -750,6 +753,7 @@ static void takeOverCompactTransition(id transition, id<UIViewControllerContextT
     }
 }
 - (void)startInteractiveTransition:(id<UIViewControllerContextTransitioning>)context {
+    if (!SGUseLegacyGlass()) SGRNowPlayingBarPlumpReset();
     %orig;
     if (!SGUseLegacyGlass()) {
         takeOverCompactTransition(self, context, YES);

@@ -46,9 +46,8 @@ static UIView *rimViewForPane(UIView *pane, CGFloat cornerRadius) {
     return rim;
 }
 
-static BOOL isControlHit(UIWindow *window, CGPoint pointInWindow, UIView *touchView, UIView *barHost, UIEvent *event) {
-    UIView *hit = touchView ?: [window hitTest:pointInWindow withEvent:event];
-    for (UIView *v = hit; v && v != barHost && v != window; v = v.superview) {
+static BOOL isControlHit(UIView *hit, UIView *barHost) {
+    for (UIView *v = hit; v && v != barHost; v = v.superview) {
         if ([v isKindOfClass:UIControl.class]) return YES;
     }
     return NO;
@@ -56,12 +55,13 @@ static BOOL isControlHit(UIWindow *window, CGPoint pointInWindow, UIView *touchV
 
 static void resetPlump(BOOL animated) {
     [sg_plumpTouches removeAllObjects];
-    if (!sg_plumped && !sg_plumpedHost && !sg_plumpedPane) return;
+    if (animated && !sg_plumped && !sg_plumpedHost && !sg_plumpedPane) return;
     sg_plumped = NO;
-    UIView *host = sg_plumpedHost;
-    UIView *pane = sg_plumpedPane;
+    UIView *pane = sg_plumpedPane ?: SGRNowPlayingBarGlassPane();
+    UIView *host = sg_plumpedHost ?: pane.superview;
     sg_plumpedHost = nil;
     sg_plumpedPane = nil;
+    if (!host && !pane) return;
     UIView *rim = pane ? objc_getAssociatedObject(pane, &kPlumpRimKey) : nil;
 
     void (^applyRest)(void) = ^{
@@ -83,8 +83,9 @@ static void resetPlump(BOOL animated) {
                          animations:applyRest
                          completion:nil];
     } else {
-        [UIView performWithoutAnimation:applyRest];
+        [host.layer removeAnimationForKey:@"transform"];
         [rim.layer removeAllAnimations];
+        [UIView performWithoutAnimation:applyRest];
     }
 }
 
@@ -136,7 +137,9 @@ void SGRNowPlayingBarPlumpReset(void) {
                 if (!pane || !host) continue;
                 CGPoint pt = [touch locationInView:(UIView *)self];
                 if (!CGRectContainsPoint(card, pt)) continue;
-                if (isControlHit((UIWindow *)self, pt, touch.view, host, event)) continue;
+                UIView *hit = touch.view ?: [(UIWindow *)self hitTest:pt withEvent:event];
+                if (!hit || ![hit isDescendantOfView:host]) continue;
+                if (isControlHit(hit, host)) continue;
                 [sg_plumpTouches addObject:touch];
                 applyPlump(pane, host, card, cardRadius);
             } else if (touch.phase == UITouchPhaseMoved) {

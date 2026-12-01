@@ -343,4 +343,42 @@ const NSTimeInterval SGRFieldHoldLimit = 1.0;
     [self sgr_showPage:@"its artwork was read"];
 }
 
+- (void)copyVisualStateFrom:(SGRArtworkField *)source {
+    if (!source) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.motionHeld = YES;
+    self.showsBackdrop = source.showsBackdrop;
+    self.backdropHeight = source.backdropHeight;
+    self.mainColor = source.mainColor;
+    self.flows = source.flows;
+    self.fluid = source.fluid;
+    self.covered = source.covered;
+
+    _color = source->_color;
+    _image = source->_image;
+    _identity = [source->_identity copy];
+    _read = source->_read;
+
+    CALayer *srcSolid = source->_solid.presentationLayer ?: source->_solid;
+    _solid.backgroundColor = srcSolid.backgroundColor ?: source->_solid.backgroundColor;
+    _black.hidden = source->_black.hidden;
+    CALayer *srcBackdrop = source->_backdrop.presentationLayer ?: source->_backdrop;
+    _backdrop.contents = srcBackdrop.contents ?: source->_backdrop.contents;
+    _backdrop.hidden = source->_backdrop.hidden;
+
+    if (_flow && source->_flow) {
+        _flow.hidden = source->_flow.hidden;
+        [_flow copyVisualStateFrom:source->_flow];
+    }
+    if (_fluidLayer && source->_fluidLayer) {
+        _fluidLayer.hidden = source->_fluidLayer.hidden;
+        [_fluidLayer copyVisualStateFrom:source->_fluidLayer];
+    }
+    [CATransaction commit];
+
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
+}
+
 @end

@@ -59,6 +59,8 @@
 // veil on top; nothing once the page has been shown, so a page coming back is never held again.
 - (void)holdPage:(UIView *)page;
 - (void)showPage;
+// Synchronously copies the rendered layers and visual state from `source`, holding motion still.
+- (void)copyVisualStateFrom:(SGRArtworkField *)source;
 @end
 
 // How long a page waits for its artwork before it is shown anyway. The Music app shows something at once

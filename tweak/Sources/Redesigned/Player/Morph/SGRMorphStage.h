@@ -22,6 +22,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) UIView *backdropFillView;
 @property (nonatomic, readonly) UIView *barContentView;
 @property (nonatomic, readonly, nullable) UIView *jamStripView;
+@property (nonatomic, readonly) UIView *coverShadowView;
 @property (nonatomic, readonly) UIImageView *coverView;
 @property (nonatomic, readonly, weak, nullable) UIView *overlayView;
 @property (nonatomic, readonly) BOOL tornDown;
@@ -37,6 +38,7 @@ NS_ASSUME_NONNULL_BEGIN
            coverRadius:(CGFloat)coverRadius;
 - (void)applySheetHostCenterY:(CGFloat)hostMidY;
 - (void)applySheetCenterY:(CGFloat)sheetMidY coverCenterY:(CGFloat)coverMidY;
+- (void)syncCoverShadowToFrame:(CGRect)coverFrame;
 - (void)prepareTopAnchoredClose;
 - (void)retargetFromLiveBar;
 - (void)tearDownCompleted:(BOOL)completed presenting:(BOOL)presenting;

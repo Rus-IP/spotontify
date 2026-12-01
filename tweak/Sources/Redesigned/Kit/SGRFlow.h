@@ -23,4 +23,6 @@
 @property (nonatomic, readonly) UIColor *baseColor;
 // Drifting, or held still where it is. Off to begin with.
 @property (nonatomic) BOOL moving;
+// Synchronously copies colors, pose, and drift elapsed time from `source`, holding motion still.
+- (void)copyVisualStateFrom:(SGRFlowLayer *)source;
 @end

@@ -52,6 +52,10 @@ SGRMorphWindow SGRMorphOpenAnimatedCoverWindow(void) {
     return (SGRMorphWindow){ 0.60, 1.00 };
 }
 
+SGRMorphWindow SGRMorphOpenCoverShadowWindow(void) {
+    return (SGRMorphWindow){ 0.45, 0.92 };
+}
+
 SGRMorphWindow SGRMorphCloseScrimWindowSec(void) {
     return (SGRMorphWindow){ 0.00, 0.16 };
 }
@@ -66,6 +70,10 @@ SGRMorphWindow SGRMorphCloseBackdropWindowSec(void) {
 
 SGRMorphWindow SGRMorphCloseBarWindowSec(void) {
     return (SGRMorphWindow){ 0.10, 0.22 };
+}
+
+SGRMorphWindow SGRMorphCloseCoverShadowWindowSec(void) {
+    return (SGRMorphWindow){ 0.00, 0.10 };
 }
 
 #pragma mark - Spring Builders & Solvers
@@ -338,12 +346,14 @@ SGRMorphFrameState SGRMorphEvaluateOpen(SGRMorphEndpoints ep, CGFloat p) {
     SGRMorphWindow playerWin = SGRMorphOpenPlayerWindow();
     SGRMorphWindow jamWin = SGRMorphOpenJamWindow();
     SGRMorphWindow animWin = SGRMorphOpenAnimatedCoverWindow();
+    SGRMorphWindow shadowWin = SGRMorphOpenCoverShadowWindow();
 
     CGFloat barAlpha = 1.0 - SGRMorphSmoothstep(barWin.start, barWin.end, t);
     CGFloat backdropAlpha = SGRMorphSmoothstep(backdropWin.start, backdropWin.end, t);
     CGFloat playerAlpha = SGRMorphSmoothstep(playerWin.start, playerWin.end, t);
     CGFloat jamAlpha = ep.hasJamStrip ? (1.0 - SGRMorphSmoothstep(jamWin.start, jamWin.end, t)) : 0.0;
     CGFloat coverAlpha = ep.animatedArtwork ? (1.0 - SGRMorphSmoothstep(animWin.start, animWin.end, t)) : 1.0;
+    CGFloat coverShadowAlpha = coverAlpha * SGRMorphSmoothstep(shadowWin.start, shadowWin.end, t);
 
     CGRect coverStartLocal = SGRMorphBarArtworkLocalRect(ep);
     CGRect coverEndLocal = SGRMorphPlayerCoverLocalRect(ep);
@@ -354,6 +364,7 @@ SGRMorphFrameState SGRMorphEvaluateOpen(SGRMorphEndpoints ep, CGFloat p) {
         .coverRect = SGRMorphLerpRect(coverStartLocal, coverEndLocal, t),
         .coverCornerRadius = SGRMorphLerp(ep.barArtworkRadius, ep.playerCoverRadius, t),
         .coverAlpha = coverAlpha,
+        .coverShadowAlpha = coverShadowAlpha,
         .scrimAlpha = kSGRMorphScrimMaxAlpha * t,
         .barContentAlpha = barAlpha,
         .backdropAlpha = backdropAlpha,
@@ -382,6 +393,7 @@ SGRMorphFrameState SGRMorphEvaluateDragDown(SGRMorphEndpoints ep, CGFloat fracti
         .coverRect = SGRMorphPlayerCoverLocalRect(ep),
         .coverCornerRadius = ep.playerCoverRadius,
         .coverAlpha = ep.animatedArtwork ? 0.0 : 1.0,
+        .coverShadowAlpha = ep.animatedArtwork ? 0.0 : 1.0,
         .scrimAlpha = scrim,
         .barContentAlpha = 0.0,
         .backdropAlpha = 1.0,

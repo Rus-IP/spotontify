@@ -11,6 +11,7 @@
     UIViewPropertyAnimator *_sizeAnimator;
     UIViewPropertyAnimator *_positionAnimator;
     UIViewPropertyAnimator *_scrubAnimator;
+    NSMutableArray<UIViewPropertyAnimator *> *_fadeAnimators;
     NSMutableArray<void (^)(UIViewAnimatingPosition)> *_completions;
 
     BOOL _presenting;
@@ -38,6 +39,7 @@
     _presenting = presenting;
     _originalAnimator = originalAnimator;
     _transitionContext = context;
+    _fadeAnimators = [NSMutableArray array];
     _completions = [NSMutableArray array];
     _state = UIViewAnimatingStateInactive;
     _running = NO;
@@ -89,9 +91,6 @@
     _fractionComplete = f;
     if (_scrubAnimator) {
         _scrubAnimator.fractionComplete = f;
-    }
-    if (_presenting && _interactive) {
-        [_stage setGlassEnabled:(f < SGRMorphOpenBackdropWindow().end)];
     }
 }
 
@@ -149,6 +148,7 @@
             [stage applySheetFrame:s1Local cornerRadius:s1.sheetCornerRadius];
             stage.coverView.frame = s1.coverRect;
             stage.coverView.layer.cornerRadius = s1.coverCornerRadius;
+            [stage syncCoverShadowToFrame:s1.coverRect];
             stage.scrimView.alpha = s1.scrimAlpha;
 
             [UIView animateKeyframesWithDuration:0.0 delay:0.0 options:0 animations:^{
@@ -186,6 +186,13 @@
                                                   animations:^{
                         stage.coverView.alpha = 0.0;
                     }];
+                } else {
+                    SGRMorphWindow shW = SGRMorphOpenCoverShadowWindow();
+                    [UIView addKeyframeWithRelativeStartTime:shW.start
+                                            relativeDuration:(shW.end - shW.start)
+                                                  animations:^{
+                        stage.coverShadowView.alpha = 1.0;
+                    }];
                 }
             } completion:nil];
         }];
@@ -193,6 +200,7 @@
         [_stage retargetFromLiveBar];
         ep = _stage.endpoints;
         SGRMorphFrameState d0 = SGRMorphEvaluateDragDown(ep, 0.0);
+        d0.glassActive = YES;
         [_stage applyState:d0];
 
         SGRMorphFrameState d1 = SGRMorphEvaluateDragDown(ep, 1.0);
@@ -244,15 +252,18 @@
 
     SGRMorphEndpoints ep = _stage.endpoints;
     if (_presenting) {
-        [_stage applyState:SGRMorphEvaluateOpen(ep, p)];
+        SGRMorphFrameState s = SGRMorphEvaluateOpen(ep, p);
+        s.glassActive = YES;
+        [_stage applyState:s];
         if (_reversed) {
-            [_stage setGlassEnabled:YES];
             [self _launchCancelSpringToOpen:NO];
         } else {
             [self _launchOpenSpringFromP:p];
         }
     } else {
-        [_stage applyState:SGRMorphEvaluateDragDown(ep, p)];
+        SGRMorphFrameState d = SGRMorphEvaluateDragDown(ep, p);
+        d.glassActive = YES;
+        [_stage applyState:d];
         if (_reversed) {
             [self _launchCancelSpringToOpen:YES];
         } else {
@@ -301,6 +312,53 @@
 
 #pragma mark - Private Spring Launchers & Finalization
 
+- (void)_launchLinearAlphaFadeWithDelay:(NSTimeInterval)delay
+                               duration:(NSTimeInterval)duration
+                             animations:(void (^)(void))animations {
+    if (!animations) return;
+    NSTimeInterval d = (isfinite(delay) && delay > 0.0) ? delay : 0.0;
+    NSTimeInterval dur = (isfinite(duration) && duration > 0.0) ? duration : 0.0;
+    if (dur <= 0.001 && d <= 0.001) {
+        animations();
+        return;
+    }
+    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:MAX(0.01, dur)
+                                                                              curve:UIViewAnimationCurveLinear
+                                                                         animations:animations];
+    [_fadeAnimators addObject:anim];
+    if (d > 0.001) {
+        [anim startAnimationAfterDelay:d];
+    } else {
+        [anim startAnimation];
+    }
+}
+
+- (void)_launchLinearAlphaFadeOnView:(UIView *)view
+                             toAlpha:(CGFloat)target
+                               delay:(NSTimeInterval)delay
+                            duration:(NSTimeInterval)duration {
+    if (!view) return;
+    [self _launchLinearAlphaFadeWithDelay:delay duration:duration animations:^{
+        view.alpha = target;
+    }];
+}
+
+- (void)_launchOpenLinearWindow:(SGRMorphWindow)spatialWindow
+                          fromP:(CGFloat)fromP
+                         spring:(SGRMorphSpringParams)spring
+                     animations:(void (^)(void))animations {
+    if (fromP >= spatialWindow.end) {
+        [self _launchLinearAlphaFadeWithDelay:0.0 duration:0.0 animations:animations];
+        return;
+    }
+    SGRMorphWindow rem = SGRMorphRemainingOpenWindow(spatialWindow, fromP);
+    NSTimeInterval tStart = SGRMorphSpringTimeForProgress(spring, rem.start);
+    NSTimeInterval tEnd = SGRMorphSpringTimeForProgress(spring, rem.end);
+    [self _launchLinearAlphaFadeWithDelay:tStart
+                                 duration:fmax(0.0, tEnd - tStart)
+                               animations:animations];
+}
+
 - (void)_launchOpenSpringFromP:(CGFloat)fromP {
     SGRMorphSpringParams spring = SGRMorphOpenSpring();
     UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithMass:1.0
@@ -308,7 +366,6 @@
                                                                               damping:spring.damping
                                                                       initialVelocity:CGVectorMake(0.0, 0.0)];
     _openAnimator = [[UIViewPropertyAnimator alloc] initWithDuration:0.0 timingParameters:timing];
-    NSTimeInterval uikitSettle = (_openAnimator.duration > 0.0) ? _openAnimator.duration : 0.85;
 
     SGRMorphEndpoints ep = _stage.endpoints;
     SGRMorphFrameState s1 = SGRMorphEvaluateOpen(ep, 1.0);
@@ -319,60 +376,7 @@
         [stage applySheetFrame:s1Local cornerRadius:s1.sheetCornerRadius];
         stage.coverView.frame = s1.coverRect;
         stage.coverView.layer.cornerRadius = s1.coverCornerRadius;
-        stage.scrimView.alpha = s1.scrimAlpha;
-
-        [UIView animateKeyframesWithDuration:0.0 delay:0.0 options:0 animations:^{
-            SGRMorphWindow barRem = SGRMorphRemainingOpenWindow(SGRMorphOpenBarWindow(), fromP);
-            if (fromP < SGRMorphOpenBarWindow().end) {
-                SGRMorphKeyframeRange barKR = SGRMorphWindowToRelativeTime(barRem, spring, uikitSettle);
-                [UIView addKeyframeWithRelativeStartTime:barKR.relativeStart
-                                        relativeDuration:barKR.relativeDuration
-                                              animations:^{
-                    stage.barContentView.alpha = 0.0;
-                }];
-            }
-
-            SGRMorphWindow bdRem = SGRMorphRemainingOpenWindow(SGRMorphOpenBackdropWindow(), fromP);
-            if (fromP < SGRMorphOpenBackdropWindow().end) {
-                SGRMorphKeyframeRange bdKR = SGRMorphWindowToRelativeTime(bdRem, spring, uikitSettle);
-                [UIView addKeyframeWithRelativeStartTime:bdKR.relativeStart
-                                        relativeDuration:bdKR.relativeDuration
-                                              animations:^{
-                    stage.backdropFillView.alpha = 1.0;
-                    [stage setRimAlpha:0.0];
-                }];
-            }
-
-            SGRMorphWindow plRem = SGRMorphRemainingOpenWindow(SGRMorphOpenPlayerWindow(), fromP);
-            if (fromP < SGRMorphOpenPlayerWindow().end) {
-                SGRMorphKeyframeRange plKR = SGRMorphWindowToRelativeTime(plRem, spring, uikitSettle);
-                [UIView addKeyframeWithRelativeStartTime:plKR.relativeStart
-                                        relativeDuration:plKR.relativeDuration
-                                              animations:^{
-                    stage.overlayView.alpha = 1.0;
-                }];
-            }
-
-            if (ep.hasJamStrip && fromP < SGRMorphOpenJamWindow().end) {
-                SGRMorphWindow jamRem = SGRMorphRemainingOpenWindow(SGRMorphOpenJamWindow(), fromP);
-                SGRMorphKeyframeRange jamKR = SGRMorphWindowToRelativeTime(jamRem, spring, uikitSettle);
-                [UIView addKeyframeWithRelativeStartTime:jamKR.relativeStart
-                                        relativeDuration:jamKR.relativeDuration
-                                              animations:^{
-                    stage.jamStripView.alpha = 0.0;
-                }];
-            }
-
-            if (ep.animatedArtwork && fromP < SGRMorphOpenAnimatedCoverWindow().end) {
-                SGRMorphWindow animRem = SGRMorphRemainingOpenWindow(SGRMorphOpenAnimatedCoverWindow(), fromP);
-                SGRMorphKeyframeRange animKR = SGRMorphWindowToRelativeTime(animRem, spring, uikitSettle);
-                [UIView addKeyframeWithRelativeStartTime:animKR.relativeStart
-                                        relativeDuration:animKR.relativeDuration
-                                              animations:^{
-                    stage.coverView.alpha = 0.0;
-                }];
-            }
-        } completion:nil];
+        [stage syncCoverShadowToFrame:s1.coverRect];
     }];
 
     NSUInteger gen = ++_generation;
@@ -386,17 +390,66 @@
 
     [_openAnimator startAnimation];
 
-    if (fromP >= SGRMorphOpenBackdropWindow().end) {
-        [_stage setGlassEnabled:NO];
+    [self _launchOpenLinearWindow:(SGRMorphWindow){ 0.0, 0.92 }
+                            fromP:fromP
+                           spring:spring
+                       animations:^{
+        stage.scrimView.alpha = s1.scrimAlpha;
+    }];
+
+    [self _launchOpenLinearWindow:SGRMorphOpenBarWindow()
+                            fromP:fromP
+                           spring:spring
+                       animations:^{
+        stage.barContentView.alpha = 0.0;
+    }];
+
+    [self _launchOpenLinearWindow:SGRMorphOpenBackdropWindow()
+                            fromP:fromP
+                           spring:spring
+                       animations:^{
+        stage.backdropFillView.alpha = 1.0;
+        [stage setRimAlpha:0.0];
+    }];
+
+    [self _launchOpenLinearWindow:SGRMorphOpenPlayerWindow()
+                            fromP:fromP
+                           spring:spring
+                       animations:^{
+        stage.overlayView.alpha = 1.0;
+    }];
+
+    if (ep.hasJamStrip) {
+        [self _launchOpenLinearWindow:SGRMorphOpenJamWindow()
+                                fromP:fromP
+                               spring:spring
+                           animations:^{
+            stage.jamStripView.alpha = 0.0;
+        }];
+    }
+
+    if (ep.animatedArtwork) {
+        [self _launchOpenLinearWindow:SGRMorphOpenAnimatedCoverWindow()
+                                fromP:fromP
+                               spring:spring
+                           animations:^{
+            stage.coverView.alpha = 0.0;
+        }];
+        if (stage.coverShadowView.alpha > 0.001) {
+            [self _launchOpenLinearWindow:SGRMorphOpenAnimatedCoverWindow()
+                                    fromP:fromP
+                                   spring:spring
+                               animations:^{
+                stage.coverShadowView.alpha = 0.0;
+            }];
+        }
     } else {
-        SGRMorphWindow bdRem = SGRMorphRemainingOpenWindow(SGRMorphOpenBackdropWindow(), fromP);
-        CGFloat opaqueSec = SGRMorphSpringTimeForProgress(spring, bdRem.end);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(opaqueSec * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            __strong typeof(self) s = weakSelf;
-            if (!s || s->_generation != gen || s->_finalized) return;
-            [s->_stage setGlassEnabled:NO];
-        });
+        [self _launchOpenLinearWindow:SGRMorphOpenCoverShadowWindow()
+                                fromP:fromP
+                               spring:spring
+                           animations:^{
+            stage.coverShadowView.alpha = 1.0;
+        }];
     }
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(spring.visualSettleDuration * NSEC_PER_SEC)),
@@ -433,50 +486,12 @@
                                                                               damping:sizeSpring.damping
                                                                       initialVelocity:CGVectorMake(0.0, 0.0)];
     _sizeAnimator = [[UIViewPropertyAnimator alloc] initWithDuration:0.0 timingParameters:sizeTP];
-    NSTimeInterval sizeSettle = (_sizeAnimator.duration > 0.0) ? _sizeAnimator.duration : 0.90;
 
     [_sizeAnimator addAnimations:^{
         [stage applySheetSize:sTarget.sheetRect.size
                  cornerRadius:sTarget.sheetCornerRadius
                     coverSize:sTarget.coverRect.size
                   coverRadius:sTarget.coverCornerRadius];
-
-        [UIView animateKeyframesWithDuration:0.0 delay:0.0 options:0 animations:^{
-            SGRMorphKeyframeRange scrimKR = SGRMorphWallClockToRelativeTime(SGRMorphCloseScrimWindowSec(), sizeSettle);
-            [UIView addKeyframeWithRelativeStartTime:scrimKR.relativeStart
-                                    relativeDuration:scrimKR.relativeDuration
-                                          animations:^{
-                stage.scrimView.alpha = 0.0;
-            }];
-
-            SGRMorphKeyframeRange plKR = SGRMorphWallClockToRelativeTime(SGRMorphClosePlayerWindowSec(), sizeSettle);
-            [UIView addKeyframeWithRelativeStartTime:plKR.relativeStart
-                                    relativeDuration:plKR.relativeDuration
-                                          animations:^{
-                stage.overlayView.alpha = 0.0;
-            }];
-
-            SGRMorphKeyframeRange bdKR = SGRMorphWallClockToRelativeTime(SGRMorphCloseBackdropWindowSec(), sizeSettle);
-            [UIView addKeyframeWithRelativeStartTime:bdKR.relativeStart
-                                    relativeDuration:bdKR.relativeDuration
-                                          animations:^{
-                stage.backdropFillView.alpha = 0.0;
-                [stage setRimAlpha:1.0];
-                if (ep.animatedArtwork) {
-                    stage.coverView.alpha = 1.0;
-                }
-            }];
-
-            SGRMorphKeyframeRange barKR = SGRMorphWallClockToRelativeTime(SGRMorphCloseBarWindowSec(), sizeSettle);
-            [UIView addKeyframeWithRelativeStartTime:barKR.relativeStart
-                                    relativeDuration:barKR.relativeDuration
-                                          animations:^{
-                stage.barContentView.alpha = 1.0;
-                if (ep.hasJamStrip) {
-                    stage.jamStripView.alpha = 1.0;
-                }
-            }];
-        } completion:nil];
     }];
 
     [_sizeAnimator addCompletion:^(__unused UIViewAnimatingPosition pos) {
@@ -510,6 +525,47 @@
     [_sizeAnimator startAnimation];
     [_positionAnimator startAnimation];
 
+    SGRMorphWindow scrimSec = SGRMorphCloseScrimWindowSec();
+    [self _launchLinearAlphaFadeOnView:stage.scrimView
+                               toAlpha:0.0
+                                 delay:scrimSec.start
+                              duration:(scrimSec.end - scrimSec.start)];
+
+    if (!ep.animatedArtwork || stage.coverShadowView.alpha > 0.001) {
+        SGRMorphWindow shadowSec = SGRMorphCloseCoverShadowWindowSec();
+        [self _launchLinearAlphaFadeOnView:stage.coverShadowView
+                                   toAlpha:0.0
+                                     delay:shadowSec.start
+                                  duration:(shadowSec.end - shadowSec.start)];
+    }
+
+    SGRMorphWindow plSec = SGRMorphClosePlayerWindowSec();
+    [self _launchLinearAlphaFadeOnView:stage.overlayView
+                               toAlpha:0.0
+                                 delay:plSec.start
+                              duration:(plSec.end - plSec.start)];
+
+    SGRMorphWindow bdSec = SGRMorphCloseBackdropWindowSec();
+    [self _launchLinearAlphaFadeWithDelay:bdSec.start
+                                 duration:(bdSec.end - bdSec.start)
+                               animations:^{
+        stage.backdropFillView.alpha = 0.0;
+        [stage setRimAlpha:1.0];
+        if (ep.animatedArtwork) {
+            stage.coverView.alpha = 1.0;
+        }
+    }];
+
+    SGRMorphWindow barSec = SGRMorphCloseBarWindowSec();
+    [self _launchLinearAlphaFadeWithDelay:barSec.start
+                                 duration:(barSec.end - barSec.start)
+                               animations:^{
+        stage.barContentView.alpha = 1.0;
+        if (ep.hasJamStrip) {
+            stage.jamStripView.alpha = 1.0;
+        }
+    }];
+
     CGFloat cutoff = fmax(sizeSpring.visualSettleDuration, posSpring.visualSettleDuration);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(cutoff * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
@@ -520,6 +576,7 @@
 }
 
 - (void)_launchCancelSpringToOpen:(BOOL)returnToOpen {
+    [self _stopChildAnimators];
     SGRMorphSpringParams spring = SGRMorphCancelSpring();
     UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithMass:1.0
                                                                             stiffness:spring.stiffness
@@ -531,6 +588,7 @@
     SGRMorphFrameState target = returnToOpen
         ? SGRMorphEvaluateDragDown(ep, 0.0)
         : SGRMorphEvaluateOpen(ep, 0.0);
+    target.glassActive = YES;
     SGRMorphStage *stage = _stage;
 
     [_openAnimator addAnimations:^{
@@ -572,6 +630,13 @@
     if (_scrubAnimator) {
         [_scrubAnimator stopAnimation:YES];
         _scrubAnimator = nil;
+    }
+    if (_fadeAnimators.count > 0) {
+        NSArray<UIViewPropertyAnimator *> *fades = [_fadeAnimators copy];
+        [_fadeAnimators removeAllObjects];
+        for (UIViewPropertyAnimator *anim in fades) {
+            [anim stopAnimation:YES];
+        }
     }
 }
 

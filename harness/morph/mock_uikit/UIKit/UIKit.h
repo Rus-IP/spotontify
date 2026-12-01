@@ -89,6 +89,11 @@ typedef NSString *UIContentSizeCategory;
 - (BOOL)getRed:(nullable CGFloat *)red green:(nullable CGFloat *)green blue:(nullable CGFloat *)blue alpha:(nullable CGFloat *)alpha;
 @end
 
+@interface UIBezierPath : NSObject
++ (instancetype)bezierPathWithRoundedRect:(CGRect)rect cornerRadius:(CGFloat)cornerRadius;
+@property (nonatomic, readonly) CGPathRef CGPath;
+@end
+
 @interface UIImage : NSObject
 @property (nonatomic, readonly, nullable) CGImageRef CGImage;
 @property (nonatomic, readonly) CGSize size;
@@ -118,6 +123,7 @@ typedef NSString *UIContentSizeCategory;
 @property (nonatomic) CGRect frame;
 @property (nonatomic) CGRect bounds;
 @property (nonatomic) CGPoint center;
+@property (nonatomic) CGAffineTransform transform;
 @property (nonatomic) CGFloat alpha;
 @property (nonatomic, getter=isHidden) BOOL hidden;
 @property (nonatomic) BOOL clipsToBounds;
@@ -211,6 +217,7 @@ typedef NSString *UIContentSizeCategory;
 - (void)addAnimations:(void (^)(void))animation;
 - (void)addCompletion:(void (^)(UIViewAnimatingPosition finalPosition))completion;
 - (void)startAnimation;
+- (void)startAnimationAfterDelay:(NSTimeInterval)delay;
 - (void)pauseAnimation;
 - (void)continueAnimationWithTimingParameters:(nullable id<UITimingCurveProvider>)parameters durationFactor:(CGFloat)durationFactor;
 - (void)stopAnimation:(BOOL)withoutFinishing;

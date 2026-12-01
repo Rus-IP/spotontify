@@ -37,6 +37,8 @@ static void resizeSubviews(UIView *parent, CGSize oldSize, CGSize newSize);
     NSMutableArray<CALayer *> *_sublayersMutable;
     CGColorRef _bgColor;
     CGColorRef _bdColor;
+    CGColorRef _shadowColor;
+    CGPathRef _shadowPath;
 }
 - (instancetype)init {
     if ((self = [super init])) {
@@ -51,6 +53,8 @@ static void resizeSubviews(UIView *parent, CGSize oldSize, CGSize newSize);
 - (void)dealloc {
     CGColorRelease(_bgColor);
     CGColorRelease(_bdColor);
+    CGColorRelease(_shadowColor);
+    CGPathRelease(_shadowPath);
 }
 - (CGRect)frame {
     return CGRectMake(_position.x - _anchorPoint.x * _bounds.size.width,
@@ -87,6 +91,18 @@ static void resizeSubviews(UIView *parent, CGSize oldSize, CGSize newSize);
     if (_bdColor == borderColor) return;
     CGColorRelease(_bdColor);
     _bdColor = CGColorRetain(borderColor);
+}
+- (CGColorRef)shadowColor { return _shadowColor; }
+- (void)setShadowColor:(CGColorRef)shadowColor {
+    if (_shadowColor == shadowColor) return;
+    CGColorRelease(_shadowColor);
+    _shadowColor = CGColorRetain(shadowColor);
+}
+- (CGPathRef)shadowPath { return _shadowPath; }
+- (void)setShadowPath:(CGPathRef)shadowPath {
+    if (_shadowPath == shadowPath) return;
+    CGPathRelease(_shadowPath);
+    _shadowPath = CGPathRetain(shadowPath);
 }
 - (NSArray<CALayer *> *)sublayers { return [_sublayersMutable copy]; }
 - (void)addSublayer:(CALayer *)layer {
@@ -135,6 +151,22 @@ static void resizeSubviews(UIView *parent, CGSize oldSize, CGSize newSize);
     if (alpha) *alpha = _a;
     return YES;
 }
+@end
+
+@implementation UIBezierPath {
+    CGPathRef _cgPath;
+}
++ (instancetype)bezierPathWithRoundedRect:(CGRect)rect cornerRadius:(CGFloat)cornerRadius {
+    UIBezierPath *p = [[self alloc] init];
+    CGFloat maxR = MIN(rect.size.width, rect.size.height) * 0.5;
+    CGFloat r = MAX(0.0, MIN(cornerRadius, maxR));
+    p->_cgPath = CGPathCreateWithRoundedRect(rect, r, r, NULL);
+    return p;
+}
+- (void)dealloc {
+    CGPathRelease(_cgPath);
+}
+- (CGPathRef)CGPath { return _cgPath; }
 @end
 
 @implementation UIImage {
@@ -233,6 +265,7 @@ static void resizeSubviews(UIView *parent, CGSize oldSize, CGSize newSize) {
         _layer = [[CALayer alloc] init];
         _layer.owningView = self;
         _layer.frame = frame;
+        _transform = CGAffineTransformIdentity;
         _alpha = 1.0;
         _autoresizesSubviews = YES;
         _userInteractionEnabled = YES;
@@ -409,6 +442,8 @@ static void resizeSubviews(UIView *parent, CGSize oldSize, CGSize newSize) {
 @property (nonatomic) NSUInteger finishCount;
 @property (nonatomic) UIViewAnimatingPosition lastFinishPosition;
 @property (nonatomic) NSUInteger stopCount;
+@property (nonatomic) NSTimeInterval mockStartDelay;
+@property (nonatomic) BOOL mockDidStartAfterDelay;
 @property (nonatomic, copy) NSArray<UIView *> *centerMutatedViews;
 - (void)mockSimulateFinishAtPosition:(UIViewAnimatingPosition)pos;
 @end
@@ -418,6 +453,7 @@ static void resizeSubviews(UIView *parent, CGSize oldSize, CGSize newSize) {
     NSMutableArray<void (^)(UIViewAnimatingPosition)> *_completions;
     UIViewAnimatingState _state;
     BOOL _running;
+    NSUInteger _delayGen;
 }
 - (instancetype)initWithDuration:(NSTimeInterval)duration timingParameters:(id<UITimingCurveProvider>)parameters {
     if ((self = [super init])) {
@@ -468,6 +504,24 @@ static void resizeSubviews(UIView *parent, CGSize oldSize, CGSize newSize) {
     }
     _centerMutatedViews = [local copy];
 }
+- (void)startAnimationAfterDelay:(NSTimeInterval)delay {
+    _mockStartDelay = delay;
+    _mockDidStartAfterDelay = YES;
+    if (delay <= 0.0) {
+        [self startAnimation];
+        return;
+    }
+    _state = UIViewAnimatingStateActive;
+    _running = YES;
+    NSUInteger gen = ++_delayGen;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        __strong typeof(self) s = weakSelf;
+        if (!s || s->_delayGen != gen || !s->_running || s->_state != UIViewAnimatingStateActive) return;
+        [s startAnimation];
+    });
+}
 - (void)pauseAnimation {
     if (_state == UIViewAnimatingStateInactive) {
         NSArray *anims = [_animations copy];
@@ -482,6 +536,7 @@ static void resizeSubviews(UIView *parent, CGSize oldSize, CGSize newSize) {
     _running = YES;
 }
 - (void)stopAnimation:(BOOL)withoutFinishing {
+    _delayGen++;
     _stopCount++;
     _running = NO;
     _state = withoutFinishing ? UIViewAnimatingStateInactive : UIViewAnimatingStateStopped;
@@ -530,6 +585,7 @@ static UIColor *gMockFieldColor = nil;
 - (void)setArtwork:(__unused UIImage *)image identity:(__unused NSString *)identity animated:(__unused BOOL)animated {}
 - (void)holdPage:(__unused UIView *)page {}
 - (void)showPage {}
+- (void)copyVisualStateFrom:(__unused SGRArtworkField *)source {}
 @end
 
 const CGFloat SGRRadiusArtwork = 12.0;
@@ -673,6 +729,25 @@ static UIVisualEffectView *findGlassViewInStage(SGRMorphStage *stage) {
     return nil;
 }
 
+static NSArray<UIViewPropertyAnimator *> *springAnimatorsIn(NSArray<UIViewPropertyAnimator *> *all) {
+    NSMutableArray *res = [NSMutableArray array];
+    for (UIViewPropertyAnimator *a in all) {
+        if ([a.timingParameters isKindOfClass:UISpringTimingParameters.class]) [res addObject:a];
+    }
+    return res;
+}
+
+static NSArray<UIViewPropertyAnimator *> *linearAnimatorsIn(NSArray<UIViewPropertyAnimator *> *all) {
+    NSMutableArray *res = [NSMutableArray array];
+    for (UIViewPropertyAnimator *a in all) {
+        if ([a.timingParameters isKindOfClass:UICubicTimingParameters.class] &&
+            ((UICubicTimingParameters *)a.timingParameters).animationCurve == UIViewAnimationCurveLinear) {
+            [res addObject:a];
+        }
+    }
+    return res;
+}
+
 static void test_tap_open_single_spring_and_cutoff(void) {
     resetMockEnvironment(NO, NO);
     gCreatedAnimators = [NSMutableArray array];
@@ -704,6 +779,19 @@ static void test_tap_open_single_spring_and_cutoff(void) {
     CHECK(stage.scrimView.overrideUserInterfaceStyle == UIUserInterfaceStyleDark, "scrim dark style");
     CHECK(stage.sheetView.overrideUserInterfaceStyle == UIUserInterfaceStyleDark, "sheet dark style");
 
+    // Verify _coverShadowView placement and shadow properties.
+    CHECK(stage.coverShadowView != nil && stage.coverShadowView.superview == stage.sheetView, "coverShadowView hosted in sheetView");
+    NSUInteger shadowIdx = [stage.sheetView.subviews indexOfObject:stage.coverShadowView];
+    NSUInteger coverIdx = [stage.sheetView.subviews indexOfObject:stage.coverView];
+    CHECK(shadowIdx != NSNotFound && coverIdx != NSNotFound && shadowIdx + 1 == coverIdx,
+          "coverShadowView sits directly below coverView");
+    CHECK(stage.coverShadowView.clipsToBounds == NO, "coverShadowView clipsToBounds == NO");
+    CHECK_NEAR(stage.coverShadowView.layer.shadowOpacity, 0.45, 1e-5, "coverShadowView shadowOpacity == 0.45");
+    CHECK_NEAR(stage.coverShadowView.layer.shadowRadius, 32.0, 1e-5, "coverShadowView shadowRadius == 32");
+    CHECK_NEAR(stage.coverShadowView.layer.shadowOffset.width, 0.0, 1e-5, "coverShadowView shadowOffset.x == 0");
+    CHECK_NEAR(stage.coverShadowView.layer.shadowOffset.height, 12.0, 1e-5, "coverShadowView shadowOffset.y == 12");
+    CHECK(stage.coverShadowView.layer.shadowPath != NULL, "coverShadowView shadowPath set");
+
     UIVisualEffectView *glass = findGlassViewInStage(stage);
     CHECK(glass != nil && glass.effect != nil, "glassView starts with SGGlassEffect");
     CHECK(glass.overrideUserInterfaceStyle == UIUserInterfaceStyleDark, "glass dark style");
@@ -714,14 +802,16 @@ static void test_tap_open_single_spring_and_cutoff(void) {
 
     [morph startAnimation];
     CHECK(morph.state == UIViewAnimatingStateActive && morph.isRunning, "active + running after startAnimation");
-    CHECK(gCreatedAnimators.count == 1, "tap open launches exactly 1 spring animator (got %lu)", (unsigned long)gCreatedAnimators.count);
-    UIViewPropertyAnimator *openAnim = gCreatedAnimators.firstObject;
+    NSArray<UIViewPropertyAnimator *> *springs = springAnimatorsIn(gCreatedAnimators);
+    NSArray<UIViewPropertyAnimator *> *linears = linearAnimatorsIn(gCreatedAnimators);
+    CHECK(springs.count == 1, "tap open launches exactly 1 spring animator (got %lu)", (unsigned long)springs.count);
+    CHECK(linears.count == 5, "tap open launches 5 dedicated linear fade animators (got %lu)", (unsigned long)linears.count);
+    UIViewPropertyAnimator *openAnim = springs.firstObject;
     CHECK([openAnim.timingParameters isKindOfClass:UISpringTimingParameters.class], "open timing is spring");
     UISpringTimingParameters *tp = (UISpringTimingParameters *)openAnim.timingParameters;
     SGRMorphSpringParams expected = SGRMorphOpenSpring();
     CHECK_NEAR(tp.stiffness, expected.stiffness, 0.1, "open stiffness matches 0.32/0.88");
     CHECK_NEAR(tp.damping, expected.damping, 0.1, "open damping matches 0.32/0.88");
-    CHECK(gRecordedKeyframes.count >= 3, "open keyframes scheduled");
     CHECK_NEAR(glass.alpha, 1.0, 1e-6, "glass alpha never faded");
     CHECK(CGRectEqualToRect(glass.frame, container.bounds), "glassView resizes to containerBounds on open (got %.0fx%.0f)",
           (double)glass.frame.size.width, (double)glass.frame.size.height);
@@ -731,13 +821,20 @@ static void test_tap_open_single_spring_and_cutoff(void) {
     UIView *rimView = glass.contentView.subviews.firstObject;
     CHECK(rimView != nil && CGRectEqualToRect(rimView.frame, container.bounds), "rimView resizes to containerBounds on open");
     CHECK_NEAR(rimView.layer.cornerRadius, stage.endpoints.screenRadius, 1e-6, "rimView cornerRadius synced on open");
+    CHECK_NEAR(stage.coverShadowView.center.x, stage.coverView.center.x, 1e-4, "coverShadowView center.x synced");
+    CHECK_NEAR(stage.coverShadowView.center.y, stage.coverView.center.y, 1e-4, "coverShadowView center.y synced");
+    CHECK_NEAR(stage.coverShadowView.transform.a, 1.0, 1e-4, "coverShadowView scaleX == 1 at open end");
+    CHECK_NEAR(stage.coverShadowView.transform.d, 1.0, 1e-4, "coverShadowView scaleY == 1 at open end");
 
-    // Wait past opaque point (~0.18s) and visual settle cutoff (0.36s).
-    spinRunLoop(0.22);
-    CHECK(glass.effect == nil, "glass disabled once backdrop opaque");
+    // Wait past player/shadow fade completion (~0.24s) but BEFORE 0.36s visual settle cutoff:
+    // glass MUST stay enabled until teardown, and overlay + coverShadow MUST already be 1.0!
+    spinRunLoop(0.26);
+    CHECK(glass.effect != nil, "glass stays enabled until teardown");
     CHECK_NEAR(glass.alpha, 1.0, 1e-6, "glass alpha still 1.0");
+    CHECK_NEAR(overlay.alpha, 1.0, 1e-6, "overlayView fade finishes before 0.36s visual settle");
+    CHECK_NEAR(stage.coverShadowView.alpha, 1.0, 1e-6, "coverShadowView reaches alpha 1.0");
 
-    spinRunLoop(0.20);
+    spinRunLoop(0.15);
     CHECK(morph.finalized == YES, "finalized by cutoff at 0.36s");
     CHECK(stage.tornDown == YES, "stage torn down at cutoff");
     CHECK(overlay.superview == container, "overlay restored to container");
@@ -785,11 +882,23 @@ static void test_tap_close_dual_spring_gate(void) {
     NSArray<UIView *> *mutated = [gCenterMutatedViews copy];
     gCenterMutatedViews = nil;
 
+    NSArray<UIViewPropertyAnimator *> *springs = springAnimatorsIn(gCreatedAnimators);
+    NSArray<UIViewPropertyAnimator *> *linears = linearAnimatorsIn(gCreatedAnimators);
     CHECK(stage.endpoints.compact == YES, "retargetFromLiveBar updated compact flag");
     CHECK(CGRectEqualToRect(stage.endpoints.cardRect, gMockCardRect), "retargetFromLiveBar updated cardRect");
-    CHECK(gCreatedAnimators.count == 2, "tap close launches 2 concurrent animators (got %lu)", (unsigned long)gCreatedAnimators.count);
+    CHECK(springs.count == 2, "tap close launches 2 concurrent spring animators (got %lu)", (unsigned long)springs.count);
+    CHECK(linears.count == 5, "tap close launches 5 linear fade animators (got %lu)", (unsigned long)linears.count);
+    CHECK_NEAR(linears[0].duration, 0.16, 1e-5, "close scrim fade duration 0.16s");
+    CHECK_NEAR(linears[1].duration, 0.10, 1e-5, "close coverShadow fade duration 0.10s");
+    CHECK_NEAR(linears[2].duration, 0.09, 1e-5, "close overlay fade duration 0.09s");
+    CHECK_NEAR(linears[3].mockStartDelay, 0.08, 1e-5, "close backdrop fade delay 0.08s");
+    CHECK_NEAR(linears[3].duration, 0.10, 1e-5, "close backdrop fade duration 0.10s");
+    CHECK_NEAR(linears[4].mockStartDelay, 0.10, 1e-5, "close barContent fade delay 0.10s");
+    CHECK_NEAR(linears[4].duration, 0.12, 1e-5, "close barContent fade duration 0.12s");
+
     CHECK([mutated containsObject:stage.sheetView], "sizeAnimator updates sheetView center.x");
     CHECK([mutated containsObject:stage.coverView], "sizeAnimator updates coverView center");
+    CHECK([mutated containsObject:stage.coverShadowView], "sizeAnimator updates coverShadowView center");
     CHECK([mutated containsObject:stage.sheetPositionHost], "positionAnimator updates sheetPositionHost center.y");
     CGFloat expectedHostMidY = CGRectGetMidY(container.bounds) + (CGRectGetMinY(gMockCardRect) - CGRectGetMinY(container.bounds));
     CHECK_NEAR(stage.sheetPositionHost.center.y, expectedHostMidY, 1e-4, "sheetPositionHost lands at card top-edge vertical delta");
@@ -798,16 +907,18 @@ static void test_tap_close_dual_spring_gate(void) {
     CGRect worldClosedSheet = [container convertRect:stage.sheetView.bounds fromView:stage.sheetView];
     CHECK(CGRectEqualToRect(worldClosedSheet, gMockCardRect), "top-anchored close lands sheetView exactly on compact cardRect");
 
-    UIViewPropertyAnimator *sizeAnim = gCreatedAnimators[0];
-    UIViewPropertyAnimator *posAnim = gCreatedAnimators[1];
+    UIViewPropertyAnimator *sizeAnim = springs[0];
+    UIViewPropertyAnimator *posAnim = springs[1];
     CHECK([sizeAnim.centerMutatedViews containsObject:stage.sheetView] &&
           [sizeAnim.centerMutatedViews containsObject:stage.coverView] &&
+          [sizeAnim.centerMutatedViews containsObject:stage.coverShadowView] &&
           ![sizeAnim.centerMutatedViews containsObject:stage.sheetPositionHost],
-          "sizeAnimator only mutates sheetView and coverView centers");
+          "sizeAnimator only mutates sheetView, coverView, and coverShadowView centers");
     CHECK([posAnim.centerMutatedViews containsObject:stage.sheetPositionHost] &&
           ![posAnim.centerMutatedViews containsObject:stage.sheetView] &&
-          ![posAnim.centerMutatedViews containsObject:stage.coverView],
-          "positionAnimator only mutates sheetPositionHost center (zero cover/sheet collision)");
+          ![posAnim.centerMutatedViews containsObject:stage.coverView] &&
+          ![posAnim.centerMutatedViews containsObject:stage.coverShadowView],
+          "positionAnimator only mutates sheetPositionHost center (zero cover/shadow/sheet collision)");
     UISpringTimingParameters *sizeTP = (UISpringTimingParameters *)sizeAnim.timingParameters;
     UISpringTimingParameters *posTP = (UISpringTimingParameters *)posAnim.timingParameters;
     CHECK_NEAR(sizeTP.stiffness, SGRMorphCloseSizeSpring().stiffness, 0.1, "close size stiffness 0.35/0.90");
@@ -825,6 +936,7 @@ static void test_tap_close_dual_spring_gate(void) {
     [posAnim mockSimulateFinishAtPosition:UIViewAnimatingPositionEnd];
     CHECK(morph.finalized == YES, "finalized once both complete");
     CHECK(stage.tornDown == YES, "stage torn down");
+    CHECK_NEAR(stage.coverShadowView.alpha, 0.0, 1e-6, "coverShadowView faded to 0.0 on close");
     CHECK(origAnimator.finishCount == 1, "origAnimator finished once");
     CHECK(origAnimator.lastFinishPosition == UIViewAnimatingPositionEnd, "finished at End");
 
@@ -858,6 +970,7 @@ static void test_interactive_drag_down_velocity_and_cancel(void) {
         [morph pauseAnimation];
         CHECK(morph.state == UIViewAnimatingStateActive && !morph.isRunning, "paused active state");
         CHECK(gCreatedAnimators.count == 1, "creates 1 linear scrub animator");
+        CHECK_NEAR(stage.coverShadowView.alpha, 1.0, 1e-6, "coverShadowView stays 1.0 during drag down");
 
         for (int i = 1; i <= 4; i++) {
             usleep(20000);
@@ -871,12 +984,16 @@ static void test_interactive_drag_down_velocity_and_cancel(void) {
         gCenterMutatedViews = [NSMutableArray array];
         [morph continueAnimationWithTimingParameters:[[UICubicTimingParameters alloc] initWithAnimationCurve:UIViewAnimationCurveEaseInOut] durationFactor:1.0];
 
-        CHECK(gCreatedAnimators.count == 2, "drag release launches dual close springs");
-        UIViewPropertyAnimator *posAnim = gCreatedAnimators[1];
+        NSArray<UIViewPropertyAnimator *> *springs = springAnimatorsIn(gCreatedAnimators);
+        NSArray<UIViewPropertyAnimator *> *linears = linearAnimatorsIn(gCreatedAnimators);
+        CHECK(springs.count == 2, "drag release launches dual close springs");
+        CHECK(linears.count == 5, "drag release launches 5 linear close fades");
+        UIViewPropertyAnimator *posAnim = springs[1];
         CHECK(![posAnim.centerMutatedViews containsObject:stage.coverView] &&
+              ![posAnim.centerMutatedViews containsObject:stage.coverShadowView] &&
               ![posAnim.centerMutatedViews containsObject:stage.sheetView] &&
               [posAnim.centerMutatedViews containsObject:stage.sheetPositionHost],
-              "positionAnimator isolates vertical bounce to sheetPositionHost without touching coverView or sheetView");
+              "positionAnimator isolates vertical bounce to sheetPositionHost without touching coverView, coverShadowView, or sheetView");
         UISpringTimingParameters *posTP = (UISpringTimingParameters *)posAnim.timingParameters;
         CHECK(posTP.initialVelocity.dy > 0.0, "downward drag imparts positive initialVelocity (got %.4f)", (double)posTP.initialVelocity.dy);
         // Verify positionAnimator only touches sheetPositionHost (never coverView or sheetView!).
@@ -888,6 +1005,7 @@ static void test_interactive_drag_down_velocity_and_cancel(void) {
 
         spinRunLoop(0.52);
         CHECK(morph.finalized == YES, "cutoff finalizes close release");
+        CHECK_NEAR(stage.coverShadowView.alpha, 0.0, 1e-6, "coverShadowView reaches 0.0 after close release");
         CHECK(orig.finishCount == 1 && orig.lastFinishPosition == UIViewAnimatingPositionEnd, "close release finishes at End");
     }
 
@@ -912,8 +1030,9 @@ static void test_interactive_drag_down_velocity_and_cancel(void) {
         gCreatedAnimators = [NSMutableArray array];
         morph.reversed = NO;
         [morph continueAnimationWithTimingParameters:nil durationFactor:1.0];
-        CHECK(gCreatedAnimators.count == 2, "stale pause release still launches dual springs");
-        UISpringTimingParameters *posTP = (UISpringTimingParameters *)gCreatedAnimators[1].timingParameters;
+        NSArray<UIViewPropertyAnimator *> *springs = springAnimatorsIn(gCreatedAnimators);
+        CHECK(springs.count == 2, "stale pause release still launches dual springs");
+        UISpringTimingParameters *posTP = (UISpringTimingParameters *)springs[1].timingParameters;
         CHECK_NEAR(posTP.initialVelocity.dy, 0.0, 1e-6, "stale drag velocity decayed to 0 after pause");
         spinRunLoop(0.52);
     }
@@ -938,10 +1057,12 @@ static void test_interactive_drag_down_velocity_and_cancel(void) {
 
         gCreatedAnimators = [NSMutableArray array];
         [morph continueAnimationWithTimingParameters:[[UICubicTimingParameters alloc] initWithAnimationCurve:UIViewAnimationCurveEaseInOut] durationFactor:1.0];
-        CHECK(gCreatedAnimators.count == 1, "cancelled drag down launches 1 cancel spring");
-        UISpringTimingParameters *tp = (UISpringTimingParameters *)gCreatedAnimators[0].timingParameters;
+        NSArray<UIViewPropertyAnimator *> *springs = springAnimatorsIn(gCreatedAnimators);
+        CHECK(springs.count == 1, "cancelled drag down launches 1 cancel spring");
+        UISpringTimingParameters *tp = (UISpringTimingParameters *)springs[0].timingParameters;
         CHECK_NEAR(tp.stiffness, SGRMorphCancelSpring().stiffness, 0.1, "cancel spring stiffness 0.28/0.90");
         CHECK_NEAR(tp.damping, SGRMorphCancelSpring().damping, 0.1, "cancel spring damping 0.28/0.90");
+        CHECK_NEAR(stage.coverShadowView.alpha, 1.0, 1e-6, "cancelled close restores coverShadowView alpha == 1.0");
 
         spinRunLoop(0.36);
         CHECK(morph.finalized == YES, "cancel spring finalizes by 0.32s cutoff");
@@ -955,7 +1076,7 @@ static void test_interactive_drag_down_velocity_and_cancel(void) {
 static void test_interactive_drag_up_linear_and_handoff(void) {
     resetMockEnvironment(NO, NO);
 
-    // Subcase A: drag up 0.0 -> 0.55, finish open (!reversed).
+    // Subcase A: drag up 0.0 -> 0.55 -> 0.95, finish open (!reversed).
     {
         UIWindow *container = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 428, 926)];
         UIView *overlay = [[UIView alloc] initWithFrame:container.bounds];
@@ -965,6 +1086,7 @@ static void test_interactive_drag_up_linear_and_handoff(void) {
         [orig stopAnimation:NO];
 
         SGRMorphStage *stage = [[SGRMorphStage alloc] initWithContainer:container overlay:overlay barSnapshot:nil barSource:nil presenting:YES];
+        UIVisualEffectView *glass = findGlassViewInStage(stage);
         gCreatedAnimators = [NSMutableArray array];
         SGRMorphAnimator *morph = [[SGRMorphAnimator alloc] initWithStage:stage presenting:YES originalAnimator:orig transitionContext:nil];
 
@@ -974,6 +1096,8 @@ static void test_interactive_drag_up_linear_and_handoff(void) {
         UICubicTimingParameters *cubic = (UICubicTimingParameters *)gCreatedAnimators[0].timingParameters;
         CHECK(cubic.animationCurve == UIViewAnimationCurveLinear, "scrub animator uses Linear curve");
 
+        [morph setFractionComplete:0.95];
+        CHECK(glass.effect != nil, "glass stays enabled even when scrubbing past f=0.92");
         [morph setFractionComplete:0.55];
         CHECK_NEAR(morph.fractionComplete, 0.55, 1e-6, "fractionComplete == 0.55");
         CHECK_NEAR(gCreatedAnimators[0].fractionComplete, 0.55, 1e-6, "scrubAnimator 1:1 linear progress");
@@ -981,12 +1105,15 @@ static void test_interactive_drag_up_linear_and_handoff(void) {
         gCreatedAnimators = [NSMutableArray array];
         morph.reversed = NO;
         [morph continueAnimationWithTimingParameters:nil durationFactor:1.0];
-        CHECK(gCreatedAnimators.count == 1, "handoff launches remaining open spring");
-        UISpringTimingParameters *tp = (UISpringTimingParameters *)gCreatedAnimators[0].timingParameters;
+        NSArray<UIViewPropertyAnimator *> *springs = springAnimatorsIn(gCreatedAnimators);
+        CHECK(springs.count == 1, "handoff launches remaining open spring");
+        UISpringTimingParameters *tp = (UISpringTimingParameters *)springs[0].timingParameters;
         CHECK_NEAR(tp.stiffness, SGRMorphOpenSpring().stiffness, 0.1, "handoff uses open spring");
+        CHECK(glass.effect != nil, "glass stays enabled on open handoff");
 
         spinRunLoop(0.40);
         CHECK(morph.finalized == YES, "open handoff finalizes");
+        CHECK_NEAR(stage.coverShadowView.alpha, 1.0, 1e-6, "open handoff finishes coverShadowView at 1.0");
         CHECK(orig.finishCount == 1 && orig.lastFinishPosition == UIViewAnimatingPositionEnd, "open handoff finishes at End");
     }
 
@@ -1009,9 +1136,11 @@ static void test_interactive_drag_up_linear_and_handoff(void) {
 
         gCreatedAnimators = [NSMutableArray array];
         [morph continueAnimationWithTimingParameters:nil durationFactor:1.0];
-        CHECK(gCreatedAnimators.count == 1, "cancel open launches return spring");
-        UISpringTimingParameters *tp = (UISpringTimingParameters *)gCreatedAnimators[0].timingParameters;
+        NSArray<UIViewPropertyAnimator *> *springs = springAnimatorsIn(gCreatedAnimators);
+        CHECK(springs.count == 1, "cancel open launches return spring");
+        UISpringTimingParameters *tp = (UISpringTimingParameters *)springs[0].timingParameters;
         CHECK_NEAR(tp.stiffness, SGRMorphCancelSpring().stiffness, 0.1, "cancel spring 0.28/0.90");
+        CHECK_NEAR(stage.coverShadowView.alpha, 0.0, 1e-6, "cancel open restores coverShadowView alpha == 0.0");
 
         spinRunLoop(0.36);
         CHECK(morph.finalized == YES, "cancel open finalizes");
@@ -1041,7 +1170,10 @@ static void test_rapid_reopen_and_reuse_idempotency(void) {
         extraCompletionCalls++;
     }];
 
+    gCreatedAnimators = [NSMutableArray array];
     [morph startAnimation];
+    NSArray<UIViewPropertyAnimator *> *fadeAnims = linearAnimatorsIn(gCreatedAnimators);
+    CHECK(fadeAnims.count == 5, "created 5 linear fade animators before reuse");
     [morph invalidateForReuse];
     [morph invalidateForReuse]; // second call must be no-op
 
@@ -1049,11 +1181,16 @@ static void test_rapid_reopen_and_reuse_idempotency(void) {
     CHECK(stage.tornDown == YES, "stage torn down cleanly");
     CHECK(orig.finishCount == 1, "origAnimator completed at most once (got %lu)", (unsigned long)orig.finishCount);
     CHECK(extraCompletionCalls == 1, "addCompletion block invoked once");
+    for (UIViewPropertyAnimator *fade in fadeAnims) {
+        CHECK(fade.stopCount >= 1 && fade.state == UIViewAnimatingStateInactive,
+              "linear fade animator stopped cleanly on invalidateForReuse");
+    }
 
-    // Wait past cutoff to verify invalidated generation timer does nothing.
+    // Wait past cutoff to verify invalidated generation timer and cancelled delayed fades do nothing.
     spinRunLoop(0.40);
     CHECK(orig.finishCount == 1, "stale timer does not double-complete");
     CHECK(extraCompletionCalls == 1, "stale timer does not re-invoke completion");
+    CHECK_NEAR(overlay.alpha, 0.0, 1e-6, "cancelled delayed overlay fade did not fire after teardown");
 
     // Verify stopAnimation:YES tears down stage and finalizes BEFORE cleaning up a Stopped originalAnimator into Inactive.
     UIViewPropertyAnimator *origStop = [[UIViewPropertyAnimator alloc] initWithDuration:0.3 curve:UIViewAnimationCurveEaseInOut animations:nil];
@@ -1072,7 +1209,9 @@ static void test_rapid_reopen_and_reuse_idempotency(void) {
         overlayRestoredBeforeOrigComp = (overlay.superview == container);
         finalizedBeforeOrigComp = morphStop.finalized;
     }];
+    gCreatedAnimators = [NSMutableArray array];
     [morphStop startAnimation];
+    NSArray<UIViewPropertyAnimator *> *stopFadeAnims = linearAnimatorsIn(gCreatedAnimators);
     [morphStop stopAnimation:YES];
     CHECK(origStopCompCalled == YES, "origStop completion fired");
     CHECK(stageTornDownBeforeOrigComp == YES, "stage torn down BEFORE origStop completion");
@@ -1081,6 +1220,10 @@ static void test_rapid_reopen_and_reuse_idempotency(void) {
     CHECK(morphStop.finalized == YES, "stopAnimation:YES marks finalized");
     CHECK(stageStop.tornDown == YES, "stopAnimation:YES tears down stage");
     CHECK(origStop.state == UIViewAnimatingStateInactive, "stopAnimation:YES returns Stopped originalAnimator to Inactive");
+    for (UIViewPropertyAnimator *fade in stopFadeAnims) {
+        CHECK(fade.stopCount >= 1 && fade.state == UIViewAnimatingStateInactive,
+              "linear fade animator stopped cleanly on stopAnimation:YES");
+    }
 
     gCreatedAnimators = nil;
 }
@@ -1111,14 +1254,15 @@ static void test_swipe_down_past_halfway_top_anchored_overshoot(void) {
         gCreatedAnimators = [NSMutableArray array];
         morph.reversed = NO;
         [morph continueAnimationWithTimingParameters:nil durationFactor:1.0];
-        CHECK(gCreatedAnimators.count == 2, "p = 0.60 close launches dual springs");
+        NSArray<UIViewPropertyAnimator *> *springs = springAnimatorsIn(gCreatedAnimators);
+        CHECK(springs.count == 2, "p = 0.60 close launches dual springs");
 
         CGFloat deltaY = stage.sheetPositionHost.center.y - CGRectGetMidY(container.bounds);
         CGFloat expectedDeltaY = gMockCardRect.origin.y * (1.0 - 0.60);
         CHECK(deltaY > 0.0, "top-anchored deltaY > 0 at p = 0.60 (got %.2f, compact=%d)", (double)deltaY, compact);
         CHECK_NEAR(deltaY, expectedDeltaY, 1e-3, "deltaY equals remaining top-edge travel");
 
-        UISpringTimingParameters *posTP = (UISpringTimingParameters *)gCreatedAnimators[1].timingParameters;
+        UISpringTimingParameters *posTP = (UISpringTimingParameters *)springs[1].timingParameters;
         CHECK(posTP.initialVelocity.dy > 0.0, "posSpring initialVelocity.dy > 0 at p = 0.60 (got %.4f, compact=%d)",
               (double)posTP.initialVelocity.dy, compact);
 
@@ -1271,6 +1415,42 @@ static void test_cold_open_fallback_and_context_only_completion(void) {
     CHECK(ctx.completeCount == 1 && ctx.lastCompleteResult == YES, "falls back to transitionContext completeTransition:YES");
 }
 
+static void test_cover_shadow_paused_scale_and_linear_fade_lifecycle(void) {
+    resetMockEnvironment(NO, NO);
+    gMockCoverScale = 0.84;
+    gMockPlayerCoverRect = SGRMorphFallbackPlayerCoverRect(CGRectMake(0, 0, 428, 926), 59.0, 0.84);
+
+    UIWindow *container = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 428, 926)];
+    UIView *overlay = [[UIView alloc] initWithFrame:container.bounds];
+    [container addSubview:overlay];
+
+    SGRMorphStage *stage = [[SGRMorphStage alloc] initWithContainer:container overlay:overlay barSnapshot:nil barSource:nil presenting:YES];
+    CHECK(stage != nil, "paused cover stage created");
+    CHECK_NEAR(stage.coverShadowView.bounds.size.width, gMockPlayerCoverRect.size.width, 1e-4, "paused shadow bounds width matches playerCoverRect");
+    CHECK_NEAR(stage.coverShadowView.bounds.size.height, gMockPlayerCoverRect.size.height, 1e-4, "paused shadow bounds height matches playerCoverRect");
+    CHECK_NEAR(stage.coverShadowView.layer.shadowRadius, 32.0 * 0.84, 1e-4, "paused shadowRadius scaled by 0.84");
+    CHECK_NEAR(stage.coverShadowView.layer.shadowOffset.height, 12.0 * 0.84, 1e-4, "paused shadowOffset.y scaled by 0.84");
+
+    SGRMorphFrameState s0 = SGRMorphEvaluateOpen(stage.endpoints, 0.0);
+    [stage applyState:s0];
+    CHECK_NEAR(stage.coverShadowView.alpha, 0.0, 1e-6, "paused shadow starts alpha 0");
+    CGFloat expectedSx0 = gMockArtworkRect.size.width / gMockPlayerCoverRect.size.width;
+    CHECK_NEAR(stage.coverShadowView.transform.a, expectedSx0, 1e-4, "paused shadow scales down to barArtwork at p=0");
+
+    SGRMorphFrameState s1 = SGRMorphEvaluateOpen(stage.endpoints, 1.0);
+    [stage applyState:s1];
+    CHECK_NEAR(stage.coverShadowView.alpha, 1.0, 1e-6, "paused shadow ends alpha 1");
+    CHECK_NEAR(stage.coverShadowView.transform.a, 1.0, 1e-4, "paused shadow transform == 1.0 at p=1");
+
+    [stage prepareTopAnchoredClose];
+    [stage applySheetSize:s0.sheetRect.size
+             cornerRadius:s0.sheetCornerRadius
+                coverSize:s0.coverRect.size
+              coverRadius:s0.coverCornerRadius];
+    CHECK_NEAR(stage.coverShadowView.transform.a, expectedSx0, 1e-4, "paused shadow scales back down to barArtwork on close");
+    [stage tearDownCompleted:YES presenting:NO];
+}
+
 int main(void) {
     @autoreleasepool {
         test_tap_open_single_spring_and_cutoff();
@@ -1281,6 +1461,7 @@ int main(void) {
         test_swipe_down_past_halfway_top_anchored_overshoot();
         test_compact_inline_crop_and_jam_isolation();
         test_cold_open_fallback_and_context_only_completion();
+        test_cover_shadow_paused_scale_and_linear_fade_lifecycle();
     }
     if (gFailures > 0) {
         fprintf(stderr, "ANIMATOR & STAGE TESTS FAILED: %d failure(s)\n", gFailures);

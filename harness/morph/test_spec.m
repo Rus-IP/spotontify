@@ -174,6 +174,14 @@ static void test_spatial_to_wallclock_conversion(void) {
     CHECK_NEAR(relClosePlayer.relativeStart, 0.00, 1e-6, "close player rel start");
     CHECK_NEAR(relClosePlayer.relativeDuration, 0.10, 1e-6, "close player rel dur");
 
+    SGRMorphWindow openShadow = SGRMorphOpenCoverShadowWindow();
+    CHECK_NEAR(openShadow.start, 0.45, 1e-6, "open cover shadow start");
+    CHECK_NEAR(openShadow.end, 0.92, 1e-6, "open cover shadow end");
+
+    SGRMorphWindow closeShadow = SGRMorphCloseCoverShadowWindowSec();
+    CHECK_NEAR(closeShadow.start, 0.00, 1e-6, "close cover shadow start");
+    CHECK_NEAR(closeShadow.end, 0.10, 1e-6, "close cover shadow end");
+
     // Mid-drag release at fromP = 0.85: barContent (0.06..0.75) is already past, backdrop (0.75..0.92) is mid-window.
     SGRMorphWindow remBar = SGRMorphRemainingOpenWindow(SGRMorphOpenBarWindow(), 0.85);
     CHECK_NEAR(remBar.start, 0.0, 1e-6, "remaining bar start");
@@ -263,6 +271,7 @@ static void test_evaluate_open_expanded_and_compact(void) {
         CHECK(CGRectEqualToRect(s0.coverRect, expectedBarArtworkLocal), "p=0 sheet-local coverRect");
         CHECK_NEAR(s0.coverCornerRadius, ep.barArtworkRadius, 1e-6, "p=0 coverRadius");
         CHECK_NEAR(s0.coverAlpha, 1.0, 1e-6, "p=0 coverAlpha");
+        CHECK_NEAR(s0.coverShadowAlpha, 0.0, 1e-6, "p=0 coverShadowAlpha");
         CHECK_NEAR(s0.scrimAlpha, 0.0, 1e-6, "p=0 scrim");
         CHECK_NEAR(s0.barContentAlpha, 1.0, 1e-6, "p=0 barContent");
         CHECK_NEAR(s0.backdropAlpha, 0.0, 1e-6, "p=0 backdrop");
@@ -270,25 +279,34 @@ static void test_evaluate_open_expanded_and_compact(void) {
         CHECK_NEAR(s0.jamStripAlpha, 1.0, 1e-6, "p=0 jamStrip");
         CHECK(s0.glassActive == YES, "p=0 glassActive");
 
+        SGRMorphFrameState s45 = SGRMorphEvaluateOpen(ep, 0.45);
+        CHECK_NEAR(s45.coverShadowAlpha, 0.0, 1e-6, "p=0.45 coverShadowAlpha == 0");
+
         SGRMorphFrameState s5 = SGRMorphEvaluateOpen(ep, 0.5);
         CHECK_NEAR(s5.backdropAlpha, 0.0, 1e-6, "p=0.5 backdrop");
         CHECK_NEAR(s5.playerAlpha, 0.0, 1e-6, "p=0.5 player");
         CHECK_NEAR(s5.scrimAlpha, 0.185, 1e-4, "p=0.5 scrim");
         CHECK_NEAR(s5.jamStripAlpha, 0.0, 1e-6, "p=0.5 jamStrip gone");
+        CHECK(s5.coverShadowAlpha > 0.0 && s5.coverShadowAlpha < 0.1, "p=0.5 coverShadowAlpha rising");
         CHECK(s5.glassActive == YES, "p=0.5 glassActive");
 
         SGRMorphFrameState s80 = SGRMorphEvaluateOpen(ep, 0.80);
         CHECK(s80.backdropAlpha > 0.0, "p=0.80 backdrop > 0");
         CHECK_NEAR(s80.playerAlpha, 0.0, 1e-6, "p=0.80 player == 0 (backdrop leads player)");
+        CHECK(s80.coverShadowAlpha > 0.7 && s80.coverShadowAlpha < 1.0, "p=0.80 coverShadowAlpha mid-rise");
         CHECK(s80.sheetRect.origin.y + s80.coverRect.origin.y > 108.0, "p=0.80 cover clears header in container space");
         CHECK(s80.coverRect.origin.y > 100.0 && s80.coverRect.origin.y < ep.playerCoverRect.origin.y,
               "p=0.80 sheet-local coverRect interpolates cleanly");
         CHECK_NEAR(s80.barContentAlpha, 0.0, 1e-6, "p=0.80 barContent gone");
 
+        SGRMorphFrameState s92 = SGRMorphEvaluateOpen(ep, 0.92);
+        CHECK_NEAR(s92.coverShadowAlpha, 1.0, 1e-6, "p=0.92 coverShadowAlpha == 1.0");
+
         SGRMorphFrameState s1 = SGRMorphEvaluateOpen(ep, 1.0);
         CHECK(CGRectEqualToRect(s1.sheetRect, ep.containerBounds), "p=1 sheetRect");
         CHECK_NEAR(s1.sheetCornerRadius, ep.screenRadius, 1e-6, "p=1 sheetCornerRadius");
         CHECK(CGRectEqualToRect(s1.coverRect, expectedPlayerCoverLocal), "p=1 sheet-local coverRect");
+        CHECK_NEAR(s1.coverShadowAlpha, 1.0, 1e-6, "p=1 coverShadowAlpha == 1.0");
         CHECK_NEAR(s1.scrimAlpha, 0.37, 1e-6, "p=1 scrim");
         CHECK_NEAR(s1.barContentAlpha, 0.0, 1e-6, "p=1 barContent");
         CHECK_NEAR(s1.backdropAlpha, 1.0, 1e-6, "p=1 backdrop");
@@ -300,12 +318,14 @@ static void test_evaluate_open_expanded_and_compact(void) {
         CHECK(CGRectEqualToRect(s1.coverRect, d0.coverRect), "open p=1 coverRect == dragDown 0 coverRect");
     }
 
-    // Animated artwork fades coverAlpha 1 -> 0 across 0.60..1.00.
+    // Animated artwork fades coverAlpha 1 -> 0 across 0.60..1.00, leaving coverShadowAlpha == 0 at p=0 and p=1.
     SGRMorphEndpoints animEp = makeReferenceEndpoints(NO, YES, NO);
+    CHECK_NEAR(SGRMorphEvaluateOpen(animEp, 0.00).coverShadowAlpha, 0.0, 1e-6, "anim shadow p=0.00");
     CHECK_NEAR(SGRMorphEvaluateOpen(animEp, 0.60).coverAlpha, 1.0, 1e-6, "anim cover p=0.60");
     CGFloat midCover = SGRMorphEvaluateOpen(animEp, 0.80).coverAlpha;
     CHECK(midCover > 0.0 && midCover < 1.0, "anim cover p=0.80 mid-fade");
     CHECK_NEAR(SGRMorphEvaluateOpen(animEp, 1.00).coverAlpha, 0.0, 1e-6, "anim cover p=1.00");
+    CHECK_NEAR(SGRMorphEvaluateOpen(animEp, 1.00).coverShadowAlpha, 0.0, 1e-6, "anim shadow p=1.00");
     CHECK_NEAR(SGRMorphEvaluateOpen(animEp, 0.00).jamStripAlpha, 0.0, 1e-6, "no jam strip -> alpha 0");
 
     // Jam strip fades 1 -> 0 across 0.00..0.25.
@@ -327,6 +347,7 @@ static void test_evaluate_drag_down(void) {
     CHECK(CGRectEqualToRect(d0.coverRect, ep.playerCoverRect), "drag 0 cover locked");
     CHECK_NEAR(d0.playerAlpha, 1.0, 1e-6, "drag 0 playerAlpha");
     CHECK_NEAR(d0.backdropAlpha, 1.0, 1e-6, "drag 0 backdropAlpha");
+    CHECK_NEAR(d0.coverShadowAlpha, 1.0, 1e-6, "drag 0 coverShadowAlpha");
 
     SGRMorphFrameState d30 = SGRMorphEvaluateDragDown(ep, 0.30);
     CHECK_NEAR(d30.sheetRect.size.width, ep.containerBounds.size.width, 1e-6, "drag 0.3 width");
@@ -334,6 +355,7 @@ static void test_evaluate_drag_down(void) {
     CHECK_NEAR(d30.sheetCornerRadius, kSGRMorphDragCornerRadius, 1e-6, "drag 0.3 radius == 44");
     CHECK(d30.scrimAlpha < kSGRMorphScrimMaxAlpha && d30.scrimAlpha > kSGRMorphDragScrimMinAlpha, "drag 0.3 scrim mid");
     CHECK(CGRectEqualToRect(d30.coverRect, ep.playerCoverRect), "drag 0.3 cover locked");
+    CHECK_NEAR(d30.coverShadowAlpha, 1.0, 1e-6, "drag 0.3 coverShadowAlpha");
 
     SGRMorphFrameState d50 = SGRMorphEvaluateDragDown(ep, 0.50);
     CHECK_NEAR(d50.scrimAlpha, kSGRMorphDragScrimMinAlpha, 1e-6, "drag 0.5 scrim == 0.25");
@@ -345,6 +367,11 @@ static void test_evaluate_drag_down(void) {
     CHECK_NEAR(d1.scrimAlpha, kSGRMorphDragScrimMinAlpha, 1e-6, "drag 1.5 scrim clamped");
     CHECK_NEAR(d1.playerAlpha, 1.0, 1e-6, "drag 1.5 playerAlpha");
     CHECK_NEAR(d1.backdropAlpha, 1.0, 1e-6, "drag 1.5 backdropAlpha");
+    CHECK_NEAR(d1.coverShadowAlpha, 1.0, 1e-6, "drag 1.5 coverShadowAlpha");
+
+    SGRMorphEndpoints animEp = makeReferenceEndpoints(NO, YES, NO);
+    CHECK_NEAR(SGRMorphEvaluateDragDown(animEp, 0.0).coverShadowAlpha, 0.0, 1e-6, "anim drag 0 coverShadowAlpha == 0");
+    CHECK_NEAR(SGRMorphEvaluateDragDown(animEp, 0.5).coverShadowAlpha, 0.0, 1e-6, "anim drag 0.5 coverShadowAlpha == 0");
 }
 
 static void test_fallback_cover_and_plump(void) {

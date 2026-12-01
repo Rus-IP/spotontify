@@ -1,5 +1,6 @@
 #import "Redesigned/Player/Morph/SGRMorphStage.h"
 #import <QuartzCore/QuartzCore.h>
+#import <TargetConditionals.h>
 #import <math.h>
 #import "Core/SGGlass.h"
 #import "Redesigned/Player/Player.h"
@@ -181,6 +182,13 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     CGFloat safeTop = container.safeAreaInsets.top;
     CGRect playerCoverRect = SGRMorphResolvePlayerCoverRect(overlay, containerBounds, safeTop, coverScale);
 
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    if (!SGRPlayerField()) {
+        [overlay setNeedsLayout];
+        [overlay layoutIfNeeded];
+    }
+    #endif
+
     CGFloat stripHeight = SGRNowPlayingStripHeight();
     CGRect stripRect = (stripHeight > 0.0) ? SGRMorphResolveStripFrameIn(container, barSource) : CGRectNull;
     BOOL hasJamStrip = (stripHeight > 0.0 && !CGRectIsNull(stripRect) && !CGRectIsEmpty(stripRect));
@@ -201,8 +209,15 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
         .hasJamStrip = hasJamStrip,
     };
 
-    UIImage *artwork = SGRNowPlayingArtwork(NULL, NULL);
-    UIColor *fillColor = SGRPlayerField().fieldColor;
+    NSString *artworkIdentity = nil;
+    UIImage *artwork = SGRNowPlayingArtwork(NULL, &artworkIdentity);
+    SGRArtworkField *liveField = SGRPlayerField();
+    UIColor *fillColor = liveField.fieldColor;
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    if (fillColor && CGColorEqualToColor(fillColor.CGColor, SGRNeutralField().CGColor)) {
+        fillColor = nil;
+    }
+    #endif
     if (!fillColor) fillColor = SGRMorphSampleDarkenedColor(artwork);
     if (!fillColor) fillColor = UIColor.blackColor;
 
@@ -260,9 +275,54 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     // 3b. Opaque backdrop bridge in front of glassView (clipped by _sheetView).
     _backdropFillView = [[UIView alloc] initWithFrame:_sheetView.bounds];
     _backdropFillView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _backdropFillView.clipsToBounds = YES;
     _backdropFillView.userInteractionEnabled = NO;
     _backdropFillView.backgroundColor = fillColor;
     [_sheetView addSubview:_backdropFillView];
+
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    UIView *backdropProxy = nil;
+    if (!presenting && liveField && liveField.window != nil && liveField.bounds.size.width > 1.0) {
+        backdropProxy = [liveField snapshotViewAfterScreenUpdates:NO];
+        if (backdropProxy) {
+            backdropProxy.frame = CGRectMake(0.0, 0.0, liveField.bounds.size.width, liveField.bounds.size.height);
+            backdropProxy.autoresizingMask = UIViewAutoresizingNone;
+            backdropProxy.userInteractionEnabled = NO;
+            [_backdropFillView addSubview:backdropProxy];
+        }
+    }
+    if (!backdropProxy) {
+        SGRArtworkField *proxyField = [[SGRArtworkField alloc] initWithFrame:CGRectMake(0.0,
+                                                                                       0.0,
+                                                                                       containerBounds.size.width,
+                                                                                       containerBounds.size.height)];
+        proxyField.autoresizingMask = UIViewAutoresizingNone;
+        proxyField.userInteractionEnabled = NO;
+        proxyField.bleed = UIEdgeInsetsZero;
+        proxyField.motionHeld = YES;
+        if (!container.window) {
+            proxyField.backdropHeight = containerBounds.size.height;
+        }
+        [_backdropFillView addSubview:proxyField];
+
+        BOOL needsArtworkSetup = (liveField == nil);
+        if (liveField) {
+            [proxyField copyVisualStateFrom:liveField];
+            BOOL neutral = (!liveField.fieldColor || CGColorEqualToColor(liveField.fieldColor.CGColor, SGRNeutralField().CGColor));
+            needsArtworkSetup = (neutral && artwork != nil);
+        }
+        if (needsArtworkSetup) {
+            proxyField.showsBackdrop = YES;
+            SGRPlayerBackgroundKind bg = SGRPlayerBackground();
+            proxyField.flows = (bg == SGRPlayerBackgroundColours);
+            proxyField.fluid = (bg >= SGRPlayerBackgroundFluid);
+            [proxyField setProvisionalColor:fillColor];
+            if (artwork) {
+                [proxyField setArtwork:artwork identity:artworkIdentity animated:NO];
+            }
+        }
+    }
+    #endif
 
     // 3c. Full-screen player overlay temporarily reparented at unscaled 1.0x, top-anchored at {0, 0}.
     overlay.layer.backgroundColor = NULL;
@@ -291,7 +351,21 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     }
     [_sheetView addSubview:_barContentView];
 
-    // 3e. Flown artwork image view clipped inside sheetView above overlayView.
+    // 3e. Flown artwork image view and matching drop-shadow plate clipped inside sheetView above overlayView.
+    CGSize endCoverSize = _endpoints.playerCoverRect.size;
+    CGRect shadowBounds = CGRectMake(0.0, 0.0, fmax(1.0, endCoverSize.width), fmax(1.0, endCoverSize.height));
+    _coverShadowView = [[UIView alloc] initWithFrame:shadowBounds];
+    _coverShadowView.bounds = shadowBounds;
+    _coverShadowView.backgroundColor = UIColor.clearColor;
+    _coverShadowView.clipsToBounds = NO;
+    _coverShadowView.userInteractionEnabled = NO;
+    _coverShadowView.layer.shadowColor = UIColor.blackColor.CGColor;
+    _coverShadowView.layer.shadowOpacity = 0.45f;
+    _coverShadowView.layer.shadowRadius = 32.0 * coverScale;
+    _coverShadowView.layer.shadowOffset = CGSizeMake(0.0, 12.0 * coverScale);
+    _coverShadowView.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:shadowBounds
+                                                                   cornerRadius:_endpoints.playerCoverRadius].CGPath;
+
     _coverView = [[UIImageView alloc] initWithImage:artwork];
     _coverView.contentMode = UIViewContentModeScaleAspectFill;
     _coverView.clipsToBounds = YES;
@@ -300,10 +374,12 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     _coverView.userInteractionEnabled = NO;
     if (!artwork || !_hasBarArtwork) {
         _coverView.hidden = YES;
+        _coverShadowView.hidden = YES;
     } else {
         SGRPlayerSetCoverHidden(YES);
     }
     [_sheetView addSubview:_coverView];
+    [_sheetView insertSubview:_coverShadowView belowSubview:_coverView];
 
     // 4. Isolated Jam strip outside sheetPositionHost/sheetView so it never stretches with the card.
     if (hasJamStrip) {
@@ -390,6 +466,8 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     _coverView.frame = state.coverRect;
     _coverView.layer.cornerRadius = state.coverCornerRadius;
     _coverView.alpha = state.coverAlpha;
+    [self syncCoverShadowToFrame:state.coverRect];
+    _coverShadowView.alpha = state.coverShadowAlpha;
 
     _scrimView.alpha = state.scrimAlpha;
     _jamStripView.alpha = state.jamStripAlpha;
@@ -463,6 +541,22 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     _coverView.bounds = cb;
     _coverView.center = CGPointMake(coverMidX, coverMidY);
     _coverView.layer.cornerRadius = coverRadius;
+    [self _syncCoverShadowToCenter:CGPointMake(coverMidX, coverMidY) size:coverSize];
+}
+
+- (void)_syncCoverShadowToCenter:(CGPoint)center size:(CGSize)size {
+    if (_tornDown) return;
+    CGFloat endW = fmax(1.0, _coverShadowView.bounds.size.width);
+    CGFloat endH = fmax(1.0, _coverShadowView.bounds.size.height);
+    CGFloat sx = size.width / endW;
+    CGFloat sy = size.height / endH;
+    _coverShadowView.center = center;
+    _coverShadowView.transform = CGAffineTransformMakeScale(sx, sy);
+}
+
+- (void)syncCoverShadowToFrame:(CGRect)coverFrame {
+    [self _syncCoverShadowToCenter:CGPointMake(CGRectGetMidX(coverFrame), CGRectGetMidY(coverFrame))
+                              size:coverFrame.size];
 }
 
 - (void)applySheetHostCenterY:(CGFloat)hostMidY {
@@ -474,6 +568,7 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     if (_tornDown) return;
     _sheetView.center = CGPointMake(_sheetView.center.x, sheetMidY);
     _coverView.center = CGPointMake(_coverView.center.x, coverMidY);
+    _coverShadowView.center = CGPointMake(_coverShadowView.center.x, coverMidY);
 }
 
 - (void)prepareTopAnchoredClose {

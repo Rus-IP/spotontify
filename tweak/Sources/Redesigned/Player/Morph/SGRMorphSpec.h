@@ -51,6 +51,7 @@ typedef struct {
     CGRect coverRect;
     CGFloat coverCornerRadius;
     CGFloat coverAlpha;
+    CGFloat coverShadowAlpha;
     CGFloat scrimAlpha;
     CGFloat barContentAlpha;
     CGFloat backdropAlpha;
@@ -73,12 +74,14 @@ SGRMorphWindow SGRMorphOpenBackdropWindow(void);
 SGRMorphWindow SGRMorphOpenPlayerWindow(void);
 SGRMorphWindow SGRMorphOpenJamWindow(void);
 SGRMorphWindow SGRMorphOpenAnimatedCoverWindow(void);
+SGRMorphWindow SGRMorphOpenCoverShadowWindow(void);
 
 // Close wall-clock fade windows (in seconds from collapse release).
 SGRMorphWindow SGRMorphCloseScrimWindowSec(void);
 SGRMorphWindow SGRMorphClosePlayerWindowSec(void);
 SGRMorphWindow SGRMorphCloseBackdropWindowSec(void);
 SGRMorphWindow SGRMorphCloseBarWindowSec(void);
+SGRMorphWindow SGRMorphCloseCoverShadowWindowSec(void);
 
 // Spring builders & damped harmonic oscillator solvers (mass = 1.0).
 SGRMorphSpringParams SGRMorphSpringMake(CGFloat response,

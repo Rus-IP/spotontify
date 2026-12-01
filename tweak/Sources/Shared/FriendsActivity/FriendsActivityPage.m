@@ -332,12 +332,12 @@ static UIViewController *nativeURIsPage(void) {
 
     if (indexPath.section == 0) {
         if (_loading && !_result) {
-            SGFillCell(cell, @"Checking friends activity…", @"Querying presence-view/v1/buddylist via live spclient headers", nil, @"person.2");
+            SGFillCell(cell, @"Checking friends activity…", @"Querying listening-activity/v1/feed via live spclient headers", nil, @"person.2");
         } else if (_result && _result.statusCode == 200) {
-            SGFillCell(cell, @"No recent friend activity", @"Endpoint returned HTTP 200 with 0 friends (check that followed friends share activity)", nil, @"person.2.slash");
+            SGFillCell(cell, @"No recent friend activity", @"Endpoint returned HTTP 200 with 0 friends (tap Probe below for full report)", nil, @"person.2.slash");
         } else {
             NSString *sub = _result.errorText ?: @"Pull to refresh to run the probe again.";
-            SGFillCell(cell, @"Buddy list unavailable", sub, SGRed(), @"exclamationmark.triangle.fill");
+            SGFillCell(cell, @"Activity feed unavailable", sub, SGRed(), @"exclamationmark.triangle.fill");
         }
         return cell;
     }

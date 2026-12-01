@@ -14,6 +14,8 @@
 @property (nonatomic, copy) NSString *contextName;
 @property (nonatomic, copy) NSString *contextURI;
 @property (nonatomic) int64_t timestampMs;
+@property (nonatomic) BOOL hasIsPlaying;
+@property (nonatomic) BOOL isPlaying;
 @property (nonatomic, readonly) BOOL listeningNow;
 - (NSString *)relativeTimeText;
 @end
@@ -26,7 +28,7 @@
 @property (nonatomic, copy) NSString *errorText;
 @end
 
-// Fetches https://spclient.wg.spotify.com/presence-view/v1/buddylist via SGSpclientHeaders,
-// falling back through minimal header sets if mobile headers are rejected. Main queue callback.
-// Captured tokens are never logged or included in diagnostics.
+// Fetches Spotify's live Friend Activity feed (POST /listening-activity/v1/feed, plus fallback
+// probes if empty/rejected) via SGSpclientHeaders and resolves user/track/context metadata.
+// Main queue callback. Captured tokens are never logged or included in diagnostics.
 void SGFriendsActivityFetch(void (^completion)(SGFriendsActivityResult *result));

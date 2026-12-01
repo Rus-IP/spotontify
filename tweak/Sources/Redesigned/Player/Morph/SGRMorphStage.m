@@ -336,7 +336,8 @@ static CGFloat SGRMorphLerp(CGFloat a, CGFloat b, CGFloat t) {
         barFrameInContainer = [container convertRect:barSource.bounds fromView:barSource];
     } else if (barSnapshot.superview == container) {
         barFrameInContainer = barSnapshot.frame;
-    } else if (barSnapshot.superview && barSnapshot.superview.window && container.window) {
+    } else if (barSnapshot.superview && barSnapshot.superview != _barContentView &&
+               barSnapshot.superview.window && container.window) {
         barFrameInContainer = [container convertRect:barSnapshot.frame fromView:barSnapshot.superview];
     }
 

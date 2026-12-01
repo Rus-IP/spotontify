@@ -269,18 +269,19 @@
     _running = NO;
     if (withoutFinishing) {
         _state = UIViewAnimatingStateInactive;
-        if (_originalAnimator) {
-            if (_originalAnimator.state == UIViewAnimatingStateActive) {
-                [_originalAnimator stopAnimation:YES];
-            } else if (_originalAnimator.state == UIViewAnimatingStateStopped) {
-                [_originalAnimator finishAnimationAtPosition:UIViewAnimatingPositionStart];
-            }
-            _originalAnimator = nil;
-        }
         if (!_finalized) {
             _finalized = YES;
             [_stage tearDownCompleted:NO presenting:_presenting];
             [_completions removeAllObjects];
+        }
+        UIViewPropertyAnimator *orig = _originalAnimator;
+        _originalAnimator = nil;
+        if (orig) {
+            if (orig.state == UIViewAnimatingStateActive) {
+                [orig stopAnimation:YES];
+            } else if (orig.state == UIViewAnimatingStateStopped) {
+                [orig finishAnimationAtPosition:UIViewAnimatingPositionStart];
+            }
         }
     } else {
         _state = UIViewAnimatingStateStopped;

@@ -1009,15 +1009,29 @@ static void test_rapid_reopen_and_reuse_idempotency(void) {
     CHECK(orig.finishCount == 1, "stale timer does not double-complete");
     CHECK(extraCompletionCalls == 1, "stale timer does not re-invoke completion");
 
-    // Verify stopAnimation:YES cleans up a Stopped originalAnimator into Inactive.
+    // Verify stopAnimation:YES tears down stage and finalizes BEFORE cleaning up a Stopped originalAnimator into Inactive.
     UIViewPropertyAnimator *origStop = [[UIViewPropertyAnimator alloc] initWithDuration:0.3 curve:UIViewAnimationCurveEaseInOut animations:nil];
     [origStop startAnimation];
     [origStop stopAnimation:NO];
     CHECK(origStop.state == UIViewAnimatingStateStopped, "origStop starts Stopped");
     SGRMorphStage *stageStop = [[SGRMorphStage alloc] initWithContainer:container overlay:overlay barSnapshot:nil barSource:nil presenting:YES];
     SGRMorphAnimator *morphStop = [[SGRMorphAnimator alloc] initWithStage:stageStop presenting:YES originalAnimator:origStop transitionContext:nil];
+    __block BOOL origStopCompCalled = NO;
+    __block BOOL stageTornDownBeforeOrigComp = NO;
+    __block BOOL overlayRestoredBeforeOrigComp = NO;
+    __block BOOL finalizedBeforeOrigComp = NO;
+    [origStop addCompletion:^(__unused UIViewAnimatingPosition pos) {
+        origStopCompCalled = YES;
+        stageTornDownBeforeOrigComp = stageStop.tornDown;
+        overlayRestoredBeforeOrigComp = (overlay.superview == container);
+        finalizedBeforeOrigComp = morphStop.finalized;
+    }];
     [morphStop startAnimation];
     [morphStop stopAnimation:YES];
+    CHECK(origStopCompCalled == YES, "origStop completion fired");
+    CHECK(stageTornDownBeforeOrigComp == YES, "stage torn down BEFORE origStop completion");
+    CHECK(overlayRestoredBeforeOrigComp == YES, "overlay restored BEFORE origStop completion");
+    CHECK(finalizedBeforeOrigComp == YES, "morphStop finalized BEFORE origStop completion");
     CHECK(morphStop.finalized == YES, "stopAnimation:YES marks finalized");
     CHECK(stageStop.tornDown == YES, "stopAnimation:YES tears down stage");
     CHECK(origStop.state == UIViewAnimatingStateInactive, "stopAnimation:YES returns Stopped originalAnimator to Inactive");
@@ -1068,13 +1082,22 @@ static void test_compact_inline_crop_and_jam_isolation(void) {
     CHECK(stage.jamStripView.superview == nil, "jamStripView removed on teardown");
     CHECK(stage.sheetPositionHost.superview == nil, "sheetPositionHost removed on teardown");
 
-    // Detached barSnapshot (superview == nil, frame == {0, 0, 428, 52}) must NOT subtract cardRect.origin.y (-776pt).
+    // Detached barSnapshot (superview == nil, frame == {0, 0, 428, 52}) must NOT subtract cardRect.origin.y (-776pt),
+    // and repeated retargetFromLiveBar calls with barSource == nil must keep it aligned (never -776 / -1358).
     resetMockEnvironment(NO, NO);
     UIView *detachedSnapshot = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 428, 52)];
     SGRMorphStage *detachedStage = [[SGRMorphStage alloc] initWithContainer:container overlay:overlay barSnapshot:detachedSnapshot barSource:nil presenting:YES];
     CHECK(detachedStage != nil, "detached snapshot stage created");
     CHECK(CGRectEqualToRect(detachedSnapshot.frame, CGRectMake(-20, 0, 428, 52)),
           "detached snapshot uses centered fallback offset (got %.1f, %.1f)",
+          (double)detachedSnapshot.frame.origin.x, (double)detachedSnapshot.frame.origin.y);
+    [detachedStage retargetFromLiveBar];
+    CHECK(CGRectEqualToRect(detachedSnapshot.frame, CGRectMake(-20, 0, 428, 52)),
+          "detached snapshot remains aligned after 1st retargetFromLiveBar (got %.1f, %.1f)",
+          (double)detachedSnapshot.frame.origin.x, (double)detachedSnapshot.frame.origin.y);
+    [detachedStage retargetFromLiveBar];
+    CHECK(CGRectEqualToRect(detachedSnapshot.frame, CGRectMake(-20, 0, 428, 52)),
+          "detached snapshot remains aligned after 2nd retargetFromLiveBar (got %.1f, %.1f)",
           (double)detachedSnapshot.frame.origin.x, (double)detachedSnapshot.frame.origin.y);
     [detachedStage tearDownCompleted:YES presenting:YES];
 }

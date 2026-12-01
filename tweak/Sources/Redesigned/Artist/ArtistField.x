@@ -21,7 +21,7 @@ static NSString *const kPageIdentifier = @"creator-page";
 // Above for the bounce at the top of the page, below for the one at the end of it.
 static const UIEdgeInsets kBleed = {600, 0, 600, 0};
 
-static char kFieldKey;
+static char kFieldKey, kAdjustedBottomKey;
 static BOOL hideTabs;
 
 #pragma mark - the page
@@ -97,17 +97,62 @@ static SGRArtworkField *fieldIn(UIView *page) {
 
 #pragma mark - the tab strip
 
+static void adjustScrollBottomInset(UIScrollView *scroll, CGFloat lift) {
+    NSArray<NSNumber *> *applied = objc_getAssociatedObject(scroll, &kAdjustedBottomKey);
+    CGFloat current = scroll.contentInset.bottom;
+    if (applied) {
+        CGFloat lastWritten = applied[0].doubleValue;
+        CGFloat lastLift = applied[1].doubleValue;
+        if (fabs(current - lastWritten) <= 0.5 && fabs(lift - lastLift) <= 0.5) return;
+        UIEdgeInsets insets = scroll.contentInset;
+        if (fabs(current - lastWritten) <= 0.5) {
+            insets.bottom += (lastLift - lift);
+        } else {
+            insets.bottom -= lift;
+        }
+        scroll.contentInset = insets;
+        objc_setAssociatedObject(scroll, &kAdjustedBottomKey, @[@(insets.bottom), @(lift)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    UIEdgeInsets insets = scroll.contentInset;
+    insets.bottom -= lift;
+    scroll.contentInset = insets;
+    objc_setAssociatedObject(scroll, &kAdjustedBottomKey, @[@(insets.bottom), @(lift)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 static void hideStrip(UIView *strip) {
     if (strip.alpha != 0) strip.alpha = 0;
     if (strip.userInteractionEnabled) strip.userInteractionEnabled = NO;
     strip.accessibilityElementsHidden = YES;
     CGFloat lift = CGRectGetHeight(strip.bounds);
+    NSMutableSet<UIView *> *pagesViews = [NSMutableSet set];
     for (UIView *v in strip.superview.subviews) {
         if (![v isKindOfClass:UIScrollView.class]) continue;
         UIScrollView *pages = (UIScrollView *)v;
+        [pagesViews addObject:pages];
         if (pages.scrollEnabled) pages.scrollEnabled = NO;
         CGAffineTransform move = CGAffineTransformMakeTranslation(0, -lift);
         if (!CGAffineTransformEqualToTransform(pages.transform, move)) pages.transform = move;
+    }
+    UIView *page = SGRArtistPageOf(strip);
+    if (page && lift > 0.5) {
+        // PCFFTabLayoutViewController's scroll views sit directly under TemplateView (or one container below it);
+        // check direct subviews first to avoid walking the full track/carousel tree on every tab button pass.
+        __block BOOL found = NO;
+        void (^check)(UIView *) = ^(UIView *v) {
+            if (![v isKindOfClass:UIScrollView.class] || [pagesViews containsObject:v]) return;
+            NSString *identifier = v.accessibilityIdentifier;
+            if (![identifier isEqualToString:@"PCFFTabLayoutViewController.overlayScrollView"] &&
+                ![identifier isEqualToString:@"PCFFTabLayoutViewController.containerScrollView"]) return;
+            found = YES;
+            adjustScrollBottomInset((UIScrollView *)v, lift);
+        };
+        for (UIView *sub in page.subviews) check(sub);
+        if (!found) {
+            for (UIView *sub in page.subviews) {
+                for (UIView *child in sub.subviews) check(child);
+            }
+        }
     }
     static BOOL logged;
     if (!logged) {

@@ -1,6 +1,7 @@
 // The stretching hero of the album and artist pages (SGRStretchHero.h).
 #import "Core/SGCore.h"
 #import "SGRStretchHero.h"
+#import "SGRStretchHeroMath.h"
 
 const CGFloat SGRStretchHeroDissolve = 0.46, SGRStretchHeroScrim = 140, SGRStretchHeroScrimAlpha = 0.28;
 
@@ -62,13 +63,20 @@ static void setFrame(UIView *view, CGRect frame) {
     _content.layer.mask = dissolves ? _mask : nil;
 }
 
+- (CGFloat)baseOverhang {
+    return 0;
+}
+
 - (CGFloat)pull {
     UIScrollView *list = _list;
-    return list ? MAX(0, -(list.contentOffset.y + list.adjustedContentInset.top)) : 0;
+    UIView *host = self.superview;
+    if (!list || !host) return 0;
+    CGFloat hostTopInList = [host convertPoint:CGPointZero toView:list].y;
+    return SGRStretchHeroPull(hostTopInList, list.contentOffset.y, self.baseOverhang);
 }
 
 - (CGFloat)stretch {
-    return _restHeight < 1 ? 0 : MAX(0, self.bounds.size.height - _restHeight);
+    return SGRStretchHeroStretch(self.bounds.size.height, _restHeight, self.baseOverhang);
 }
 
 // A pull is a change of the hero's height, so the frame write in -sgr_place is what lays this out again.
@@ -104,25 +112,36 @@ static void setFrame(UIView *view, CGRect frame) {
 - (void)sgr_placeForPull:(CGFloat)pull {
     UIView *host = self.superview;
     if (!host || _restHeight < 1 || host.bounds.size.width < 1) return;
-    setFrame(self, CGRectMake(0, -pull, host.bounds.size.width, _restHeight + pull));
+    setFrame(self, SGRStretchHeroFrame(host.bounds.size.width, _restHeight, self.baseOverhang, pull));
     if (pull > kClipCheckPull && !_clipChecked) [self sgr_checkClip:pull];
 }
 
-// Once per page kind: above the host's top is outside it, so a view on the way to the list that clips would
-// cut the stretch off. The device check of the assumption that the host moves down with the pull.
+// Once per hero instance: unclip any ancestor strictly between the host and the list that would cut the
+// stretch off, and log once per page kind whether anything clipped.
 - (void)sgr_checkClip:(CGFloat)pull {
     _clipChecked = YES;
+    UIScrollView *list = _list;
+    UIView *host = self.superview;
+    UIView *hostClips = (host && host != list && host.clipsToBounds) ? host : nil;
+    NSMutableArray<NSString *> *unclipped = nil;
+    for (UIView *v = host.superview; v && v != list; v = v.superview) {
+        if (!v.clipsToBounds) continue;
+        v.clipsToBounds = NO;
+        if (!unclipped) unclipped = [NSMutableArray array];
+        [unclipped addObject:NSStringFromClass(v.class)];
+    }
     static NSMutableSet<NSString *> *logged;
     if (!logged) logged = [NSMutableSet set];
     if ([logged containsObject:_logName]) return;
     [logged addObject:_logName];
-    UIView *clips = nil;
-    UIScrollView *list = _list;
-    for (UIView *v = self.superview; v && v != list && !clips; v = v.superview) {
-        if (v.clipsToBounds) clips = v;
+    if (unclipped.count || hostClips) {
+        NSMutableArray<NSString *> *parts = [NSMutableArray array];
+        if (unclipped.count) [parts addObject:[NSString stringWithFormat:@"unclipped %@", [unclipped componentsJoinedByString:@", "]]];
+        if (hostClips) [parts addObject:[NSString stringWithFormat:@"cut off by host %@", NSStringFromClass(hostClips.class)]];
+        SGLog(@"redesign %@: hero stretched %.0fpt over the pull, %@", _logName, pull, [parts componentsJoinedByString:@"; "]);
+    } else {
+        SGLog(@"redesign %@: hero stretched %.0fpt over the pull, nothing clips it", _logName, pull);
     }
-    SGLog(@"redesign %@: hero stretched %.0fpt over the pull, %@", _logName, pull,
-          clips ? [NSString stringWithFormat:@"cut off by %@", NSStringFromClass(clips.class)] : @"nothing clips it");
 }
 
 - (void)listDidScroll {
@@ -135,7 +154,9 @@ static void setFrame(UIView *view, CGRect frame) {
     }
     // Most steps are the list scrolling, the hero neither pulled nor coming back from a pull: nothing to place.
     CGFloat pull = self.pull;
-    if (pull > 0 || self.bounds.size.height > _restHeight + 0.5) [self sgr_placeForPull:pull];
+    if (SGRStretchHeroNeedsPlace(pull, self.bounds.size.height, _restHeight, self.baseOverhang)) {
+        [self sgr_placeForPull:pull];
+    }
     [self listDidScroll];
 }
 
@@ -154,6 +175,16 @@ static void setFrame(UIView *view, CGRect frame) {
 - (void)didMoveToWindow {
     [super didMoveToWindow];
     [self sgr_watchList];
+}
+
+- (void)didMoveToSuperview {
+    [super didMoveToSuperview];
+    [self sgr_watchList];
+}
+
+- (void)safeAreaInsetsDidChange {
+    [super safeAreaInsetsDidChange];
+    [self sgr_place];
 }
 
 @end

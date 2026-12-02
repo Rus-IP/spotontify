@@ -808,7 +808,7 @@ static void test_tap_open_single_spring_and_cutoff(void) {
     NSArray<UIViewPropertyAnimator *> *springs = springAnimatorsIn(gCreatedAnimators);
     NSArray<UIViewPropertyAnimator *> *linears = linearAnimatorsIn(gCreatedAnimators);
     CHECK(springs.count == 1, "tap open launches exactly 1 spring animator (got %lu)", (unsigned long)springs.count);
-    CHECK(linears.count == 4, "tap open launches 4 upfront linear fade animators (got %lu)", (unsigned long)linears.count);
+    CHECK(linears.count == 5, "tap open launches 5 upfront linear fade animators (got %lu)", (unsigned long)linears.count);
     UIViewPropertyAnimator *openAnim = springs.firstObject;
     CHECK([openAnim.timingParameters isKindOfClass:UISpringTimingParameters.class], "open timing is spring");
     UISpringTimingParameters *tp = (UISpringTimingParameters *)openAnim.timingParameters;
@@ -836,8 +836,9 @@ static void test_tap_open_single_spring_and_cutoff(void) {
     CHECK(glass.effect == nil, "glass disabled once opaque backdrop covers it");
     CHECK_NEAR(glass.alpha, 1.0, 1e-6, "glass alpha still 1.0");
     CHECK_NEAR(overlay.alpha, 1.0, 1e-6, "overlayView at full alpha=1.0 before 0.36s visual settle");
-    CHECK_NEAR(stage.backdropFillView.alpha, 0.0, 1e-6, "backdropFillView veil faded out to reveal overlay");
-    CHECK(stage.sheetView.clipsToBounds == NO, "sheet rounded clipping cleared after reveal");
+    CHECK_NEAR(stage.backdropFillView.alpha, 1.0, 1e-6, "backdropFillView reaches alpha 1.0 below overlay");
+    CHECK(stage.sheetView.clipsToBounds == NO, "sheet rounded clipping cleared at p=0.94");
+    CHECK(glass.superview == nil, "glassView removed once sheet clipping cleared");
     CHECK_NEAR(stage.coverShadowView.alpha, 1.0, 1e-6, "coverShadowView reaches alpha 1.0");
 
     spinRunLoop(0.15);
@@ -1179,7 +1180,7 @@ static void test_rapid_reopen_and_reuse_idempotency(void) {
     gCreatedAnimators = [NSMutableArray array];
     [morph startAnimation];
     NSArray<UIViewPropertyAnimator *> *fadeAnims = linearAnimatorsIn(gCreatedAnimators);
-    CHECK(fadeAnims.count == 4, "created 4 upfront linear fade animators before reuse");
+    CHECK(fadeAnims.count == 5, "created 5 upfront linear fade animators before reuse");
     [morph invalidateForReuse];
     [morph invalidateForReuse]; // second call must be no-op
 

@@ -33,15 +33,15 @@ static inline CGFloat SGRMorphSmoothstep(CGFloat from, CGFloat to, CGFloat x) {
 #pragma mark - Phase Windows
 
 SGRMorphWindow SGRMorphOpenBarWindow(void) {
-    return (SGRMorphWindow){ 0.04, 0.40 };
+    return (SGRMorphWindow){ 0.00, 0.22 };
 }
 
 SGRMorphWindow SGRMorphOpenBackdropWindow(void) {
-    return (SGRMorphWindow){ 0.75, 0.92 };
+    return (SGRMorphWindow){ 0.55, 0.90 };
 }
 
 SGRMorphWindow SGRMorphOpenPlayerWindow(void) {
-    return (SGRMorphWindow){ 0.80, 0.98 };
+    return (SGRMorphWindow){ 0.48, 0.86 };
 }
 
 SGRMorphWindow SGRMorphOpenJamWindow(void) {
@@ -358,6 +358,9 @@ SGRMorphFrameState SGRMorphEvaluateOpen(SGRMorphEndpoints ep, CGFloat p) {
     CGRect coverStartLocal = SGRMorphBarArtworkLocalRect(ep);
     CGRect coverEndLocal = SGRMorphPlayerCoverLocalRect(ep);
 
+    CGFloat playerScale = SGRMorphLerp(0.86, 1.0, t);
+    CGFloat playerOffsetY = SGRMorphLerp(-0.17 * ep.containerBounds.size.height, 0.0, t);
+
     return (SGRMorphFrameState){
         .sheetRect = SGRMorphLerpRect(ep.cardRect, ep.containerBounds, t),
         .sheetCornerRadius = SGRMorphLerp(ep.cardRadius, ep.screenRadius, t),
@@ -369,6 +372,8 @@ SGRMorphFrameState SGRMorphEvaluateOpen(SGRMorphEndpoints ep, CGFloat p) {
         .barContentAlpha = barAlpha,
         .backdropAlpha = backdropAlpha,
         .playerAlpha = playerAlpha,
+        .playerScale = playerScale,
+        .playerOffsetY = playerOffsetY,
         .jamStripAlpha = jamAlpha,
         .glassActive = (backdropAlpha < 0.999),
     };
@@ -398,6 +403,8 @@ SGRMorphFrameState SGRMorphEvaluateDragDown(SGRMorphEndpoints ep, CGFloat fracti
         .barContentAlpha = 0.0,
         .backdropAlpha = 1.0,
         .playerAlpha = 1.0,
+        .playerScale = 1.0,
+        .playerOffsetY = 0.0,
         .jamStripAlpha = 0.0,
         .glassActive = NO,
     };

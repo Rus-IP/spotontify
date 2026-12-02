@@ -173,6 +173,7 @@
         SGRMorphStage *stage = _stage;
         _scrubAnimator = [[UIViewPropertyAnimator alloc] initWithDuration:1.0 curve:UIViewAnimationCurveLinear animations:^{
             [stage applySheetFrame:s1Local cornerRadius:s1.sheetCornerRadius];
+            stage.playerContentView.transform = CGAffineTransformIdentity;
             stage.coverView.frame = s1.coverRect;
             stage.coverView.layer.cornerRadius = s1.coverCornerRadius;
             [stage syncCoverShadowToFrame:s1.coverRect];
@@ -428,6 +429,7 @@
 
     [_openAnimator addAnimations:^{
         [stage applySheetFrame:s1Local cornerRadius:s1.sheetCornerRadius];
+        stage.playerContentView.transform = CGAffineTransformIdentity;
         stage.coverView.frame = s1.coverRect;
         stage.coverView.layer.cornerRadius = s1.coverCornerRadius;
         [stage syncCoverShadowToFrame:s1.coverRect];
@@ -557,6 +559,31 @@
                            animations:^{
             stage.playerContentView.alpha = 1.0;
         }];
+
+        // Once the expanding sheet reaches the top bezel (p=0.94, ~165ms before teardown) and
+        // overlay + backdrop are opaque, drop sheet clipping and remove _glassView so header
+        // UIGlassEffect circles render live throughout the settle instead of popping on teardown.
+        SGRMorphWindow clipW = (SGRMorphWindow){ 0.0, 0.94 };
+        NSTimeInterval tClip = (fromP >= clipW.end)
+            ? 0.0
+            : SGRMorphSpringTimeForProgress(spring, SGRMorphRemainingOpenWindow(clipW, fromP).end);
+        if (tClip <= 0.001) {
+            [UIView performWithoutAnimation:^{
+                [stage disableSheetClipping];
+            }];
+        } else {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(tClip * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                __strong typeof(self) s = weakSelf;
+                if (!s || s->_generation != gen || s->_finalized) return;
+                [UIView performWithoutAnimation:^{
+                    [s->_stage disableSheetClipping];
+                }];
+                #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+                SGRMorphDiagLogPhase(@"mid-open(post-clip)", s->_stage.overlayView);
+                #endif
+            });
+        }
     }
 
     if (ep.hasJamStrip) {

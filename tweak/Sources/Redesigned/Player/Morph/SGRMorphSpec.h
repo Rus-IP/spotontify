@@ -56,6 +56,8 @@ typedef struct {
     CGFloat barContentAlpha;
     CGFloat backdropAlpha;
     CGFloat playerAlpha;
+    CGFloat playerScale;
+    CGFloat playerOffsetY;
     CGFloat jamStripAlpha;
     BOOL glassActive;
 } SGRMorphFrameState;

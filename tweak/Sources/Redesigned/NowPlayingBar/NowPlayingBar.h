@@ -24,6 +24,9 @@ NSArray<SGModRow *> *SGRNowPlayingBarRows(void);
 CGRect SGRNowPlayingCardFrameIn(UIView *host, CGFloat *radius);
 // Live glass pane owned by the real mini-card. Never reparent it during Spotify's interactive transition.
 UIView *SGRNowPlayingBarGlassPane(void);
+// Renders only the crisp mini-player text and buttons (hiding glass pane and artwork) on a clear canvas
+// so expanding the sheet never drags a frozen snapshot of the bar's glass backdrop upward.
+UIImage *SGRNowPlayingBarCleanContentImage(void);
 // The round artwork on that card in `host`'s coordinates; CGRectNull when none was found.
 CGRect SGRNowPlayingArtworkFrameIn(UIView *host);
 // Lays the bar out again at once, into the minimized tab bar's slot or back above the bar

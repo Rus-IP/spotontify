@@ -54,6 +54,38 @@ UIView *SGRNowPlayingBarGlassPane(void) {
     return sg_cardGlass.window ? sg_cardGlass : nil;
 }
 
+UIImage *SGRNowPlayingBarCleanContentImage(void) {
+    UIView *glass = sg_cardGlass;
+    UIView *host = glass.superview;
+    if (!glass || !host || !glass.window || host.alpha < 0.05) return nil;
+    CGRect crop = glass.frame;
+    if (CGRectIsEmpty(crop) || crop.size.width < 1.0 || crop.size.height < 1.0) return nil;
+
+    UIView *artwork = sg_cardArtwork;
+    BOOL glassWasHidden = glass.hidden;
+    BOOL artWasHidden = artwork ? artwork.hidden : NO;
+
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt.opaque = NO;
+    fmt.scale = host.window.screen.scale > 0.0 ? host.window.screen.scale : UIScreen.mainScreen.scale;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:crop.size format:fmt];
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    glass.hidden = YES;
+    if (artwork) artwork.hidden = YES;
+
+    UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGContextTranslateCTM(ctx.CGContext, -crop.origin.x, -crop.origin.y);
+        [host.layer renderInContext:ctx.CGContext];
+    }];
+
+    glass.hidden = glassWasHidden;
+    if (artwork) artwork.hidden = artWasHidden;
+    [CATransaction commit];
+    return image;
+}
+
 CGRect SGRNowPlayingCardFrameIn(UIView *host, CGFloat *radius) {
     UIView *glass = sg_cardGlass;
     if (!glass.superview || !glass.window || !host) return CGRectNull;

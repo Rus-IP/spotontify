@@ -135,11 +135,11 @@ static void test_spatial_to_wallclock_conversion(void) {
     SGRMorphWindow backdropWin = SGRMorphOpenBackdropWindow();
     SGRMorphKeyframeRange range = SGRMorphWindowToRelativeTime(backdropWin, open, 0.85);
 
-    // Must invert spatial p=0.75..0.92 into wall-clock relative time (NOT raw 0.75..0.92).
-    CHECK(range.relativeStart >= 0.14 && range.relativeStart <= 0.19,
-          "backdrop relativeStart in [0.14, 0.19] (got %.4f)", (double)range.relativeStart);
-    CHECK(range.relativeDuration >= 0.06 && range.relativeDuration <= 0.12,
-          "backdrop relativeDuration in [0.06, 0.12] (got %.4f)", (double)range.relativeDuration);
+    // Must invert spatial p=0.55..0.90 into wall-clock relative time (NOT raw 0.55..0.90).
+    CHECK(range.relativeStart >= 0.08 && range.relativeStart <= 0.14,
+          "backdrop relativeStart in [0.08, 0.14] (got %.4f)", (double)range.relativeStart);
+    CHECK(range.relativeDuration >= 0.06 && range.relativeDuration <= 0.14,
+          "backdrop relativeDuration in [0.06, 0.14] (got %.4f)", (double)range.relativeDuration);
     CHECK(range.relativeStart + range.relativeDuration <= 1.0, "relative range <= 1.0");
 
     // Degenerate uikitSettleDuration <= 0 must clamp safely into [0, 1].
@@ -192,7 +192,7 @@ static void test_spatial_to_wallclock_conversion(void) {
 
     SGRMorphWindow remBackdrop = SGRMorphRemainingOpenWindow(backdropWin, 0.85);
     CHECK_NEAR(remBackdrop.start, 0.0, 1e-6, "remaining backdrop start");
-    CHECK_NEAR(remBackdrop.end, (0.92 - 0.85) / (1.0 - 0.85), 1e-5, "remaining backdrop end");
+    CHECK_NEAR(remBackdrop.end, (0.90 - 0.85) / (1.0 - 0.85), 1e-5, "remaining backdrop end");
     SGRMorphKeyframeRange remBackdropTime = SGRMorphWindowToRelativeTime(remBackdrop, open, 0.85);
     CHECK_NEAR(remBackdropTime.relativeStart, 0.0, 1e-6, "remaining backdrop rel start");
     CHECK(remBackdropTime.relativeDuration > 0.0 && remBackdropTime.relativeStart + remBackdropTime.relativeDuration <= 1.0,
@@ -281,18 +281,22 @@ static void test_evaluate_open_expanded_and_compact(void) {
 
         SGRMorphFrameState s45 = SGRMorphEvaluateOpen(ep, 0.45);
         CHECK_NEAR(s45.coverShadowAlpha, 0.0, 1e-6, "p=0.45 coverShadowAlpha == 0");
+        CHECK_NEAR(s45.playerAlpha, 0.0, 1e-6, "p=0.45 player == 0 before 0.48");
+        CHECK_NEAR(s45.barContentAlpha, 0.0, 1e-6, "p=0.45 barContent already gone");
 
         SGRMorphFrameState s5 = SGRMorphEvaluateOpen(ep, 0.5);
         CHECK_NEAR(s5.backdropAlpha, 0.0, 1e-6, "p=0.5 backdrop");
-        CHECK_NEAR(s5.playerAlpha, 0.0, 1e-6, "p=0.5 player");
+        CHECK(s5.playerAlpha > 0.0 && s5.playerAlpha < 0.05, "p=0.5 player starting Apple Music reveal");
+        CHECK(s5.playerScale > 0.90 && s5.playerScale < 0.96, "p=0.5 playerScale mid-glide");
+        CHECK(s5.playerOffsetY < 0.0, "p=0.5 playerOffsetY gliding up into sheet");
         CHECK_NEAR(s5.scrimAlpha, 0.185, 1e-4, "p=0.5 scrim");
         CHECK_NEAR(s5.jamStripAlpha, 0.0, 1e-6, "p=0.5 jamStrip gone");
         CHECK(s5.coverShadowAlpha > 0.0 && s5.coverShadowAlpha < 0.1, "p=0.5 coverShadowAlpha rising");
         CHECK(s5.glassActive == YES, "p=0.5 glassActive");
 
         SGRMorphFrameState s80 = SGRMorphEvaluateOpen(ep, 0.80);
-        CHECK(s80.backdropAlpha > 0.0, "p=0.80 backdrop > 0");
-        CHECK_NEAR(s80.playerAlpha, 0.0, 1e-6, "p=0.80 player == 0 (backdrop leads player)");
+        CHECK(s80.backdropAlpha > 0.5 && s80.backdropAlpha < 1.0, "p=0.80 backdrop mid-fade");
+        CHECK(s80.playerAlpha > 0.8 && s80.playerAlpha < 1.0, "p=0.80 player nearly opaque (Apple Music timing)");
         CHECK(s80.coverShadowAlpha > 0.7 && s80.coverShadowAlpha < 1.0, "p=0.80 coverShadowAlpha mid-rise");
         CHECK(s80.sheetRect.origin.y + s80.coverRect.origin.y > 108.0, "p=0.80 cover clears header in container space");
         CHECK(s80.coverRect.origin.y > 100.0 && s80.coverRect.origin.y < ep.playerCoverRect.origin.y,

@@ -387,10 +387,9 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     _rimView.layer.cornerRadius = _sheetView.layer.cornerRadius;
     [_glassView.contentView addSubview:_rimView];
 
-    // 3b. Opaque backdrop bridge (clipped by _sheetView).
-    // On open, _backdropFillView sits ABOVE overlay so overlay can switch to alpha=1.0 behind it
-    // and be unveiled by fading _backdropFillView 1->0 (never alpha-fading overlay's UIGlassEffect).
-    _backdropAboveOverlay = presenting;
+    // 3b. Opaque backdrop bridge (clipped by _sheetView), sitting below overlay so player UI
+    // fades in early over the expanding translucent Liquid Glass sheet (matching Apple Music).
+    _backdropAboveOverlay = NO;
     _backdropFillView = [[UIView alloc] initWithFrame:_sheetView.bounds];
     _backdropFillView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _backdropFillView.clipsToBounds = YES;
@@ -519,7 +518,23 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     _barContentView.clipsToBounds = YES;
     _barContentView.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
     _barContentView.userInteractionEnabled = NO;
-    if (barSnapshot) {
+    UIImage *cleanBarImage = nil;
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    if (presenting) {
+        cleanBarImage = SGRNowPlayingBarCleanContentImage();
+    }
+    #endif
+    if (cleanBarImage) {
+        if (barSnapshot) {
+            [barSnapshot removeFromSuperview];
+        }
+        UIImageView *cleanBarView = [[UIImageView alloc] initWithImage:cleanBarImage];
+        cleanBarView.frame = _barContentView.bounds;
+        cleanBarView.contentMode = UIViewContentModeScaleToFill;
+        cleanBarView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        cleanBarView.userInteractionEnabled = NO;
+        [_barContentView addSubview:cleanBarView];
+    } else if (barSnapshot) {
         CGPoint cardOffset = [self _cardOffsetInSnapshot:barSnapshot
                                                barSource:barSource
                                                container:container
@@ -655,7 +670,15 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
         _backdropFillView.alpha = state.backdropAlpha;
         _playerContentView.alpha = state.playerAlpha;
     }
+    _playerContentView.transform = CGAffineTransformIdentity;
     _playerContentView.frame = (CGRect){ CGPointZero, _endpoints.containerBounds.size };
+    CGFloat pScale = (isfinite(state.playerScale) && state.playerScale > 0.0) ? state.playerScale : 1.0;
+    CGFloat pOffY = isfinite(state.playerOffsetY) ? state.playerOffsetY : 0.0;
+    if (fabs(pScale - 1.0) > 1e-4 || fabs(pOffY) > 1e-3) {
+        _playerContentView.transform = CGAffineTransformConcat(
+            CGAffineTransformMakeScale(pScale, pScale),
+            CGAffineTransformMakeTranslation(0.0, pOffY));
+    }
 
     _barContentView.alpha = state.barContentAlpha;
     _coverView.frame = state.coverRect;
@@ -883,6 +906,7 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
             }
             overlay.alpha = keepVisible ? 1.0 : 0.0;
         } else {
+            overlay.transform = CGAffineTransformIdentity;
             overlay.layer.sublayerTransform = CATransform3DIdentity;
             overlay.layer.mask = nil;
             overlay.layer.backgroundColor = _originalOverlayBgColor;

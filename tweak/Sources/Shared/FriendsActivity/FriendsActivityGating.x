@@ -41,10 +41,17 @@ static BOOL isTrackedPSKey(NSString *key) {
         || [low containsString:@"entitlement"];
 }
 
+// Base64 protobuf for Spotify.Feature.ListeningActivity granting ALLOWED (field 2 = { field 1 = {} })
+// to all 5 actions defined by ListeningActivityFeatureDefinition:
+// access, view, publish, modify_view_setting, modify_publish_setting.
+static NSString *const kAllowedListeningActivityFeaturePB =
+    @"CgwKBmFjY2VzcxICCgAKCgoEdmlldxICCgAKDQoHcHVibGlzaBICCgAKGQoTbW9kaWZ5X3ZpZXdfc2V0dGluZxICCgAKHAoWbW9kaWZ5X3B1Ymxpc2hfc2V0dGluZxICCgA=";
+
 static NSString *forcedPSValue(NSString *key) {
     if (![key isKindOfClass:NSString.class]) return nil;
     if (sg_forceCampfirePS && [key isEqualToString:@"campfire"]) return @"ENABLED";
     if (sg_forceListeningPS) {
+        if ([key isEqualToString:@"Spotify.Feature.ListeningActivity"]) return kAllowedListeningActivityFeaturePB;
         if ([key isEqualToString:@"listening-activity"]) return @"1";
         if ([key isEqualToString:@"view-listening-activity"]) return @"1";
         if ([key isEqualToString:@"share-listening-activity"]) return @"1";
@@ -56,6 +63,7 @@ static NSArray<NSString *> *activeForcedPSKeys(void) {
     NSMutableArray<NSString *> *keys = [NSMutableArray array];
     if (sg_forceCampfirePS) [keys addObject:@"campfire"];
     if (sg_forceListeningPS) {
+        [keys addObject:@"Spotify.Feature.ListeningActivity"];
         [keys addObject:@"listening-activity"];
         [keys addObject:@"view-listening-activity"];
         [keys addObject:@"share-listening-activity"];

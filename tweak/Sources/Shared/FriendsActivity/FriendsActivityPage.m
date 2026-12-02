@@ -60,7 +60,7 @@ static UIViewController *nativeFlagsPage(void) {
         ]),
         SGNotedSection(@"ProductState Overrides (Experimental)", @[
             SGOptionRow(@"Force Campfire (\"ENABLED\")", @"Overrides SPTCoreProductState[campfire] = ENABLED", SGKeyForceCampfireProductState),
-            SGOptionRow(@"Force Listening Activity PS", @"Overrides listening-activity, view/share-listening-activity = 1", SGKeyForceListeningActivityProductState),
+            SGOptionRow(@"Force Listening Activity PS", @"Overrides Spotify.Feature.ListeningActivity (ALLOWED protobuf) + listening-activity keys", SGKeyForceListeningActivityProductState),
         ], @"Bypasses Spotify's server-side ProductState gates checked by CampfireFeatureAvailabilityImpl and ListeningActivity. Restart Spotify after changing."),
         SGSection(nil, @[
             SGWithSymbol(SGActionRow(@"Restart Spotify", @"Apply flag overrides now", ^{

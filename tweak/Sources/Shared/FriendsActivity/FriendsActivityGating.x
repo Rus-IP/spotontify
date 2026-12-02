@@ -26,10 +26,29 @@ static NSMutableDictionary<NSString *, NSString *> *sg_rawPS;       // relevant 
 static NSMutableDictionary<NSString *, NSString *> *sg_psLookups;   // key -> "orig -> ret"
 static NSInteger sg_campfireAvailState = -1;                         // -1 unknown, 0 NO, 1 YES
 
-// Bounded HTTP trace for Campfire / Listening Activity / Presence / Jam requests.
-static const NSUInteger kMaxNetEvents = 80;
+// Bounded HTTP trace for Campfire / Listening Activity / Presence / Jam + any Spotify >=400 errors.
+static const NSUInteger kMaxNetEvents = 100;
 static NSMutableArray<NSString *> *sg_netEvents;
-static char kNetBufKey, kNetTotalKey, kNetStatusKey, kNetTrackedKey;
+static char kNetBufKey, kNetTotalKey, kNetStatusKey, kNetTrackedKey, kNetErrBufKey;
+static BOOL sg_hookDL, sg_hookHC, sg_hookCore;
+static BOOL sg_hookHomeHeader, sg_hookFace, sg_hookPulse, sg_hookStack;
+static NSMutableDictionary<NSString *, NSString *> *sg_ringSnapshots;
+static char kRingSnapTimeKey;
+
+static BOOL isSpotifyAPIHost(NSURL *url) {
+    NSString *host = url.host.lowercaseString ?: @"";
+    return [host containsString:@"spotify.com"] || [host containsString:@"spclient"];
+}
+
+static BOOL isNoisyPath(NSString *lowPath) {
+    return [lowPath containsString:@"/ads/"]
+        || [lowPath containsString:@"/ad-logic/"]
+        || [lowPath containsString:@"/gabo-receiver-service/"]
+        || [lowPath containsString:@"/image/"]
+        || [lowPath containsString:@".jpg"]
+        || [lowPath containsString:@".png"]
+        || [lowPath containsString:@".webp"];
+}
 
 static BOOL isTrackedSocialURL(NSURL *url) {
     if (!url) return NO;
@@ -44,6 +63,10 @@ static BOOL isTrackedSocialURL(NSURL *url) {
         || [full containsString:@"trusted-user"]
         || [full containsString:@"trusted_user"]
         || [full containsString:@"hidden-user"]
+        || [full containsString:@"can-message"]
+        || [full containsString:@"lookup-trusted"]
+        || [full containsString:@"list-hidden"]
+        || [full containsString:@"hierarch"]
         || [full containsString:@"social-chat"]
         || [full containsString:@"social-connect"]
         || [full containsString:@"social-graph"]
@@ -51,15 +74,14 @@ static BOOL isTrackedSocialURL(NSURL *url) {
         || [full containsString:@"super-connect"]
         || [full containsString:@"chat-invite"]
         || [full containsString:@"chat_invite"]
-        || [full containsString:@"hierarchy-message"]
         || [full containsString:@"messaging"]
         || [full containsString:@"age-assurance"]
         || [full containsString:@"usersetting"]
         || [full containsString:@"/jam"]
-        || [full containsString:@"/chat/"]
-        || [full containsString:@"/chats/"]
-        || [full containsString:@"/messages/"]
-        || [full containsString:@"/invite"]) {
+        || [full containsString:@"/chat"]
+        || [full containsString:@"/messages"]
+        || [full containsString:@"/invite"]
+        || [full containsString:@"/friend"]) {
         return YES;
     }
     return NO;
@@ -88,10 +110,12 @@ static void recordNetEvent(NSString *line) {
 
 static void traceResponse(NSURLSessionTask *task, NSURLResponse *response) {
     NSURL *url = task.currentRequest.URL ?: task.originalRequest.URL ?: response.URL;
-    if (!isTrackedSocialURL(url)) return;
-    objc_setAssociatedObject(task, &kNetTrackedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSInteger code = [response isKindOfClass:NSHTTPURLResponse.class]
         ? ((NSHTTPURLResponse *)response).statusCode : -1;
+    BOOL social = isTrackedSocialURL(url);
+    BOOL apiErr = (code >= 400) && isSpotifyAPIHost(url) && !isNoisyPath(url.path.lowercaseString ?: @"");
+    if (!social && !apiErr) return;
+    objc_setAssociatedObject(task, &kNetTrackedKey, social ? @1 : @2, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(task, &kNetStatusKey, @(code), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
@@ -112,20 +136,22 @@ static void traceData(NSURLSessionTask *task, NSData *data) {
 
 static void traceComplete(NSString *tag, NSURLSessionTask *task, NSError *error) {
     NSURL *url = task.currentRequest.URL ?: task.originalRequest.URL;
-    BOOL tracked = objc_getAssociatedObject(task, &kNetTrackedKey) != nil || isTrackedSocialURL(url);
-    if (!tracked) return;
-    NSString *method = task.currentRequest.HTTPMethod ?: task.originalRequest.HTTPMethod ?: @"?";
     NSNumber *codeObj = objc_getAssociatedObject(task, &kNetStatusKey);
     NSInteger code = codeObj ? codeObj.integerValue : ([task.response isKindOfClass:NSHTTPURLResponse.class]
                                                        ? ((NSHTTPURLResponse *)task.response).statusCode : 0);
+    BOOL social = isTrackedSocialURL(url);
+    BOOL apiErr = (code >= 400 || error != nil) && isSpotifyAPIHost(url) && !isNoisyPath(url.path.lowercaseString ?: @"");
+    BOOL tracked = objc_getAssociatedObject(task, &kNetTrackedKey) != nil || social || apiErr;
+    if (!tracked) return;
+    NSString *method = task.currentRequest.HTTPMethod ?: task.originalRequest.HTTPMethod ?: @"?";
     NSUInteger totalBytes = [objc_getAssociatedObject(task, &kNetTotalKey) unsignedIntegerValue];
     NSMutableData *buf = objc_getAssociatedObject(task, &kNetBufKey);
     NSString *hostPath = [NSString stringWithFormat:@"%@%@", url.host ?: @"", url.path ?: @""];
     if (url.query.length && url.query.length <= 60) {
         hostPath = [hostPath stringByAppendingFormat:@"?%@", url.query];
     }
-    NSMutableString *entry = [NSMutableString stringWithFormat:@"[%@] %@ %@ -> HTTP %ld (%luB)",
-                              tag, method, hostPath, (long)code, (unsigned long)totalBytes];
+    NSMutableString *entry = [NSMutableString stringWithFormat:@"[%@%@] %@ %@ -> HTTP %ld (%luB)",
+                              tag, social ? @"" : @"!", method, hostPath, (long)code, (unsigned long)totalBytes];
     if (error) {
         [entry appendFormat:@" ERR=%@:%ld (%@)", error.domain, (long)error.code, error.localizedDescription ?: @""];
     }
@@ -136,6 +162,7 @@ static void traceComplete(NSString *tag, NSURLSessionTask *task, NSError *error)
     objc_setAssociatedObject(task, &kNetTotalKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(task, &kNetStatusKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(task, &kNetTrackedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(task, &kNetErrBufKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     recordNetEvent(entry);
 }
 
@@ -417,41 +444,90 @@ static void dumpViewSubtree(UIView *view, NSInteger depth, NSInteger maxDepth, N
     }
 }
 
+static void captureRingSnapshot(NSString *tag, UIView *view) {
+    if (!view || !view.window) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    NSNumber *last = objc_getAssociatedObject(view, &kRingSnapTimeKey);
+    if (last && (now - last.doubleValue) < 1.5) return;
+    objc_setAssociatedObject(view, &kRingSnapTimeKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    NSMutableArray<NSString *> *sublines = [NSMutableArray array];
+    NSString *sup = view.superview ? [NSString stringWithFormat:@"%@ f=%@ clip=%d",
+                                      shortClassName(view.superview), NSStringFromCGRect(view.superview.frame),
+                                      view.superview.clipsToBounds ? 1 : 0] : @"nil";
+    [sublines addObject:[NSString stringWithFormat:@"  [%@ %p] super=%@", tag, view, sup]];
+    dumpViewSubtree(view, 1, 5, sublines);
+    NSString *key = [NSString stringWithFormat:@"%@:%p", tag, view];
+    NSString *body = [sublines componentsJoinedByString:@"\n"];
+    os_unfair_lock_lock(&sg_psLock);
+    if (!sg_ringSnapshots) sg_ringSnapshots = [NSMutableDictionary dictionary];
+    if (sg_ringSnapshots.count >= 12 && !sg_ringSnapshots[key]) {
+        NSString *first = sg_ringSnapshots.allKeys.firstObject;
+        if (first) [sg_ringSnapshots removeObjectForKey:first];
+    }
+    sg_ringSnapshots[key] = body;
+    os_unfair_lock_unlock(&sg_psLock);
+}
+
+%group SGFriendsNetTaskOut
+%hook NSURLSessionTask
+- (void)resume {
+    NSURL *url = self.currentRequest.URL ?: self.originalRequest.URL;
+    if (isTrackedSocialURL(url)) {
+        NSString *method = self.currentRequest.HTTPMethod ?: self.originalRequest.HTTPMethod ?: @"?";
+        NSString *hostPath = [NSString stringWithFormat:@"%@%@", url.host ?: @"", url.path ?: @""];
+        recordNetEvent([NSString stringWithFormat:@"[OUT] %@ %@", method, hostPath]);
+    }
+    %orig;
+}
+%end
+%end
+
+%group SGFriendsRingHomeHeader
+%hook _TtC19Home_FunkisPageImplP33_297EC57FD07AE9FCEAA7B66079FC278C14HomeHeaderView
+- (void)layoutSubviews {
+    %orig;
+    captureRingSnapshot(@"HomeHeader", (UIView *)self);
+}
+%end
+%end
+
+%group SGFriendsRingFace
+%hook _TtC29ListeningActivity_ElementsKit21AdaptiveFaceContainer
+- (void)layoutSubviews {
+    %orig;
+    captureRingSnapshot(@"Face", (UIView *)self);
+}
+%end
+%end
+
+%group SGFriendsRingPulse
+%hook _TtC26ListeningActivity_PulseKit26ListeningActivityPulseView
+- (void)layoutSubviews {
+    %orig;
+    captureRingSnapshot(@"Pulse", (UIView *)self);
+}
+%end
+%end
+
+%group SGFriendsRingStack
+%hook _TtC29ListeningActivity_ElementsKit20ActiveUsersStackView
+- (void)layoutSubviews {
+    %orig;
+    captureRingSnapshot(@"Stack", (UIView *)self);
+}
+%end
+%end
+
 static void appendRingDiagnostics(NSMutableArray<NSString *> *lines) {
-    if (![NSThread isMainThread]) {
-        [lines addObject:@"--- Home/Avatar Ring UI (skipped off main thread) ---"];
-        return;
-    }
-    NSMutableArray<UIView *> *matched = [NSMutableArray array];
-    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-        if (![scene isKindOfClass:UIWindowScene.class]) continue;
-        for (UIWindow *win in ((UIWindowScene *)scene).windows) {
-            if (!win || win.hidden) continue;
-            NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:win];
-            NSUInteger idx = 0;
-            while (idx < queue.count && matched.count < 24) {
-                UIView *v = queue[idx++];
-                NSString *cls = NSStringFromClass(v.class) ?: @"";
-                if ([cls containsString:@"AdaptiveFaceContainer"]
-                    || [cls containsString:@"ListeningActivityPulseView"]
-                    || [cls containsString:@"ActiveUsersStackView"]
-                    || [cls containsString:@"EmptyActiveUsers"]
-                    || [v.accessibilityIdentifier isEqualToString:@"Components.UI.SideDrawerButton"]) {
-                    [matched addObject:v];
-                    // Still traverse if it's AdaptiveFaceContainer? dumpViewSubtree walks its children.
-                    if ([cls containsString:@"AdaptiveFaceContainer"]) continue;
-                }
-                for (UIView *sub in v.subviews) [queue addObject:sub];
-            }
-        }
-    }
-    [lines addObject:[NSString stringWithFormat:@"--- Home/Avatar Ring UI (%lu views) ---", (unsigned long)matched.count]];
-    for (UIView *v in matched) {
-        NSString *sup = v.superview ? [NSString stringWithFormat:@"%@ f=%@ clip=%d",
-                                       shortClassName(v.superview), NSStringFromCGRect(v.superview.frame),
-                                       v.superview.clipsToBounds ? 1 : 0] : @"nil";
-        [lines addObject:[NSString stringWithFormat:@"  * superview: %@", sup]];
-        dumpViewSubtree(v, 0, 4, lines);
+    NSDictionary<NSString *, NSString *> *snaps = nil;
+    os_unfair_lock_lock(&sg_psLock);
+    snaps = [sg_ringSnapshots copy] ?: @{};
+    os_unfair_lock_unlock(&sg_psLock);
+    [lines addObject:[NSString stringWithFormat:@"--- Home/Avatar Ring UI (captured=%lu, hooks Home:%d Face:%d Pulse:%d Stack:%d) ---",
+                      (unsigned long)snaps.count, sg_hookHomeHeader, sg_hookFace, sg_hookPulse, sg_hookStack]];
+    for (NSString *key in [snaps.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+        [lines addObject:snaps[key]];
     }
 }
 
@@ -484,8 +560,8 @@ NSString *SGFriendsGatingDiagnosticsReport(void) {
                       sg_forceCampfirePS ? @"ON" : @"OFF", sg_forceListeningPS ? @"ON" : @"OFF"]];
     [lines addObject:[NSString stringWithFormat:@"CampfireFeatureAvailabilityImpl.isFeatureEnabled: %@",
                       campfireAvail < 0 ? @"not queried yet" : (campfireAvail ? @"YES" : @"NO")]];
-    [lines addObject:[NSString stringWithFormat:@"SPTCoreProductState captured: %@ (live keys=%lu)",
-                      ps ? @"YES" : @"NO", (unsigned long)liveValues.count]];
+    [lines addObject:[NSString stringWithFormat:@"SPTCoreProductState captured: %@ (live keys=%lu) | netHooks DL:%d HC:%d Core:%d",
+                      ps ? @"YES" : @"NO", (unsigned long)liveValues.count, sg_hookDL, sg_hookHC, sg_hookCore]];
 
     [lines addObject:[NSString stringWithFormat:@"--- Social/Campfire HTTP trace (%lu) ---", (unsigned long)netSnap.count]];
     for (NSString *ev in netSnap) {
@@ -546,14 +622,29 @@ static Class checkedNetDelegate(NSString *name) {
         %init(SGFriendsCampfireAvailability);
     }
     Class dl = checkedNetDelegate(@"SPTDataLoaderService");
-    if (dl) %init(SGFriendsNetDataLoader, SPTDataLoaderService = dl);
+    if (dl) { %init(SGFriendsNetDataLoader, SPTDataLoaderService = dl); sg_hookDL = YES; }
     Class hc = checkedNetDelegate(@"_TtC26Connectivity_HttpClientKit20HttpClientURLSession");
-    if (hc) %init(SGFriendsNetHttpClient, _TtC26Connectivity_HttpClientKit20HttpClientURLSession = hc);
+    if (hc) { %init(SGFriendsNetHttpClient, _TtC26Connectivity_HttpClientKit20HttpClientURLSession = hc); sg_hookHC = YES; }
     Class core = checkedNetDelegate(@"SPTCoreURLSessionDataDelegate");
-    if (core) %init(SGFriendsNetCore, SPTCoreURLSessionDataDelegate = core);
+    if (core) { %init(SGFriendsNetCore, SPTCoreURLSessionDataDelegate = core); sg_hookCore = YES; }
+    %init(SGFriendsNetTaskOut);
 
-    SGLog(@"friends-gating: active (forceCampfirePS=%d, forceListeningPS=%d, net=%d/%d/%d)",
-          sg_forceCampfirePS, sg_forceListeningPS, dl != Nil, hc != Nil, core != Nil);
+    if (NSClassFromString(@"_TtC19Home_FunkisPageImplP33_297EC57FD07AE9FCEAA7B66079FC278C14HomeHeaderView")) {
+        %init(SGFriendsRingHomeHeader); sg_hookHomeHeader = YES;
+    }
+    if (NSClassFromString(@"_TtC29ListeningActivity_ElementsKit21AdaptiveFaceContainer")) {
+        %init(SGFriendsRingFace); sg_hookFace = YES;
+    }
+    if (NSClassFromString(@"_TtC26ListeningActivity_PulseKit26ListeningActivityPulseView")) {
+        %init(SGFriendsRingPulse); sg_hookPulse = YES;
+    }
+    if (NSClassFromString(@"_TtC29ListeningActivity_ElementsKit20ActiveUsersStackView")) {
+        %init(SGFriendsRingStack); sg_hookStack = YES;
+    }
+
+    SGLog(@"friends-gating: active (forceCampfirePS=%d, forceListeningPS=%d, net=%d/%d/%d, ring=%d/%d/%d/%d)",
+          sg_forceCampfirePS, sg_forceListeningPS, sg_hookDL, sg_hookHC, sg_hookCore,
+          sg_hookHomeHeader, sg_hookFace, sg_hookPulse, sg_hookStack);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC),
                    dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         SGFriendsGatingLogToConsole();

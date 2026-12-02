@@ -174,6 +174,7 @@
         _scrubAnimator = [[UIViewPropertyAnimator alloc] initWithDuration:1.0 curve:UIViewAnimationCurveLinear animations:^{
             [stage applySheetFrame:s1Local cornerRadius:s1.sheetCornerRadius];
             stage.playerContentView.transform = CGAffineTransformIdentity;
+            [stage applyHeaderProxiesToEnd];
             stage.coverView.frame = s1.coverRect;
             stage.coverView.layer.cornerRadius = s1.coverCornerRadius;
             [stage syncCoverShadowToFrame:s1.coverRect];
@@ -430,6 +431,7 @@
     [_openAnimator addAnimations:^{
         [stage applySheetFrame:s1Local cornerRadius:s1.sheetCornerRadius];
         stage.playerContentView.transform = CGAffineTransformIdentity;
+        [stage applyHeaderProxiesToEnd];
         stage.coverView.frame = s1.coverRect;
         stage.coverView.layer.cornerRadius = s1.coverCornerRadius;
         [stage syncCoverShadowToFrame:s1.coverRect];
@@ -559,6 +561,41 @@
                            animations:^{
             stage.playerContentView.alpha = 1.0;
         }];
+
+        // Materialize standalone Liquid Glass header button proxies in container once their
+        // gliding position is fully inside the expanding sheet (p=0.54..0.88), bypassing
+        // _sheetView's rounded clip and overlay's alpha/scale group that suppress UIGlassEffect.
+        SGRMorphWindow proxyW = (SGRMorphWindow){ 0.54, 0.88 };
+        if (fromP >= proxyW.end) {
+            [stage setHeaderProxiesMaterialized:YES];
+        } else {
+            SGRMorphWindow remProxy = SGRMorphRemainingOpenWindow(proxyW, fromP);
+            NSTimeInterval tProxyStart = SGRMorphSpringTimeForProgress(spring, remProxy.start);
+            NSTimeInterval tProxyEnd = SGRMorphSpringTimeForProgress(spring, remProxy.end);
+            NSTimeInterval proxyDur = fmax(0.08, tProxyEnd - tProxyStart);
+            void (^materializeProxies)(void) = ^{
+                __strong typeof(self) s = weakSelf;
+                if (!s || s->_generation != gen || s->_finalized) return;
+                SGRMorphStage *st = s->_stage;
+                UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:proxyDur
+                                                                                          curve:UIViewAnimationCurveEaseOut
+                                                                                     animations:^{
+                    [st setHeaderProxiesMaterialized:YES];
+                }];
+                [s->_fadeAnimators addObject:anim];
+                [anim startAnimation];
+                #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+                SGLog(@"[diag:morph] headerProxies materialized dur=%.3f", proxyDur);
+                #endif
+            };
+            if (tProxyStart <= 0.001) {
+                materializeProxies();
+            } else {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(tProxyStart * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(),
+                               materializeProxies);
+            }
+        }
 
         // Once the expanding sheet reaches the top bezel (p=0.94, ~165ms before teardown) and
         // overlay + backdrop are opaque, drop sheet clipping and remove _glassView so header

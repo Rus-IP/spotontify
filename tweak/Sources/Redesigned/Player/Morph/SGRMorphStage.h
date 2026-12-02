@@ -36,6 +36,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)applyCornerRadius:(CGFloat)radius;
 - (void)setGlassEnabled:(BOOL)enabled;
 - (void)disableSheetClipping;
+- (void)applyHeaderProxiesToEnd;
+- (void)setHeaderProxiesMaterialized:(BOOL)materialized;
 - (BOOL)refreshLiveCoverRectIfNeeded;
 - (void)setRimAlpha:(CGFloat)alpha;
 - (void)applySheetSize:(CGSize)size

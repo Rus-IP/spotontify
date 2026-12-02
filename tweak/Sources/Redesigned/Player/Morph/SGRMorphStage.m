@@ -222,6 +222,19 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     return SGRNowPlayingStripFrameIn(container);
 }
 
+#if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+@interface SGRMorphHeaderProxy : NSObject
+@property (nonatomic, weak) UIView *sourceButton;
+@property (nonatomic) CGFloat savedButtonAlpha;
+@property (nonatomic, strong) UIVisualEffectView *glassView;
+@property (nonatomic, strong) UIImageView *glyphView;
+@property (nonatomic) CGPoint endLocalCenter; // center in overlay bounds (0..W, 0..H)
+@end
+
+@implementation SGRMorphHeaderProxy
+@end
+#endif
+
 @implementation SGRMorphStage {
     __weak UIView *_containerView;
     __weak UIView *_originalSuperview;
@@ -229,6 +242,10 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     __weak UIView *_barSource;
     UIVisualEffectView *_glassView;
     UIView *_rimView;
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    NSMutableArray<SGRMorphHeaderProxy *> *_headerProxies;
+    BOOL _headerProxiesMaterialized;
+    #endif
     CGColorRef _originalOverlayBgColor;
     UIViewAutoresizing _originalOverlayAutoresizingMask;
     BOOL _glassEnabled;
@@ -613,8 +630,123 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
         [container addSubview:_jamStripView];
     }
 
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    if (presenting && !_usesOverlaySnapshot) {
+        [self _setupHeaderProxiesInContainer:container overlay:overlay];
+    }
+    #endif
+
     return self;
 }
+
+#if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+static UIImage *SGRMorphRenderButtonGlyph(UIView *button, UIView *glassSubview) {
+    CGSize sz = button.bounds.size;
+    if (sz.width < 1.0 || sz.height < 1.0) return nil;
+    CGFloat prevGlassAlpha = glassSubview.alpha;
+    glassSubview.alpha = 0.0;
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt.opaque = NO;
+    fmt.scale = 0.0;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:sz format:fmt];
+    UIImage *img = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        [button.layer renderInContext:ctx.CGContext];
+    }];
+    glassSubview.alpha = prevGlassAlpha;
+    return img;
+}
+
+- (CGPoint)_headerProxyCenterForLocalCenter:(CGPoint)localCenter
+                                  sheetRect:(CGRect)sheetRect
+                                playerScale:(CGFloat)playerScale
+                              playerOffsetY:(CGFloat)playerOffsetY {
+    CGFloat midX = _endpoints.containerBounds.size.width * 0.5;
+    CGFloat midY = _endpoints.containerBounds.size.height * 0.5;
+    CGFloat s = (isfinite(playerScale) && playerScale > 0.0) ? playerScale : 1.0;
+    CGFloat offY = isfinite(playerOffsetY) ? playerOffsetY : 0.0;
+    CGFloat xInSheet = midX + (localCenter.x - midX) * s;
+    CGFloat yInSheet = midY + (localCenter.y - midY) * s + offY;
+    return CGPointMake(sheetRect.origin.x + xInSheet, sheetRect.origin.y + yInSheet);
+}
+
+- (void)_setupHeaderProxiesInContainer:(UIView *)container overlay:(UIView *)overlay {
+    if (!container || !overlay) return;
+    NSArray<NSArray<NSString *> *> *buttonGroups = @[
+        @[@"now-playing-minimize-button", @"mobile-nowplaying-close-button"],
+        @[@"Context menu"],
+    ];
+    NSMutableArray<SGRMorphHeaderProxy *> *proxies = [NSMutableArray array];
+    for (NSArray<NSString *> *ids in buttonGroups) {
+        UIView *btn = nil;
+        for (NSString *ident in ids) {
+            btn = SGRMorphDiagFindById(overlay, ident, 0);
+            if (btn) break;
+        }
+        if (!btn || btn.hidden || btn.alpha < 0.01) continue;
+        if (btn.bounds.size.width < 1.0 || btn.bounds.size.height < 1.0) continue;
+
+        UIVisualEffectView *glassSub = nil;
+        for (UIView *sub in btn.subviews) {
+            if ([sub isKindOfClass:UIVisualEffectView.class] &&
+                !sub.hidden &&
+                sub.bounds.size.width > 1.0 &&
+                sub.bounds.size.height > 1.0) {
+                glassSub = (UIVisualEffectView *)sub;
+                break;
+            }
+        }
+        if (!glassSub || !glassSub.effect) continue;
+
+        CGRect glassInOverlay = [overlay convertRect:glassSub.bounds fromView:glassSub];
+        if (CGRectIsNull(glassInOverlay) || CGRectIsEmpty(glassInOverlay)) continue;
+
+        UIImage *glyphImg = SGRMorphRenderButtonGlyph(btn, glassSub);
+        if (!glyphImg) continue;
+
+        CGSize glassSize = glassInOverlay.size;
+        CGPoint endLocalCenter = CGPointMake(CGRectGetMidX(glassInOverlay), CGRectGetMidY(glassInOverlay));
+
+        UIVisualEffectView *proxyGlass = [[UIVisualEffectView alloc] initWithEffect:nil];
+        proxyGlass.bounds = CGRectMake(0.0, 0.0, glassSize.width, glassSize.height);
+        proxyGlass.center = CGPointMake(_endpoints.containerBounds.origin.x + endLocalCenter.x,
+                                        _endpoints.containerBounds.origin.y + endLocalCenter.y);
+        proxyGlass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        proxyGlass.userInteractionEnabled = NO;
+        proxyGlass.contentView.clipsToBounds = NO;
+        SGShapeGlass(proxyGlass, MIN(glassSize.width, glassSize.height) * 0.5, YES);
+
+        UIImageView *glyphView = [[UIImageView alloc] initWithImage:glyphImg];
+        glyphView.frame = CGRectMake((glassSize.width - btn.bounds.size.width) * 0.5,
+                                     (glassSize.height - btn.bounds.size.height) * 0.5,
+                                     btn.bounds.size.width,
+                                     btn.bounds.size.height);
+        glyphView.contentMode = UIViewContentModeCenter;
+        glyphView.userInteractionEnabled = NO;
+        glyphView.alpha = 0.0;
+        [proxyGlass.contentView addSubview:glyphView];
+
+        [container addSubview:proxyGlass];
+
+        SGRMorphHeaderProxy *proxy = [SGRMorphHeaderProxy new];
+        proxy.sourceButton = btn;
+        proxy.savedButtonAlpha = btn.alpha;
+        proxy.glassView = proxyGlass;
+        proxy.glyphView = glyphView;
+        proxy.endLocalCenter = endLocalCenter;
+        btn.alpha = 0.0;
+        [proxies addObject:proxy];
+    }
+    if (proxies.count > 0) {
+        _headerProxies = proxies;
+        _headerProxiesMaterialized = NO;
+        SGLog(@"[diag:morph] headerProxies=%lu firstEnd=%@ sz=%.0fx%.0f",
+              (unsigned long)proxies.count,
+              NSStringFromCGPoint(proxies.firstObject.endLocalCenter),
+              proxies.firstObject.glassView.bounds.size.width,
+              proxies.firstObject.glassView.bounds.size.height);
+    }
+}
+#endif
 
 - (void)dealloc {
     CGColorRelease(_originalOverlayBgColor);
@@ -690,6 +822,16 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     _scrimView.alpha = state.scrimAlpha;
     _jamStripView.alpha = state.jamStripAlpha;
 
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    for (SGRMorphHeaderProxy *proxy in _headerProxies) {
+        proxy.glassView.center = [self _headerProxyCenterForLocalCenter:proxy.endLocalCenter
+                                                              sheetRect:state.sheetRect
+                                                            playerScale:pScale
+                                                          playerOffsetY:pOffY];
+    }
+    [self setHeaderProxiesMaterialized:(state.playerAlpha > 0.25)];
+    #endif
+
     [self setGlassEnabled:state.glassActive];
 }
 
@@ -726,6 +868,30 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     [_glassView removeFromSuperview];
     _sheetView.clipsToBounds = NO;
     _sheetView.layer.cornerRadius = 0.0;
+}
+
+- (void)applyHeaderProxiesToEnd {
+    if (_tornDown) return;
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    for (SGRMorphHeaderProxy *proxy in _headerProxies) {
+        proxy.glassView.center = CGPointMake(_endpoints.containerBounds.origin.x + proxy.endLocalCenter.x,
+                                             _endpoints.containerBounds.origin.y + proxy.endLocalCenter.y);
+    }
+    #endif
+}
+
+- (void)setHeaderProxiesMaterialized:(BOOL)materialized {
+    if (_tornDown) return;
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    if (_headerProxies.count == 0 || _headerProxiesMaterialized == materialized) return;
+    _headerProxiesMaterialized = materialized;
+    for (SGRMorphHeaderProxy *proxy in _headerProxies) {
+        proxy.glassView.effect = materialized ? SGGlassEffect() : nil;
+        proxy.glyphView.alpha = materialized ? 1.0 : 0.0;
+    }
+    #else
+    (void)materialized;
+    #endif
 }
 
 - (BOOL)refreshLiveCoverRectIfNeeded {
@@ -926,6 +1092,16 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     [_sheetPositionHost removeFromSuperview];
     [_scrimView removeFromSuperview];
     [_jamStripView removeFromSuperview];
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    for (SGRMorphHeaderProxy *proxy in _headerProxies) {
+        UIView *btn = proxy.sourceButton;
+        if (btn) {
+            btn.alpha = proxy.savedButtonAlpha;
+        }
+        [proxy.glassView removeFromSuperview];
+    }
+    [_headerProxies removeAllObjects];
+    #endif
     [CATransaction commit];
 
     if (_hidRealCover) {

@@ -19,6 +19,7 @@ static BOOL isTrackedSocialFlag(NSString *key) {
     return [key hasPrefix:@"ios-listening-activity."]
         || [key hasPrefix:@"ios-listeningactivity-"]
         || [key hasPrefix:@"ios-campfire-"]
+        || [key hasPrefix:@"ios-jam-listeningactivityintegration."]
         || [key hasPrefix:@"ios-feature-profile."]
         || [key hasPrefix:@"ios-feature-sidedrawer-"]
         || [key hasPrefix:@"ios-gating."];

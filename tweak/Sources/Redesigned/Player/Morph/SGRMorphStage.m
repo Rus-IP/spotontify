@@ -151,6 +151,34 @@ static UIColor *SGRMorphSampleDarkenedColor(UIImage *image) {
     return [UIColor colorWithRed:r green:g blue:b alpha:1.0];
 }
 
+#if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+// Synchronous 12x12 downsampled artwork image for cold opens: GPU bilinear upscaling turns it into
+// a smooth atmospheric color-matched gradient on frame 0 without waiting for async SGRPalette.
+static UIImage *SGRMorphMakeInstantBackdropImage(UIImage *image) {
+    if (!image || !image.CGImage) return nil;
+    static const size_t kSide = 12;
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    if (!cs) return nil;
+    CGContextRef ctx = CGBitmapContextCreate(NULL,
+                                             kSide,
+                                             kSide,
+                                             8,
+                                             kSide * 4,
+                                             cs,
+                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return nil;
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+    CGContextDrawImage(ctx, CGRectMake(0.0, 0.0, (CGFloat)kSide, (CGFloat)kSide), image.CGImage);
+    CGImageRef cg = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    if (!cg) return nil;
+    UIImage *result = [UIImage imageWithCGImage:cg];
+    CGImageRelease(cg);
+    return result;
+}
+#endif
+
 static CGRect SGRMorphScaleRectAroundCenter(CGRect rect, CGFloat scale) {
     if (!isfinite(scale) || scale <= 0.0 || fabs(scale - 1.0) < 1e-6) return rect;
     CGFloat w = rect.size.width * scale;
@@ -310,14 +338,21 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     // On open, always force a layout pass while overlay is still in container at containerBounds
     // so warm opens never measure a stale pre-layout cover rect.
     CGRect playerCoverRect = SGRMorphResolvePlayerCoverRect(overlay, containerBounds, safeTop, coverScale, presenting);
+    CGRect liveCoverAfterLayout = SGRPlayerCoverFrameIn(overlay);
+    _coldOpen = presenting && (CGRectIsNull(liveCoverAfterLayout) || CGRectIsEmpty(liveCoverAfterLayout));
 
     #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    // Capture header button glass positions and glyphs BEFORE reparenting overlay into _sheetView
+    // (whose initial frame sits at cardRect near the bottom where overlay.safeAreaInsets.top == 0).
+    if (presenting && !_usesOverlaySnapshot) {
+        [self _captureHeaderProxiesFromOverlay:overlay containerBounds:containerBounds];
+    }
     if (!presenting && !SGRPlayerField() && !_usesOverlaySnapshot) {
         [overlay setNeedsLayout];
         [overlay layoutIfNeeded];
     }
-    SGLog(@"[diag:morph] stage init pres=%d snap=%d safeT=%.1f resolvedCover=%@ | before: %@ | after: %@",
-          presenting, _usesOverlaySnapshot, safeTop, NSStringFromCGRect(playerCoverRect),
+    SGLog(@"[diag:morph] stage init pres=%d snap=%d cold=%d safeT=%.1f resolvedCover=%@ | before: %@ | after: %@",
+          presenting, _usesOverlaySnapshot, _coldOpen, safeTop, NSStringFromCGRect(playerCoverRect),
           diagBefore, SGRMorphDiagSummary(overlay));
     #endif
 
@@ -341,8 +376,7 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
         .hasJamStrip = hasJamStrip,
     };
 
-    NSString *artworkIdentity = nil;
-    UIImage *artwork = SGRNowPlayingArtwork(NULL, &artworkIdentity);
+    UIImage *artwork = SGRNowPlayingArtwork(NULL, NULL);
     SGRArtworkField *liveField = SGRPlayerField();
     UIColor *fillColor = liveField.fieldColor;
     #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
@@ -428,33 +462,40 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
         }
     }
     if (!backdropProxy) {
-        SGRArtworkField *proxyField = [[SGRArtworkField alloc] initWithFrame:CGRectMake(0.0,
-                                                                                       0.0,
-                                                                                       containerBounds.size.width,
-                                                                                       containerBounds.size.height)];
-        proxyField.autoresizingMask = UIViewAutoresizingNone;
-        proxyField.userInteractionEnabled = NO;
-        proxyField.bleed = UIEdgeInsetsZero;
-        proxyField.motionHeld = YES;
-        [_backdropFillView addSubview:proxyField];
-
-        BOOL needsArtworkSetup = (liveField == nil);
-        if (liveField) {
+        BOOL liveFieldReady = (liveField != nil &&
+                               liveField.fieldColor != nil &&
+                               !CGColorEqualToColor(liveField.fieldColor.CGColor, SGRNeutralField().CGColor));
+        if (liveFieldReady) {
+            SGRArtworkField *proxyField = [[SGRArtworkField alloc] initWithFrame:CGRectMake(0.0,
+                                                                                           0.0,
+                                                                                           containerBounds.size.width,
+                                                                                           containerBounds.size.height)];
+            proxyField.autoresizingMask = UIViewAutoresizingNone;
+            proxyField.userInteractionEnabled = NO;
+            proxyField.bleed = UIEdgeInsetsZero;
+            proxyField.motionHeld = YES;
+            [_backdropFillView addSubview:proxyField];
             [proxyField copyVisualStateFrom:liveField];
-            BOOL neutral = (!liveField.fieldColor || CGColorEqualToColor(liveField.fieldColor.CGColor, SGRNeutralField().CGColor));
-            needsArtworkSetup = (neutral && artwork != nil);
-        }
-        if (!container.window && proxyField.backdropHeight <= 0.0) {
-            proxyField.backdropHeight = containerBounds.size.height;
-        }
-        if (needsArtworkSetup) {
-            proxyField.showsBackdrop = YES;
-            SGRPlayerBackgroundKind bg = SGRPlayerBackground();
-            proxyField.flows = (bg == SGRPlayerBackgroundColours);
-            proxyField.fluid = (bg >= SGRPlayerBackgroundFluid);
-            [proxyField setProvisionalColor:fillColor];
-            if (artwork) {
-                [proxyField setArtwork:artwork identity:artworkIdentity animated:NO];
+            if (!container.window && proxyField.backdropHeight <= 0.0) {
+                proxyField.backdropHeight = containerBounds.size.height;
+            }
+        } else {
+            // Cold open (or liveField still neutral while async SGRPalette runs): paint a smooth
+            // synchronous artwork-colored backdrop immediately on frame 0 so the sheet never flashes black.
+            UIImage *instantImg = SGRMorphMakeInstantBackdropImage(artwork);
+            if (instantImg) {
+                UIImageView *gradView = [[UIImageView alloc] initWithImage:instantImg];
+                gradView.frame = CGRectMake(0.0, 0.0, containerBounds.size.width, containerBounds.size.height);
+                gradView.contentMode = UIViewContentModeScaleAspectFill;
+                gradView.autoresizingMask = UIViewAutoresizingNone;
+                gradView.userInteractionEnabled = NO;
+                [_backdropFillView addSubview:gradView];
+
+                UIView *dimView = [[UIView alloc] initWithFrame:gradView.frame];
+                dimView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.55];
+                dimView.autoresizingMask = UIViewAutoresizingNone;
+                dimView.userInteractionEnabled = NO;
+                [_backdropFillView addSubview:dimView];
             }
         }
     }
@@ -632,7 +673,7 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
 
     #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
     if (presenting && !_usesOverlaySnapshot) {
-        [self _setupHeaderProxiesInContainer:container overlay:overlay];
+        [self _attachHeaderProxiesToContainer:container];
     }
     #endif
 
@@ -669,8 +710,8 @@ static UIImage *SGRMorphRenderButtonGlyph(UIView *button, UIView *glassSubview) 
     return CGPointMake(sheetRect.origin.x + xInSheet, sheetRect.origin.y + yInSheet);
 }
 
-- (void)_setupHeaderProxiesInContainer:(UIView *)container overlay:(UIView *)overlay {
-    if (!container || !overlay) return;
+- (void)_captureHeaderProxiesFromOverlay:(UIView *)overlay containerBounds:(CGRect)containerBounds {
+    if (!overlay) return;
     NSArray<NSArray<NSString *> *> *buttonGroups = @[
         @[@"now-playing-minimize-button", @"mobile-nowplaying-close-button"],
         @[@"Context menu"],
@@ -704,12 +745,13 @@ static UIImage *SGRMorphRenderButtonGlyph(UIView *button, UIView *glassSubview) 
         if (!glyphImg) continue;
 
         CGSize glassSize = glassInOverlay.size;
-        CGPoint endLocalCenter = CGPointMake(CGRectGetMidX(glassInOverlay), CGRectGetMidY(glassInOverlay));
+        CGPoint endLocalCenter = CGPointMake(CGRectGetMidX(glassInOverlay) - overlay.bounds.origin.x,
+                                             CGRectGetMidY(glassInOverlay) - overlay.bounds.origin.y);
 
         UIVisualEffectView *proxyGlass = [[UIVisualEffectView alloc] initWithEffect:nil];
         proxyGlass.bounds = CGRectMake(0.0, 0.0, glassSize.width, glassSize.height);
-        proxyGlass.center = CGPointMake(_endpoints.containerBounds.origin.x + endLocalCenter.x,
-                                        _endpoints.containerBounds.origin.y + endLocalCenter.y);
+        proxyGlass.center = CGPointMake(containerBounds.origin.x + endLocalCenter.x,
+                                        containerBounds.origin.y + endLocalCenter.y);
         proxyGlass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
         proxyGlass.userInteractionEnabled = NO;
         proxyGlass.contentView.clipsToBounds = NO;
@@ -724,8 +766,6 @@ static UIImage *SGRMorphRenderButtonGlyph(UIView *button, UIView *glassSubview) 
         glyphView.userInteractionEnabled = NO;
         glyphView.alpha = 0.0;
         [proxyGlass.contentView addSubview:glyphView];
-
-        [container addSubview:proxyGlass];
 
         SGRMorphHeaderProxy *proxy = [SGRMorphHeaderProxy new];
         proxy.sourceButton = btn;
@@ -744,6 +784,13 @@ static UIImage *SGRMorphRenderButtonGlyph(UIView *button, UIView *glassSubview) 
               NSStringFromCGPoint(proxies.firstObject.endLocalCenter),
               proxies.firstObject.glassView.bounds.size.width,
               proxies.firstObject.glassView.bounds.size.height);
+    }
+}
+
+- (void)_attachHeaderProxiesToContainer:(UIView *)container {
+    if (!container) return;
+    for (SGRMorphHeaderProxy *proxy in _headerProxies) {
+        [container addSubview:proxy.glassView];
     }
 }
 #endif
@@ -892,6 +939,12 @@ static UIImage *SGRMorphRenderButtonGlyph(UIView *button, UIView *glassSubview) 
     #else
     (void)materialized;
     #endif
+}
+
+- (BOOL)isOverlayContentReady {
+    if (_tornDown || !_overlayView) return NO;
+    CGRect measured = SGRPlayerCoverFrameIn(_overlayView);
+    return !CGRectIsNull(measured) && !CGRectIsEmpty(measured);
 }
 
 - (BOOL)refreshLiveCoverRectIfNeeded {

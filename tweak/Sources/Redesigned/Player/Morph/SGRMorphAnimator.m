@@ -449,24 +449,44 @@
     [_openAnimator startAnimation];
 
     #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    __block BOOL revealedColdOverlay = !stage.coldOpen;
+    NSTimeInterval openStartUptime = NSProcessInfo.processInfo.systemUptime;
+    NSTimeInterval coldMinRevealDelay = SGRMorphSpringTimeForProgress(
+        spring, SGRMorphRemainingOpenWindow(SGRMorphOpenPlayerWindow(), fromP).start);
     void (^recheckCover)(void) = ^{
         __strong typeof(self) s = weakSelf;
         if (!s || s->_generation != gen || s->_finalized) return;
-        if ([s->_stage refreshLiveCoverRectIfNeeded] &&
+        SGRMorphStage *st = s->_stage;
+        if ([st refreshLiveCoverRectIfNeeded] &&
             s->_openAnimator &&
             s->_openAnimator.state == UIViewAnimatingStateActive &&
             s->_openAnimator.isRunning) {
-            SGRMorphFrameState updated = SGRMorphEvaluateOpen(s->_stage.endpoints, 1.0);
-            SGRMorphStage *st = s->_stage;
+            SGRMorphFrameState updated = SGRMorphEvaluateOpen(st.endpoints, 1.0);
             [s->_openAnimator addAnimations:^{
                 st.coverView.frame = updated.coverRect;
                 [st syncCoverShadowToFrame:updated.coverRect];
             }];
         }
+        if (!revealedColdOverlay && [st isOverlayContentReady]) {
+            revealedColdOverlay = YES;
+            NSTimeInterval elapsed = NSProcessInfo.processInfo.systemUptime - openStartUptime;
+            NSTimeInterval delay = fmax(0.0, coldMinRevealDelay - elapsed);
+            [s _launchLinearAlphaFadeOnView:st.playerContentView
+                                    toAlpha:1.0
+                                      delay:delay
+                                   duration:0.12];
+            SGLog(@"[diag:morph] cold overlay ready at +%.3fs (fade delay=%.3fs)", elapsed, delay);
+        }
     };
     dispatch_async(dispatch_get_main_queue(), recheckCover);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), recheckCover);
+    if (stage.coldOpen) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), recheckCover);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.24 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), recheckCover);
+    }
     #endif
 
     [self _launchOpenLinearWindow:(SGRMorphWindow){ 0.0, 0.92 }
@@ -555,12 +575,14 @@
             [stage setRimAlpha:0.0];
         }];
 
-        [self _launchOpenLinearWindow:SGRMorphOpenPlayerWindow()
-                                fromP:fromP
-                               spring:spring
-                           animations:^{
-            stage.playerContentView.alpha = 1.0;
-        }];
+        if (!stage.coldOpen) {
+            [self _launchOpenLinearWindow:SGRMorphOpenPlayerWindow()
+                                    fromP:fromP
+                                   spring:spring
+                               animations:^{
+                stage.playerContentView.alpha = 1.0;
+            }];
+        }
 
         // Materialize standalone Liquid Glass header button proxies in container once their
         // gliding position is fully inside the expanding sheet (p=0.54..0.88), bypassing

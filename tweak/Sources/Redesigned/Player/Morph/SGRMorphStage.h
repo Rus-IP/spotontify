@@ -29,6 +29,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly, nullable) UIView *playerContentView;
 @property (nonatomic, readonly) BOOL backdropAboveOverlay;
 @property (nonatomic, readonly) BOOL usesOverlaySnapshot;
+@property (nonatomic, readonly) BOOL coldOpen;
 @property (nonatomic, readonly) BOOL tornDown;
 
 - (void)applyState:(SGRMorphFrameState)state;
@@ -38,6 +39,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)disableSheetClipping;
 - (void)applyHeaderProxiesToEnd;
 - (void)setHeaderProxiesMaterialized:(BOOL)materialized;
+- (BOOL)isOverlayContentReady;
 - (BOOL)refreshLiveCoverRectIfNeeded;
 - (void)setRimAlpha:(CGFloat)alpha;
 - (void)applySheetSize:(CGSize)size

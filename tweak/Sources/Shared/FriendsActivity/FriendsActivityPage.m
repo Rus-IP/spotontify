@@ -6,6 +6,7 @@
 #import "Shared/Navigation/Links.h"
 #import "FriendsActivity.h"
 #import "FriendsActivityAPI.h"
+#import "FriendsActivityGating.h"
 
 static NSCache<NSString *, UIImage *> *avatarCache(void) {
     static NSCache<NSString *, UIImage *> *cache;
@@ -44,6 +45,9 @@ static UIViewController *nativeFlagsPage(void) {
             SGFlagRow(@"Show 'view others' setting", @"ios-listening-activity.show_view_others_listening_activity_setting"),
             SGFlagRow(@"Show track row in settings sheet", @"ios-listening-activity.show_track_row_in_settings_sheet"),
             SGFlagRow(@"Activity sheet preview play", @"ios-listening-activity.activity_sheet_preview_play_enabled"),
+            SGFlagRow(@"Side drawer onboarding", @"ios-listening-activity.show_onboarding_from_side_drawer"),
+            SGFlagRow(@"Side drawer invite first", @"ios-listening-activity.side_drawer_invite_first_enabled"),
+            SGFlagRow(@"Side drawer messaging invite", @"ios-listening-activity.side_drawer_messaging_invite_enabled"),
             SGFlagRow(@"Visibility indicator", @"ios-listeningactivity-commonflags.visibility_indicator_enabled"),
         ], @"Forces Spotify's built-in mobile Listening Activity flags. Restart Spotify after changing."),
         SGSection(@"Messages (Campfire) & Profile", @[
@@ -54,6 +58,10 @@ static UIViewController *nativeFlagsPage(void) {
             SGKillRow(@"Unhide profile friends features", @"ios-feature-profile.hide_friends_features"),
             SGFlagRow(@"Add friend button on profile", @"ios-feature-profile.add_friend_button_enabled"),
         ]),
+        SGNotedSection(@"ProductState Overrides (Experimental)", @[
+            SGOptionRow(@"Force Campfire (\"ENABLED\")", @"Overrides SPTCoreProductState[campfire] = ENABLED", SGKeyForceCampfireProductState),
+            SGOptionRow(@"Force Listening Activity PS", @"Overrides listening-activity, view/share-listening-activity = 1", SGKeyForceListeningActivityProductState),
+        ], @"Bypasses Spotify's server-side ProductState gates checked by CampfireFeatureAvailabilityImpl and ListeningActivity. Restart Spotify after changing."),
         SGSection(nil, @[
             SGWithSymbol(SGActionRow(@"Restart Spotify", @"Apply flag overrides now", ^{
                 SGRestartSpotify();
@@ -68,12 +76,13 @@ static UIViewController *nativeFlagsPage(void) {
 
 static UIViewController *nativeURIsPage(void) {
     NSArray<NSArray<NSString *> *> *targets = @[
-        @[@"Listening Activity Carousel", @"spotify:listeningactivity:carousel"],
-        @[@"Shared Listening Activity", @"spotify:listeningactivity:sharedactivity"],
         @[@"Listening Activity Settings", @"spotify:listening-activity:settings"],
         @[@"Listening Activity Audience", @"spotify:listening-activity:audiencesetting"],
+        @[@"Listening Activity Onboarding", @"spotify:listening-activity:onboarding"],
         @[@"Messages (Chat List)", @"spotify:chat-list"],
         @[@"Messages Add Friends", @"spotify:chat-add-friends"],
+        @[@"Carousel (UBI-only in 9.2.2)", @"spotify:listeningactivity:carousel"],
+        @[@"Shared Activity (UBI-only in 9.2.2)", @"spotify:listeningactivity:sharedactivity"],
     ];
     NSMutableArray<SGModRow *> *rows = [NSMutableArray array];
     for (NSArray<NSString *> *entry in targets) {
@@ -308,7 +317,7 @@ static UIViewController *nativeURIsPage(void) {
     if (section == 0) {
         return _result.items.count > 0 ? (NSInteger)_result.items.count : 1;
     }
-    return 3;
+    return 4;
 }
 
 - (UIView *)tableView:(UITableView *)tableView viewForHeaderInSection:(NSInteger)section {
@@ -352,7 +361,10 @@ static UIViewController *nativeURIsPage(void) {
         SGFillCell(cell, @"Buddy List API Probe", sub, nil, @"antenna.radiowaves.left.and.right");
         cell.accessoryView = SGChevronView();
     } else if (indexPath.row == 1) {
-        SGFillCell(cell, @"Native 9.2.2 Activity Flags", @"Toggle built-in Listening Activity & Messages flags", nil, @"flag.fill");
+        SGFillCell(cell, @"ProductState & Flags Report", @"Inspect live ProductState gates & flag reads (also in Console.app)", nil, @"doc.text.magnifyingglass");
+        cell.accessoryView = SGChevronView();
+    } else if (indexPath.row == 2) {
+        SGFillCell(cell, @"Native 9.2.2 Activity Flags", @"Toggle built-in Listening Activity, Campfire & ProductState overrides", nil, @"flag.fill");
         cell.accessoryView = SGChevronView();
     } else {
         SGFillCell(cell, @"Test Native Activity URIs", @"Probe and open Spotify's built-in Listening Activity routes", nil, @"link");
@@ -376,6 +388,8 @@ static UIViewController *nativeURIsPage(void) {
     if (indexPath.row == 0) {
         [self showDiagnosticsAlert];
     } else if (indexPath.row == 1) {
+        [self showGatingReportAlert];
+    } else if (indexPath.row == 2) {
         SGShowPage(self, nativeFlagsPage());
     } else {
         SGShowPage(self, nativeURIsPage());
@@ -435,6 +449,23 @@ static UIViewController *nativeURIsPage(void) {
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Retry" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         [self reloadFeed];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
+    SGPresentDark(alert);
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)showGatingReportAlert {
+    NSString *report = SGFriendsGatingDiagnosticsReport();
+    SGFriendsGatingLogToConsole();
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"ProductState & Flags Report"
+                                                                   message:report
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Copy Report" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        UIPasteboard.generalPasteboard.string = report;
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Log to Console" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        SGFriendsGatingLogToConsole();
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
     SGPresentDark(alert);

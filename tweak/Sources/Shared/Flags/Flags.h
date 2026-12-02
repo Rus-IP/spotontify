@@ -11,3 +11,4 @@ extern const NSUInteger SGFlagCount;
 
 UIViewController *SGAllFlagsPage(void);
 UIViewController *SGLabsPage(void);
+NSString *SGSocialFlagsDiagnosticReport(void);

@@ -751,13 +751,17 @@ static void takeOverCompactTransition(id transition, id<UIViewControllerContextT
     objc_setAssociatedObject(transition, &kMorphAnimatorKey, morphAnimator, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     if (interactive) {
-        [morphAnimator pauseAnimation];
+        if (presenting) {
+            [morphAnimator startAutoOpenInteractive];
+        } else {
+            [morphAnimator pauseAnimation];
+        }
     } else {
         [morphAnimator startAnimation];
     }
 
-    SGLog(@"[diag:morph] takeover pres=%d inter=%d ovFrame=%@ ovAlpha=%.2f",
-          presenting, interactive, NSStringFromCGRect(overlay.frame), overlay.alpha);
+    SGLog(@"[diag:morph] takeover pres=%d inter=%d autoOpen=%d ovFrame=%@ ovAlpha=%.2f",
+          presenting, interactive, (presenting && interactive), NSStringFromCGRect(overlay.frame), overlay.alpha);
 
     static NSUInteger logged;
     if (logged++ < 3) {
@@ -767,26 +771,72 @@ static void takeOverCompactTransition(id transition, id<UIViewControllerContextT
     }
 }
 
+static void diagDumpCompactTransitionOnce(id transition) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Class cls = object_getClass(transition);
+        unsigned int ivarCount = 0;
+        Ivar *ivars = class_copyIvarList(cls, &ivarCount);
+        NSMutableArray<NSString *> *ivarNames = [NSMutableArray array];
+        for (unsigned int i = 0; i < ivarCount; i++) {
+            [ivarNames addObject:[NSString stringWithFormat:@"%s(%s)", ivar_getName(ivars[i]), ivar_getTypeEncoding(ivars[i]) ?: "?"]];
+        }
+        free(ivars);
+        unsigned int methCount = 0;
+        Method *meths = class_copyMethodList(cls, &methCount);
+        NSMutableArray<NSString *> *methNames = [NSMutableArray array];
+        for (unsigned int i = 0; i < methCount; i++) {
+            [methNames addObject:NSStringFromSelector(method_getName(meths[i]))];
+        }
+        free(meths);
+        SGLog(@"[diag:morph] CompactOverlayTransition ivars=[%@] methods=[%@]",
+              [ivarNames componentsJoinedByString:@", "], [methNames componentsJoinedByString:@", "]);
+    });
+}
+
+static UIView *diagOverlayFromContext(id transition, id<UIViewControllerContextTransitioning> context, BOOL *outPresenting) {
+    UIViewController *to = [context viewControllerForKey:UITransitionContextToViewControllerKey];
+    BOOL presenting = to.isBeingPresented;
+    if (outPresenting) *outPresenting = presenting;
+    return ivarOf(transition, "overlayView")
+        ?: (presenting ? [context viewForKey:UITransitionContextToViewKey]
+                       : [context viewForKey:UITransitionContextFromViewKey]);
+}
+
 %hook _TtC19MainUI_TabBarUIImpl24CompactOverlayTransition
 - (void)animateTransition:(id<UIViewControllerContextTransitioning>)context {
+    BOOL diagPres = NO;
+    UIView *diagOv = nil;
     if (!SGBelowiOS26()) {
+        diagDumpCompactTransitionOnce(self);
+        diagOv = diagOverlayFromContext(self, context, &diagPres);
+        SGRMorphDiagLogPhase([NSString stringWithFormat:@"animate PRE-orig pres=%d", diagPres], diagOv);
         prepareForCompactReuse(self, context);
         SGRNowPlayingBarPlumpReset();
     }
     %orig;
     if (!SGBelowiOS26()) {
+        SGRMorphDiagLogPhase([NSString stringWithFormat:@"animate POST-orig pres=%d", diagPres],
+                             diagOverlayFromContext(self, context, NULL) ?: diagOv);
         takeOverCompactTransition(self, context, NO);
     } else {
         followTransition(self, context);
     }
 }
 - (void)startInteractiveTransition:(id<UIViewControllerContextTransitioning>)context {
+    BOOL diagPres = NO;
+    UIView *diagOv = nil;
     if (!SGBelowiOS26()) {
+        diagDumpCompactTransitionOnce(self);
+        diagOv = diagOverlayFromContext(self, context, &diagPres);
+        SGRMorphDiagLogPhase([NSString stringWithFormat:@"startInter PRE-orig pres=%d", diagPres], diagOv);
         prepareForCompactReuse(self, context);
         SGRNowPlayingBarPlumpReset();
     }
     %orig;
     if (!SGBelowiOS26()) {
+        SGRMorphDiagLogPhase([NSString stringWithFormat:@"startInter POST-orig pres=%d", diagPres],
+                             diagOverlayFromContext(self, context, NULL) ?: diagOv);
         takeOverCompactTransition(self, context, YES);
     } else {
         followTransition(self, context);

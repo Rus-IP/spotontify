@@ -13,6 +13,7 @@ NS_ASSUME_NONNULL_BEGIN
              originalAnimator:(nullable UIViewPropertyAnimator *)originalAnimator
             transitionContext:(nullable id<UIViewControllerContextTransitioning>)context;
 
+- (void)startAutoOpenInteractive;
 - (void)invalidateForReuse;
 
 @property (nonatomic, readonly) BOOL finalized;

@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import <TargetConditionals.h>
 #import "Redesigned/Player/Morph/SGRMorphSpec.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -49,5 +50,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)tearDownCompleted:(BOOL)completed presenting:(BOOL)presenting;
 
 @end
+
+#if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+FOUNDATION_EXPORT void SGRMorphDiagLogPhase(NSString *phase, UIView * _Nullable overlay);
+#endif
 
 NS_ASSUME_NONNULL_END

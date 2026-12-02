@@ -564,6 +564,7 @@ static void resizeSubviews(UIView *parent, CGSize oldSize, CGSize newSize) {
 @interface MockTransitionContext : NSObject <UIViewControllerContextTransitioning>
 @property (nonatomic, strong) UIView *containerView;
 @property (nonatomic) NSUInteger completeCount;
+@property (nonatomic) NSUInteger finishInteractiveCount;
 @property (nonatomic) BOOL lastCompleteResult;
 @end
 
@@ -573,7 +574,9 @@ static void resizeSubviews(UIView *parent, CGSize oldSize, CGSize newSize) {
     _lastCompleteResult = didComplete;
 }
 - (void)updateInteractiveTransition:(__unused CGFloat)percentComplete {}
-- (void)finishInteractiveTransition {}
+- (void)finishInteractiveTransition {
+    _finishInteractiveCount++;
+}
 - (void)cancelInteractiveTransition {}
 @end
 
@@ -1454,6 +1457,42 @@ static void test_cover_shadow_paused_scale_and_linear_fade_lifecycle(void) {
     [stage tearDownCompleted:YES presenting:NO];
 }
 
+static void test_auto_open_from_interactive_upward_pull(void) {
+    resetMockEnvironment(NO, NO);
+
+    UIWindow *container = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 428, 926)];
+    UIView *overlay = [[UIView alloc] initWithFrame:container.bounds];
+    [container addSubview:overlay];
+    MockTransitionContext *ctx = [MockTransitionContext new];
+    ctx.containerView = container;
+
+    UIViewPropertyAnimator *orig = [[UIViewPropertyAnimator alloc] initWithDuration:0.3 curve:UIViewAnimationCurveEaseInOut animations:nil];
+    [orig pauseAnimation];
+    [orig stopAnimation:NO];
+
+    SGRMorphStage *stage = [[SGRMorphStage alloc] initWithContainer:container overlay:overlay barSnapshot:nil barSource:nil presenting:YES];
+    CHECK(stage != nil, "auto-open stage created");
+    SGRMorphAnimator *morph = [[SGRMorphAnimator alloc] initWithStage:stage presenting:YES originalAnimator:orig transitionContext:ctx];
+
+    [morph startAutoOpenInteractive];
+    CHECK(ctx.finishInteractiveCount == 1, "auto-open calls finishInteractiveTransition immediately");
+    CHECK(morph.isRunning == YES && morph.state == UIViewAnimatingStateActive, "auto-open spring running immediately");
+
+    // Subsequent upward scrub/cancel calls from Spotify's pan recognizer must be ignored.
+    [morph setFractionComplete:0.12];
+    [morph setReversed:YES];
+    [morph continueAnimationWithTimingParameters:nil durationFactor:1.0];
+    [morph stopAnimation:NO];
+    CHECK(morph.isReversed == NO, "auto-open ignores setReversed:YES");
+    CHECK(morph.finalized == NO, "auto-open ignores stopAnimation:NO");
+
+    spinRunLoop(0.42);
+    CHECK(morph.finalized == YES, "auto-open finalizes via visual settle");
+    CHECK(stage.tornDown == YES, "auto-open tears down stage");
+    CHECK(overlay.superview == container && overlay.alpha > 0.99, "auto-open leaves overlay visible in container");
+    CHECK(orig.state == UIViewAnimatingStateInactive, "original animator finished at end");
+}
+
 int main(void) {
     @autoreleasepool {
         test_tap_open_single_spring_and_cutoff();
@@ -1465,6 +1504,7 @@ int main(void) {
         test_compact_inline_crop_and_jam_isolation();
         test_cold_open_fallback_and_context_only_completion();
         test_cover_shadow_paused_scale_and_linear_fade_lifecycle();
+        test_auto_open_from_interactive_upward_pull();
     }
     if (gFailures > 0) {
         fprintf(stderr, "ANIMATOR & STAGE TESTS FAILED: %d failure(s)\n", gFailures);

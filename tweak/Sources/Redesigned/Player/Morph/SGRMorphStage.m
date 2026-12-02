@@ -15,7 +15,7 @@
 
 #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
 static UIView *SGRMorphDiagFindById(UIView *root, NSString *ident, NSInteger depth) {
-    if (!root || depth > 14) return nil;
+    if (!root || depth > 64) return nil;
     if ([root.accessibilityIdentifier isEqualToString:ident]) return root;
     for (UIView *sub in root.subviews) {
         UIView *hit = SGRMorphDiagFindById(sub, ident, depth + 1);
@@ -24,16 +24,53 @@ static UIView *SGRMorphDiagFindById(UIView *root, NSString *ident, NSInteger dep
     return nil;
 }
 
+static UIView *SGRMorphDiagFindHeaderButton(UIView *overlay) {
+    if (!overlay) return nil;
+    return SGRMorphDiagFindById(overlay, @"now-playing-minimize-button", 0)
+        ?: SGRMorphDiagFindById(overlay, @"mobile-nowplaying-close-button", 0)
+        ?: SGRMorphDiagFindById(overlay, @"Context menu", 0);
+}
+
+static NSString *SGRMorphDiagShortClass(Class cls) {
+    NSString *name = NSStringFromClass(cls) ?: @"?";
+    if (name.length > 28) name = [name substringFromIndex:name.length - 28];
+    return name;
+}
+
+static NSString *SGRMorphDiagHeaderChain(UIView *overlay, UIView *btn) {
+    if (!overlay || !btn) return @"no-btn";
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    NSInteger hops = 0;
+    for (UIView *v = btn; v && hops < 24; v = v.superview, hops++) {
+        CGRect f = v.frame;
+        BOOL hasT = !CGAffineTransformIsIdentity(v.transform);
+        NSString *vcStr = @"";
+        if ([v.nextResponder isKindOfClass:UIViewController.class]) {
+            UIViewController *vc = (UIViewController *)v.nextResponder;
+            vcStr = [NSString stringWithFormat:@"[VC:%@ addT=%.1f]",
+                     SGRMorphDiagShortClass(vc.class), vc.additionalSafeAreaInsets.top];
+        }
+        [parts addObject:[NSString stringWithFormat:@"%@(y=%.1f,h=%.1f,sT=%.1f,c=%d,r=%.0f%@)%@",
+                          SGRMorphDiagShortClass(v.class), f.origin.y, f.size.height,
+                          v.safeAreaInsets.top, v.clipsToBounds, v.layer.cornerRadius,
+                          hasT ? [NSString stringWithFormat:@",ty=%.1f", v.transform.ty] : @"",
+                          vcStr]];
+        if (v == overlay) break;
+    }
+    return [parts componentsJoinedByString:@" -> "];
+}
+
 static NSString *SGRMorphDiagSummary(UIView *overlay) {
     if (!overlay) return @"overlay=nil";
-    UIView *btn = SGRMorphDiagFindById(overlay, @"now-playing-minimize-button", 0)
-               ?: SGRMorphDiagFindById(overlay, @"mobile-nowplaying-close-button", 0);
+    UIView *btn = SGRMorphDiagFindHeaderButton(overlay);
     CGRect btnRect = btn ? [overlay convertRect:btn.bounds fromView:btn] : CGRectNull;
     NSString *glassInfo = @"none";
     for (UIView *sub in btn.subviews) {
         if ([sub isKindOfClass:UIVisualEffectView.class]) {
             UIVisualEffectView *vev = (UIVisualEffectView *)sub;
-            glassInfo = [NSString stringWithFormat:@"eff=%d,a=%.2f,h=%d", vev.effect != nil, vev.alpha, vev.hidden];
+            glassInfo = [NSString stringWithFormat:@"eff=%d,a=%.2f,h=%d,sz=%.0fx%.0f",
+                         vev.effect != nil, vev.alpha, vev.hidden,
+                         vev.bounds.size.width, vev.bounds.size.height];
             break;
         }
     }
@@ -45,10 +82,17 @@ static NSString *SGRMorphDiagSummary(UIView *overlay) {
                       sv.contentOffset.y, sv.adjustedContentInset.top, sv.contentInset.top];
     }
     CGRect cover = SGRPlayerCoverFrameIn(overlay);
-    return [NSString stringWithFormat:@"ov=%@ safeT=%.1f btnY=%.1f(%@) cover=%@ scroll=(%@)",
+    return [NSString stringWithFormat:@"ov=%@ safeT=%.1f btnId=%@ btnY=%.1f(%@) cover=%@ scroll=(%@)",
             NSStringFromCGRect(overlay.frame), overlay.safeAreaInsets.top,
+            btn.accessibilityIdentifier ?: @"nil",
             CGRectIsNull(btnRect) ? -1.0 : btnRect.origin.y, glassInfo,
             CGRectIsNull(cover) ? @"null" : NSStringFromCGRect(cover), scrollInfo];
+}
+
+void SGRMorphDiagLogPhase(NSString *phase, UIView * _Nullable overlay) {
+    UIView *btn = SGRMorphDiagFindHeaderButton(overlay);
+    SGLog(@"[diag:morph] %@ | %@ | chain: %@",
+          phase, SGRMorphDiagSummary(overlay), SGRMorphDiagHeaderChain(overlay, btn));
 }
 #endif
 
@@ -648,8 +692,15 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
 - (void)disableSheetClipping {
     if (_tornDown) return;
     #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
-    [_sheetView.layer removeAnimationForKey:@"cornerRadius"];
+    for (NSString *key in [_sheetView.layer.animationKeys copy]) {
+        if ([key hasPrefix:@"cornerRadius"]) {
+            [_sheetView.layer removeAnimationForKey:key];
+        }
+    }
     #endif
+    _glassEnabled = NO;
+    _glassView.effect = nil;
+    [_glassView removeFromSuperview];
     _sheetView.clipsToBounds = NO;
     _sheetView.layer.cornerRadius = 0.0;
 }

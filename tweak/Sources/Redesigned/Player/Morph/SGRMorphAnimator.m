@@ -3,6 +3,9 @@
 #import "Redesigned/Player/Morph/SGRMorphSpec.h"
 #import <TargetConditionals.h>
 #import <math.h>
+#if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+#import "Core/SGLog.h"
+#endif
 
 @implementation SGRMorphAnimator {
     SGRMorphStage *_stage;
@@ -12,11 +15,13 @@
     UIViewPropertyAnimator *_sizeAnimator;
     UIViewPropertyAnimator *_positionAnimator;
     UIViewPropertyAnimator *_scrubAnimator;
+    UIViewPropertyAnimator *_backdropFadeAnimator;
     NSMutableArray<UIViewPropertyAnimator *> *_fadeAnimators;
     NSMutableArray<void (^)(UIViewAnimatingPosition)> *_completions;
 
     BOOL _presenting;
     BOOL _interactive;
+    BOOL _autoOpeningInteractive;
     BOOL _reversed;
     BOOL _running;
     UIViewAnimatingState _state;
@@ -62,6 +67,7 @@
 }
 
 - (void)setReversed:(BOOL)reversed {
+    if (_autoOpeningInteractive) return;
     _reversed = reversed;
 }
 
@@ -70,6 +76,7 @@
 }
 
 - (void)setFractionComplete:(CGFloat)fractionComplete {
+    if (_finalized || _autoOpeningInteractive) return;
     CGFloat f = isfinite(fractionComplete) ? fmax(0.0, fmin(1.0, fractionComplete)) : 0.0;
 
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
@@ -125,8 +132,26 @@
     }
 }
 
+- (void)startAutoOpenInteractive {
+    if (_finalized || _state == UIViewAnimatingStateStopped || !_presenting) return;
+    _autoOpeningInteractive = YES;
+    _interactive = NO;
+    _state = UIViewAnimatingStateActive;
+    _running = YES;
+
+    id<UIViewControllerContextTransitioning> ctx = _transitionContext;
+    if (ctx && [ctx respondsToSelector:@selector(finishInteractiveTransition)]) {
+        [ctx finishInteractiveTransition];
+    }
+
+    SGRMorphFrameState s0 = SGRMorphEvaluateOpen(_stage.endpoints, 0.0);
+    s0.glassActive = YES;
+    [_stage applyState:s0];
+    [self _launchOpenSpringFromP:0.0];
+}
+
 - (void)pauseAnimation {
-    if (_finalized || _state == UIViewAnimatingStateStopped) return;
+    if (_finalized || _autoOpeningInteractive || _state == UIViewAnimatingStateStopped) return;
 
     _interactive = YES;
     _state = UIViewAnimatingStateActive;
@@ -251,7 +276,15 @@
                                durationFactor:(CGFloat)durationFactor {
     (void)parameters;
     (void)durationFactor;
-    if (_finalized || _state == UIViewAnimatingStateStopped) return;
+    if (_finalized || _autoOpeningInteractive || _state == UIViewAnimatingStateStopped) return;
+
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    if (!_presenting) {
+        SGRMorphDiagLogPhase([NSString stringWithFormat:@"continueAnim pres=0 rev=%d f=%.2f",
+                              _reversed, _scrubAnimator ? _scrubAnimator.fractionComplete : _fractionComplete],
+                             _stage.overlayView);
+    }
+    #endif
 
     CGFloat p = _scrubAnimator ? _scrubAnimator.fractionComplete : _fractionComplete;
     p = isfinite(p) ? fmax(0.0, fmin(1.0, p)) : 0.0;
@@ -294,6 +327,7 @@
 }
 
 - (void)stopAnimation:(BOOL)withoutFinishing {
+    if (_autoOpeningInteractive && !withoutFinishing) return;
     _generation++;
     [self _stopChildAnimators];
     _running = NO;
@@ -331,15 +365,15 @@
 
 #pragma mark - Private Spring Launchers & Finalization
 
-- (void)_launchLinearAlphaFadeWithDelay:(NSTimeInterval)delay
-                               duration:(NSTimeInterval)duration
-                             animations:(void (^)(void))animations {
-    if (!animations) return;
+- (nullable UIViewPropertyAnimator *)_launchLinearAlphaFadeWithDelay:(NSTimeInterval)delay
+                                                            duration:(NSTimeInterval)duration
+                                                          animations:(void (^)(void))animations {
+    if (!animations) return nil;
     NSTimeInterval d = (isfinite(delay) && delay > 0.0) ? delay : 0.0;
     NSTimeInterval dur = (isfinite(duration) && duration > 0.0) ? duration : 0.0;
     if (dur <= 0.001 && d <= 0.001) {
         animations();
-        return;
+        return nil;
     }
     UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:MAX(0.01, dur)
                                                                               curve:UIViewAnimationCurveLinear
@@ -350,6 +384,7 @@
     } else {
         [anim startAnimation];
     }
+    return anim;
 }
 
 - (void)_launchLinearAlphaFadeOnView:(UIView *)view
@@ -455,9 +490,9 @@
             NSTimeInterval tRevEnd = SGRMorphSpringTimeForProgress(spring, remRev.end);
             NSTimeInterval revDur = fmax(0.03, tRevEnd - tBdEnd);
 
-            [self _launchLinearAlphaFadeWithDelay:tBdStart
-                                         duration:fmax(0.0, tBdEnd - tBdStart)
-                                       animations:^{
+            _backdropFadeAnimator = [self _launchLinearAlphaFadeWithDelay:tBdStart
+                                                                 duration:fmax(0.0, tBdEnd - tBdStart)
+                                                               animations:^{
                 stage.backdropFillView.alpha = 1.0;
                 [stage setRimAlpha:0.0];
             }];
@@ -466,9 +501,16 @@
                            dispatch_get_main_queue(), ^{
                 __strong typeof(self) s = weakSelf;
                 if (!s || s->_generation != gen || s->_finalized) return;
+                if (s->_backdropFadeAnimator) {
+                    [s->_backdropFadeAnimator stopAnimation:YES];
+                    [s->_fadeAnimators removeObject:s->_backdropFadeAnimator];
+                    s->_backdropFadeAnimator = nil;
+                }
                 SGRMorphStage *st = s->_stage;
                 [UIView performWithoutAnimation:^{
-                    [st setGlassEnabled:NO];
+                    [st disableSheetClipping];
+                    st.backdropFillView.alpha = 1.0;
+                    [st setRimAlpha:0.0];
                     st.playerContentView.alpha = 1.0;
                 }];
                 [s _launchLinearAlphaFadeOnView:st.backdropFillView
@@ -477,19 +519,19 @@
                                        duration:revDur];
             });
 
+            #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((tBdEnd + revDur) * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
                 __strong typeof(self) s = weakSelf;
                 if (!s || s->_generation != gen || s->_finalized) return;
-                [UIView performWithoutAnimation:^{
-                    [s->_stage disableSheetClipping];
-                }];
+                SGRMorphDiagLogPhase(@"mid-open(post-unveil)", s->_stage.overlayView);
             });
+            #endif
         } else {
             SGRMorphWindow remRev = SGRMorphRemainingOpenWindow(revW, fromP);
             NSTimeInterval revDur = (fromP >= revW.end) ? 0.0 : SGRMorphSpringTimeForProgress(spring, remRev.end);
             [UIView performWithoutAnimation:^{
-                [stage setGlassEnabled:NO];
+                [stage disableSheetClipping];
                 [stage setRimAlpha:0.0];
                 stage.playerContentView.alpha = 1.0;
             }];
@@ -498,21 +540,6 @@
                                            toAlpha:0.0
                                              delay:0.0
                                           duration:fmax(0.03, revDur)];
-            }
-            NSTimeInterval clipDelay = (stage.backdropFillView.alpha > 0.001) ? fmax(0.03, revDur) : 0.0;
-            if (clipDelay > 0.001) {
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(clipDelay * NSEC_PER_SEC)),
-                               dispatch_get_main_queue(), ^{
-                    __strong typeof(self) s = weakSelf;
-                    if (!s || s->_generation != gen || s->_finalized) return;
-                    [UIView performWithoutAnimation:^{
-                        [s->_stage disableSheetClipping];
-                    }];
-                });
-            } else {
-                [UIView performWithoutAnimation:^{
-                    [stage disableSheetClipping];
-                }];
             }
         }
     } else {
@@ -744,6 +771,7 @@
         [_scrubAnimator stopAnimation:YES];
         _scrubAnimator = nil;
     }
+    _backdropFadeAnimator = nil;
     if (_fadeAnimators.count > 0) {
         NSArray<UIViewPropertyAnimator *> *fades = [_fadeAnimators copy];
         [_fadeAnimators removeAllObjects];
@@ -761,6 +789,9 @@
     _state = UIViewAnimatingStateInactive;
     _fractionComplete = completed ? 1.0 : 0.0;
 
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    UIView *diagOverlay = _stage.overlayView;
+    #endif
     [self _stopChildAnimators];
     [_stage tearDownCompleted:completed presenting:_presenting];
 
@@ -776,6 +807,12 @@
     _originalAnimator = nil;
     _transitionContext = nil;
 
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    if (!_presenting) {
+        SGRMorphDiagLogPhase([NSString stringWithFormat:@"pre-origFinish pres=0 comp=%d", completed], diagOverlay);
+    }
+    #endif
+
     if (orig) {
         if (orig.state == UIViewAnimatingStateActive) {
             [orig stopAnimation:NO];
@@ -788,6 +825,12 @@
     } else if (ctx) {
         [ctx completeTransition:completed];
     }
+
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    if (!_presenting) {
+        SGRMorphDiagLogPhase([NSString stringWithFormat:@"post-origFinish pres=0 comp=%d", completed], diagOverlay);
+    }
+    #endif
 }
 
 @end

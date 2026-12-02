@@ -33,7 +33,7 @@ static inline CGFloat SGRMorphSmoothstep(CGFloat from, CGFloat to, CGFloat x) {
 #pragma mark - Phase Windows
 
 SGRMorphWindow SGRMorphOpenBarWindow(void) {
-    return (SGRMorphWindow){ 0.06, 0.75 };
+    return (SGRMorphWindow){ 0.04, 0.40 };
 }
 
 SGRMorphWindow SGRMorphOpenBackdropWindow(void) {

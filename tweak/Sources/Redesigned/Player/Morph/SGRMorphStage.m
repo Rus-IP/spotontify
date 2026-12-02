@@ -3,12 +3,54 @@
 #import <TargetConditionals.h>
 #import <math.h>
 #import "Core/SGGlass.h"
+#if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+#import "Core/SGLog.h"
+#endif
 #import "Redesigned/Player/Player.h"
 #import "Redesigned/NowPlayingBar/NowPlayingBar.h"
 #import "Redesigned/Navbar/Navbar.h"
 #import "Redesigned/Kit/SGRField.h"
 #import "Redesigned/Kit/SGRBridges.h"
 #import "Redesigned/Kit/SGRTokens.h"
+
+#if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+static UIView *SGRMorphDiagFindById(UIView *root, NSString *ident, NSInteger depth) {
+    if (!root || depth > 14) return nil;
+    if ([root.accessibilityIdentifier isEqualToString:ident]) return root;
+    for (UIView *sub in root.subviews) {
+        UIView *hit = SGRMorphDiagFindById(sub, ident, depth + 1);
+        if (hit) return hit;
+    }
+    return nil;
+}
+
+static NSString *SGRMorphDiagSummary(UIView *overlay) {
+    if (!overlay) return @"overlay=nil";
+    UIView *btn = SGRMorphDiagFindById(overlay, @"now-playing-minimize-button", 0)
+               ?: SGRMorphDiagFindById(overlay, @"mobile-nowplaying-close-button", 0);
+    CGRect btnRect = btn ? [overlay convertRect:btn.bounds fromView:btn] : CGRectNull;
+    NSString *glassInfo = @"none";
+    for (UIView *sub in btn.subviews) {
+        if ([sub isKindOfClass:UIVisualEffectView.class]) {
+            UIVisualEffectView *vev = (UIVisualEffectView *)sub;
+            glassInfo = [NSString stringWithFormat:@"eff=%d,a=%.2f,h=%d", vev.effect != nil, vev.alpha, vev.hidden];
+            break;
+        }
+    }
+    UIView *scrollRaw = SGRMorphDiagFindById(overlay, @"scrolling_npv_collection_view_accessibility_identifier", 0);
+    NSString *scrollInfo = @"none";
+    if ([scrollRaw isKindOfClass:UIScrollView.class]) {
+        UIScrollView *sv = (UIScrollView *)scrollRaw;
+        scrollInfo = [NSString stringWithFormat:@"offY=%.1f,adjTop=%.1f,inTop=%.1f",
+                      sv.contentOffset.y, sv.adjustedContentInset.top, sv.contentInset.top];
+    }
+    CGRect cover = SGRPlayerCoverFrameIn(overlay);
+    return [NSString stringWithFormat:@"ov=%@ safeT=%.1f btnY=%.1f(%@) cover=%@ scroll=(%@)",
+            NSStringFromCGRect(overlay.frame), overlay.safeAreaInsets.top,
+            CGRectIsNull(btnRect) ? -1.0 : btnRect.origin.y, glassInfo,
+            CGRectIsNull(cover) ? @"null" : NSStringFromCGRect(cover), scrollInfo];
+}
+#endif
 
 static CGFloat SGRMorphScreenRadius(void) {
     static CGFloat radius;
@@ -75,16 +117,28 @@ static CGRect SGRMorphScaleRectAroundCenter(CGRect rect, CGFloat scale) {
                       h);
 }
 
+static BOOL sHasCachedCover = NO;
+static CGSize sCachedCoverContainerSize;
+static CGRect sCachedCoverUnscaledRect;
+
+static void SGRMorphUpdateCachedCoverRect(CGRect normalized, CGSize containerSize, CGFloat coverScale) {
+    sHasCachedCover = YES;
+    sCachedCoverContainerSize = containerSize;
+    sCachedCoverUnscaledRect = SGRMorphScaleRectAroundCenter(normalized, 1.0 / coverScale);
+}
+
 static CGRect SGRMorphResolvePlayerCoverRect(UIView *overlay,
                                              CGRect containerBounds,
                                              CGFloat safeAreaTop,
-                                             CGFloat coverScale) {
-    static BOOL sHasCached = NO;
-    static CGSize sCachedContainerSize;
-    static CGRect sCachedUnscaledRect;
+                                             CGFloat coverScale,
+                                             BOOL forceLayout) {
+    if (forceLayout) {
+        [overlay setNeedsLayout];
+        [overlay layoutIfNeeded];
+    }
 
     CGRect measured = SGRPlayerCoverFrameIn(overlay);
-    if (CGRectIsNull(measured) || CGRectIsEmpty(measured)) {
+    if (!forceLayout && (CGRectIsNull(measured) || CGRectIsEmpty(measured))) {
         [overlay setNeedsLayout];
         [overlay layoutIfNeeded];
         measured = SGRPlayerCoverFrameIn(overlay);
@@ -94,16 +148,14 @@ static CGRect SGRMorphResolvePlayerCoverRect(UIView *overlay,
         CGRect normalized = CGRectOffset(measured,
                                          containerBounds.origin.x - overlay.bounds.origin.x,
                                          containerBounds.origin.y - overlay.bounds.origin.y);
-        sHasCached = YES;
-        sCachedContainerSize = containerBounds.size;
-        sCachedUnscaledRect = SGRMorphScaleRectAroundCenter(normalized, 1.0 / coverScale);
+        SGRMorphUpdateCachedCoverRect(normalized, containerBounds.size, coverScale);
         return normalized;
     }
 
-    if (sHasCached &&
-        fabs(sCachedContainerSize.width - containerBounds.size.width) < 1.0 &&
-        fabs(sCachedContainerSize.height - containerBounds.size.height) < 1.0) {
-        return SGRMorphScaleRectAroundCenter(sCachedUnscaledRect, coverScale);
+    if (sHasCachedCover &&
+        fabs(sCachedCoverContainerSize.width - containerBounds.size.width) < 1.0 &&
+        fabs(sCachedCoverContainerSize.height - containerBounds.size.height) < 1.0) {
+        return SGRMorphScaleRectAroundCenter(sCachedCoverUnscaledRect, coverScale);
     }
 
     return SGRMorphFallbackPlayerCoverRect(containerBounds, safeAreaTop, coverScale);
@@ -137,6 +189,7 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     UIViewAutoresizing _originalOverlayAutoresizingMask;
     BOOL _glassEnabled;
     BOOL _hasBarArtwork;
+    BOOL _hidRealCover;
 }
 
 - (nullable instancetype)initWithContainer:(UIView *)container
@@ -172,21 +225,39 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     CGFloat coverScale = SGRPlayerCoverScale();
     if (!isfinite(coverScale) || coverScale <= 0.0) coverScale = 1.0;
 
-    // Position overlay at containerBounds (y = 0) before layoutIfNeeded so safeAreaInsets.top
-    // is active during cold-open cover measurement.
-    _originalOverlayBgColor = CGColorRetain(overlay.layer.backgroundColor);
-    _originalOverlayAutoresizingMask = overlay.autoresizingMask;
-    overlay.autoresizingMask = UIViewAutoresizingNone;
-    overlay.frame = containerBounds;
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    NSString *diagBefore = SGRMorphDiagSummary(overlay);
+    UIView *closeOverlaySnapshot = (!presenting && overlay.window != nil)
+        ? [overlay snapshotViewAfterScreenUpdates:NO]
+        : nil;
+    _usesOverlaySnapshot = (closeOverlaySnapshot != nil);
+    #else
+    UIView *closeOverlaySnapshot = nil;
+    _usesOverlaySnapshot = NO;
+    #endif
+
+    if (!_usesOverlaySnapshot) {
+        // Position overlay at containerBounds (y = 0) before layoutIfNeeded so safeAreaInsets.top
+        // is active during cover measurement.
+        _originalOverlayBgColor = CGColorRetain(overlay.layer.backgroundColor);
+        _originalOverlayAutoresizingMask = overlay.autoresizingMask;
+        overlay.autoresizingMask = UIViewAutoresizingNone;
+        overlay.frame = containerBounds;
+    }
 
     CGFloat safeTop = container.safeAreaInsets.top;
-    CGRect playerCoverRect = SGRMorphResolvePlayerCoverRect(overlay, containerBounds, safeTop, coverScale);
+    // On open, always force a layout pass while overlay is still in container at containerBounds
+    // so warm opens never measure a stale pre-layout cover rect.
+    CGRect playerCoverRect = SGRMorphResolvePlayerCoverRect(overlay, containerBounds, safeTop, coverScale, presenting);
 
     #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
-    if (!SGRPlayerField()) {
+    if (!presenting && !SGRPlayerField() && !_usesOverlaySnapshot) {
         [overlay setNeedsLayout];
         [overlay layoutIfNeeded];
     }
+    SGLog(@"[diag:morph] stage init pres=%d snap=%d safeT=%.1f resolvedCover=%@ | before: %@ | after: %@",
+          presenting, _usesOverlaySnapshot, safeTop, NSStringFromCGRect(playerCoverRect),
+          diagBefore, SGRMorphDiagSummary(overlay));
     #endif
 
     CGFloat stripHeight = SGRNowPlayingStripHeight();
@@ -272,13 +343,15 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     _rimView.layer.cornerRadius = _sheetView.layer.cornerRadius;
     [_glassView.contentView addSubview:_rimView];
 
-    // 3b. Opaque backdrop bridge in front of glassView (clipped by _sheetView).
+    // 3b. Opaque backdrop bridge (clipped by _sheetView).
+    // On open, _backdropFillView sits ABOVE overlay so overlay can switch to alpha=1.0 behind it
+    // and be unveiled by fading _backdropFillView 1->0 (never alpha-fading overlay's UIGlassEffect).
+    _backdropAboveOverlay = presenting;
     _backdropFillView = [[UIView alloc] initWithFrame:_sheetView.bounds];
     _backdropFillView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _backdropFillView.clipsToBounds = YES;
     _backdropFillView.userInteractionEnabled = NO;
     _backdropFillView.backgroundColor = fillColor;
-    [_sheetView addSubview:_backdropFillView];
 
     #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
     UIView *backdropProxy = nil;
@@ -327,12 +400,74 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     }
     #endif
 
-    // 3c. Full-screen player overlay temporarily reparented at unscaled 1.0x, top-anchored at {0, 0}.
-    overlay.layer.backgroundColor = NULL;
-    overlay.layer.sublayerTransform = CATransform3DIdentity;
-    overlay.layer.mask = nil;
-    overlay.frame = (CGRect){ CGPointZero, containerBounds.size };
-    [_sheetView addSubview:overlay];
+    // 3c. Player content inside _sheetView:
+    // - On close with snapshot: host a snapshot (preserving live iOS 26 button glass) while leaving
+    //   the real overlay untouched in container so interactive drag-down never shifts safeAreaInsets
+    //   or reparents an active NPVScrollViewController pan gesture.
+    // - On open (or fallback): reparent overlay at unscaled 1.0x, top-anchored at {0, 0}.
+    if (_usesOverlaySnapshot && closeOverlaySnapshot) {
+        [_sheetView addSubview:_backdropFillView];
+
+        UIView *closeHolder = [[UIView alloc] initWithFrame:(CGRect){ CGPointZero, containerBounds.size }];
+        closeHolder.backgroundColor = UIColor.clearColor;
+        closeHolder.clipsToBounds = NO;
+        closeHolder.autoresizingMask = UIViewAutoresizingNone;
+        closeHolder.userInteractionEnabled = NO;
+
+        closeOverlaySnapshot.frame = closeHolder.bounds;
+        closeOverlaySnapshot.autoresizingMask = UIViewAutoresizingNone;
+        closeOverlaySnapshot.userInteractionEnabled = NO;
+        [closeHolder addSubview:closeOverlaySnapshot];
+
+        #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+        // Patch the static cover region inside the close snapshot with the matching artwork field
+        // slice (without putting a CALayer.mask on the snapshot, which would break its header glass)
+        // so shrinking _coverView leaves no static ghost cover behind it.
+        if (!_endpoints.animatedArtwork && artwork && _hasBarArtwork) {
+            CGRect coverLocal = CGRectOffset(_endpoints.playerCoverRect,
+                                             -containerBounds.origin.x,
+                                             -containerBounds.origin.y);
+            UIView *coverPatch = nil;
+            if (liveField && liveField.window != nil && liveField.bounds.size.width > 1.0 &&
+                [liveField respondsToSelector:@selector(resizableSnapshotViewFromRect:afterScreenUpdates:withCapInsets:)]) {
+                CGRect holeInField = [liveField convertRect:_endpoints.playerCoverRect fromView:container];
+                CGRect clamped = CGRectIntersection(holeInField, liveField.bounds);
+                if (!CGRectIsEmpty(clamped)) {
+                    coverPatch = [liveField resizableSnapshotViewFromRect:clamped
+                                                      afterScreenUpdates:NO
+                                                           withCapInsets:UIEdgeInsetsZero];
+                }
+            }
+            if (!coverPatch) {
+                coverPatch = [[UIView alloc] initWithFrame:coverLocal];
+                coverPatch.backgroundColor = fillColor;
+            }
+            coverPatch.frame = coverLocal;
+            coverPatch.clipsToBounds = YES;
+            coverPatch.layer.cornerCurve = kCACornerCurveContinuous;
+            coverPatch.layer.cornerRadius = _endpoints.playerCoverRadius;
+            coverPatch.userInteractionEnabled = NO;
+            [closeHolder addSubview:coverPatch];
+        }
+        #endif
+
+        _playerContentView = closeHolder;
+        [_sheetView addSubview:closeHolder];
+        overlay.alpha = 0.0;
+    } else {
+        overlay.layer.backgroundColor = NULL;
+        overlay.layer.sublayerTransform = CATransform3DIdentity;
+        overlay.layer.mask = nil;
+        overlay.frame = (CGRect){ CGPointZero, containerBounds.size };
+        _playerContentView = overlay;
+        if (_backdropAboveOverlay) {
+            [_sheetView addSubview:overlay];
+            [_sheetView addSubview:_backdropFillView];
+        } else {
+            [_sheetView addSubview:_backdropFillView];
+            [_sheetView addSubview:overlay];
+        }
+    }
 
     // 3d. Top-pinned mini-player content container cropped strictly to cardRect and horizontally centered.
     CGFloat barOriginX = (_sheetView.bounds.size.width - cardRect.size.width) * 0.5;
@@ -354,7 +489,7 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     }
     [_sheetView addSubview:_barContentView];
 
-    // 3e. Flown artwork image view and matching drop-shadow plate clipped inside sheetView above overlayView.
+    // 3e. Flown artwork image view and matching drop-shadow plate clipped inside sheetView above playerContentView.
     CGSize endCoverSize = _endpoints.playerCoverRect.size;
     CGRect shadowBounds = CGRectMake(0.0, 0.0, fmax(1.0, endCoverSize.width), fmax(1.0, endCoverSize.height));
     _coverShadowView = [[UIView alloc] initWithFrame:shadowBounds];
@@ -378,8 +513,12 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     if (!artwork || !_hasBarArtwork) {
         _coverView.hidden = YES;
         _coverShadowView.hidden = YES;
+    } else if (_usesOverlaySnapshot) {
+        // Close snapshot already carries the real cover's drop shadow around the patched cutout.
+        _coverShadowView.hidden = YES;
     } else {
         SGRPlayerSetCoverHidden(YES);
+        _hidRealCover = YES;
     }
     [_sheetView addSubview:_coverView];
     [_sheetView insertSubview:_coverShadowView belowSubview:_coverView];
@@ -460,17 +599,26 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     [self applySheetFrame:localSheetRect cornerRadius:state.sheetCornerRadius];
 
     _rimView.alpha = fmax(0.0, 1.0 - state.backdropAlpha);
-    _backdropFillView.alpha = state.backdropAlpha;
-
-    _overlayView.alpha = state.playerAlpha;
-    _overlayView.frame = (CGRect){ CGPointZero, _endpoints.containerBounds.size };
+    if (_backdropAboveOverlay) {
+        if (state.backdropAlpha < 0.999) {
+            _backdropFillView.alpha = state.backdropAlpha;
+            _playerContentView.alpha = 0.0;
+        } else {
+            _backdropFillView.alpha = fmax(0.0, 1.0 - state.playerAlpha);
+            _playerContentView.alpha = 1.0;
+        }
+    } else {
+        _backdropFillView.alpha = state.backdropAlpha;
+        _playerContentView.alpha = state.playerAlpha;
+    }
+    _playerContentView.frame = (CGRect){ CGPointZero, _endpoints.containerBounds.size };
 
     _barContentView.alpha = state.barContentAlpha;
     _coverView.frame = state.coverRect;
     _coverView.layer.cornerRadius = state.coverCornerRadius;
     _coverView.alpha = state.coverAlpha;
     [self syncCoverShadowToFrame:state.coverRect];
-    _coverShadowView.alpha = state.coverShadowAlpha;
+    _coverShadowView.alpha = _usesOverlaySnapshot ? 0.0 : state.coverShadowAlpha;
 
     _scrimView.alpha = state.scrimAlpha;
     _jamStripView.alpha = state.jamStripAlpha;
@@ -495,6 +643,44 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     if (_tornDown || _glassEnabled == enabled) return;
     _glassEnabled = enabled;
     _glassView.effect = enabled ? SGGlassEffect() : nil;
+}
+
+- (void)disableSheetClipping {
+    if (_tornDown) return;
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    [_sheetView.layer removeAnimationForKey:@"cornerRadius"];
+    #endif
+    _sheetView.clipsToBounds = NO;
+    _sheetView.layer.cornerRadius = 0.0;
+}
+
+- (BOOL)refreshLiveCoverRectIfNeeded {
+    if (_tornDown || !_overlayView) return NO;
+    CGRect measured = SGRPlayerCoverFrameIn(_overlayView);
+    if (CGRectIsNull(measured) || CGRectIsEmpty(measured)) return NO;
+    CGRect containerBounds = _endpoints.containerBounds;
+    CGRect normalized = CGRectOffset(measured,
+                                     containerBounds.origin.x - _overlayView.bounds.origin.x,
+                                     containerBounds.origin.y - _overlayView.bounds.origin.y);
+    CGRect prev = _endpoints.playerCoverRect;
+    if (fabs(normalized.origin.x - prev.origin.x) <= 0.5 &&
+        fabs(normalized.origin.y - prev.origin.y) <= 0.5 &&
+        fabs(normalized.size.width - prev.size.width) <= 0.5 &&
+        fabs(normalized.size.height - prev.size.height) <= 0.5) {
+        return NO;
+    }
+    _endpoints.playerCoverRect = normalized;
+    SGRMorphUpdateCachedCoverRect(normalized, containerBounds.size, _endpoints.coverScale);
+    CGRect shadowBounds = CGRectMake(0.0, 0.0, fmax(1.0, normalized.size.width), fmax(1.0, normalized.size.height));
+    _coverShadowView.bounds = shadowBounds;
+    _coverShadowView.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:shadowBounds
+                                                                   cornerRadius:_endpoints.playerCoverRadius].CGPath;
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    SGLog(@"[diag:morph] retargeted live cover %@ -> %@ (dy=%.1f)",
+          NSStringFromCGRect(prev), NSStringFromCGRect(normalized),
+          normalized.origin.y - prev.origin.y);
+    #endif
+    return YES;
 }
 
 - (void)setRimAlpha:(CGFloat)alpha {
@@ -640,15 +826,22 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     if (overlay) {
-        overlay.layer.sublayerTransform = CATransform3DIdentity;
-        overlay.layer.mask = nil;
-        overlay.layer.backgroundColor = _originalOverlayBgColor;
-        overlay.autoresizingMask = _originalOverlayAutoresizingMask;
-        if (origSuper && overlay.superview != origSuper) {
-            [origSuper addSubview:overlay];
+        if (_usesOverlaySnapshot) {
+            if (keepVisible && !CGRectEqualToRect(overlay.frame, _endpoints.containerBounds)) {
+                overlay.frame = _endpoints.containerBounds;
+            }
+            overlay.alpha = keepVisible ? 1.0 : 0.0;
+        } else {
+            overlay.layer.sublayerTransform = CATransform3DIdentity;
+            overlay.layer.mask = nil;
+            overlay.layer.backgroundColor = _originalOverlayBgColor;
+            overlay.autoresizingMask = _originalOverlayAutoresizingMask;
+            if (origSuper && overlay.superview != origSuper) {
+                [origSuper addSubview:overlay];
+            }
+            overlay.frame = _endpoints.containerBounds;
+            overlay.alpha = keepVisible ? 1.0 : 0.0;
         }
-        overlay.frame = _endpoints.containerBounds;
-        overlay.alpha = keepVisible ? 1.0 : 0.0;
     }
     CGColorRelease(_originalOverlayBgColor);
     _originalOverlayBgColor = NULL;
@@ -660,7 +853,27 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     [_jamStripView removeFromSuperview];
     [CATransaction commit];
 
-    SGRPlayerSetCoverHidden(NO);
+    if (_hidRealCover) {
+        SGRPlayerSetCoverHidden(NO);
+        _hidRealCover = NO;
+    }
+
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    CGRect plannedCover = _endpoints.playerCoverRect;
+    SGLog(@"[diag:morph] teardown comp=%d pres=%d snap=%d plannedCover=%@ | now: %@",
+          completed, presenting, _usesOverlaySnapshot, NSStringFromCGRect(plannedCover),
+          SGRMorphDiagSummary(overlay));
+    if (keepVisible && overlay) {
+        __weak UIView *weakOverlay = overlay;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            UIView *ov = weakOverlay;
+            if (!ov) return;
+            SGLog(@"[diag:morph] post-teardown(+0.15s) pres=%d plannedCover=%@ | now: %@",
+                  presenting, NSStringFromCGRect(plannedCover), SGRMorphDiagSummary(ov));
+        });
+    }
+    #endif
 }
 
 @end

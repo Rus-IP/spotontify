@@ -25,12 +25,17 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) UIView *coverShadowView;
 @property (nonatomic, readonly) UIImageView *coverView;
 @property (nonatomic, readonly, weak, nullable) UIView *overlayView;
+@property (nonatomic, readonly, nullable) UIView *playerContentView;
+@property (nonatomic, readonly) BOOL backdropAboveOverlay;
+@property (nonatomic, readonly) BOOL usesOverlaySnapshot;
 @property (nonatomic, readonly) BOOL tornDown;
 
 - (void)applyState:(SGRMorphFrameState)state;
 - (void)applySheetFrame:(CGRect)frame cornerRadius:(CGFloat)radius;
 - (void)applyCornerRadius:(CGFloat)radius;
 - (void)setGlassEnabled:(BOOL)enabled;
+- (void)disableSheetClipping;
+- (BOOL)refreshLiveCoverRectIfNeeded;
 - (void)setRimAlpha:(CGFloat)alpha;
 - (void)applySheetSize:(CGSize)size
           cornerRadius:(CGFloat)radius

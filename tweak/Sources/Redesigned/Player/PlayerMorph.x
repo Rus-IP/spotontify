@@ -756,6 +756,9 @@ static void takeOverCompactTransition(id transition, id<UIViewControllerContextT
         [morphAnimator startAnimation];
     }
 
+    SGLog(@"[diag:morph] takeover pres=%d inter=%d ovFrame=%@ ovAlpha=%.2f",
+          presenting, interactive, NSStringFromCGRect(overlay.frame), overlay.alpha);
+
     static NSUInteger logged;
     if (logged++ < 3) {
         SGLog(@"player morph: took over CompactOverlayTransition (%@, %@)",

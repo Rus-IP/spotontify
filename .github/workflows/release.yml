@@ -26,6 +26,8 @@ jobs:
         id: release
 
   build:
+    # Only in the original repository: forks build the IPA with build-ipa.yml when they need it.
+    if: github.repository == 'My-Name-Is-Jeff/vitrine'
     runs-on: macos-latest
     env:
       THEOS: ${{ github.workspace }}/theos

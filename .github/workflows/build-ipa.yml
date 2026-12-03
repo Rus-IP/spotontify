@@ -76,10 +76,38 @@ jobs:
           curl -fsSL "$IPA_URL" -o ipa/spotify.ipa
           case "$(file --mime-type -b ipa/spotify.ipa)" in application/zip|application/x-ios-app) ;; *) echo "::error::Not an IPA"; exit 1 ;; esac
 
+      # An IPA that already carries Vitrine gets it injected a second time, and dyld then refuses to launch
+      # the app ("duplicate linked dylib"), so only a clean decrypted Spotify IPA goes in.
+      - name: Check the input IPA is clean
+        run: |
+          if unzip -l ipa/spotify.ipa | grep -E 'Frameworks/(spotifyglass|SpotifyGlassAppGroups)\.dylib'; then
+            echo "::error::The input IPA already has Vitrine in it. Use a clean decrypted Spotify IPA."
+            exit 1
+          fi
+
       - name: Build release IPA
         env:
           BUNDLE_ID: ${{ secrets.VITRINE_BUNDLE_ID }}
         run: make release
+
+      # Nothing is uploaded or published if any binary links one dylib twice: such an IPA does not launch.
+      - name: Check no dylib is linked twice
+        run: |
+          set -euo pipefail
+          IPA="$(ls out/*.ipa | head -1)"
+          DIR="$RUNNER_TEMP/ipa-check"
+          rm -rf "$DIR" && mkdir -p "$DIR"
+          unzip -q "$IPA" -d "$DIR"
+          bad=0
+          while IFS= read -r -d '' f; do
+            file -b "$f" | grep -q Mach-O || continue
+            dup="$(otool -L "$f" | awk 'NR>1 {print $1}' | sort | uniq -d)"
+            if [ -n "$dup" ]; then
+              echo "::error::${f#$DIR/} links twice: $dup"
+              bad=1
+            fi
+          done < <(find "$DIR/Payload" -type f -perm -u+x -print0)
+          exit $bad
 
       - uses: actions/upload-artifact@v5
         if: inputs.upload_method != 'filebin'

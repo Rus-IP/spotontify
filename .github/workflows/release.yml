@@ -15,6 +15,8 @@ permissions:
 
 jobs:
   release-please:
+    # Only in the original repository: forks are not allowed to open the release PR.
+    if: github.repository == 'My-Name-Is-Jeff/vitrine'
     runs-on: ubuntu-latest
     outputs:
       created: ${{ steps.release.outputs.release_created }}

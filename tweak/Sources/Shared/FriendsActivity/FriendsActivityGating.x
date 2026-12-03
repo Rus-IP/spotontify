@@ -348,8 +348,9 @@ static void applyRingStateToPulseView(UIView *pulseView, BOOL forceRestartAnim) 
         }
     }
 
-    BOOL feedActive = sg_feedHasActiveFriend && homeRingPrefEnabled();
-    BOOL effectiveActive = (!nativeHidden) || feedActive;
+    // With the Home ring switch on, the ring follows the live feed alone: Spotify's own state also lights it
+    // for friends who listened recently but are not playing now (issue #5). Switch off: Spotify's state.
+    BOOL effectiveActive = homeRingPrefEnabled() ? sg_feedHasActiveFriend : !nativeHidden;
 
     if (container && sg_pulseContainerClass && [container isKindOfClass:sg_pulseContainerClass]) {
         BOOL desiredHidden = !effectiveActive;
@@ -524,10 +525,11 @@ didCompleteWithError:(NSError *)error {
     }
     UIView *container = (UIView *)self;
     objc_setAssociatedObject(container, &kNativeHiddenKey, @(hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    BOOL feedActive = sg_feedHasActiveFriend && homeRingPrefEnabled();
-    BOOL effectiveHidden = feedActive ? NO : hidden;
+    BOOL ringOwned = homeRingPrefEnabled();
+    BOOL feedActive = ringOwned && sg_feedHasActiveFriend;
+    BOOL effectiveHidden = ringOwned ? !feedActive : hidden;
     %orig(effectiveHidden);
-    if (feedActive && hidden) {
+    if (ringOwned) {
         // ActiveUsersPulseElementUI clears pulseView.isPulsing immediately after hiding the container;
         // restore our feed-driven pulse state on the next main-queue turn.
         __weak UIView *weakContainer = container;

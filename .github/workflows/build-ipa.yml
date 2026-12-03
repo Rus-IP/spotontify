@@ -17,6 +17,30 @@ on:
         default: macos-15-intel
         type: choice
         options: [macos-15-intel, macos-latest, macos-15]
+      publish:
+        description: "Publish built IPA to personal Feather repo"
+        default: true
+        type: boolean
+      track:
+        description: "Optional track slug (blank = auto: test/combined* -> combined, else branch slug)"
+        required: false
+        default: ""
+        type: string
+      track_title:
+        description: "Optional short card title suffix for Feather"
+        required: false
+        default: ""
+        type: string
+      subtitle:
+        description: "Optional short subtitle for Feather"
+        required: false
+        default: ""
+        type: string
+      notes:
+        description: "Human-readable changelog for this build"
+        required: false
+        default: ""
+        type: string
 
 env:
   THEOS: ${{ github.workspace }}/theos
@@ -50,7 +74,10 @@ jobs:
           curl -fsSL "${{ inputs.ipa_url }}" -o ipa/spotify.ipa
           case "$(file --mime-type -b ipa/spotify.ipa)" in application/zip|application/x-ios-app) ;; *) echo "::error::Not an IPA"; exit 1 ;; esac
 
-      - run: make release
+      - name: Build release IPA
+        env:
+          BUNDLE_ID: ${{ secrets.VITRINE_BUNDLE_ID }}
+        run: make release
 
       - uses: actions/upload-artifact@v5
         if: inputs.upload_method != 'filebin'
@@ -58,6 +85,35 @@ jobs:
           name: vitrine.ipa
           path: out/*.ipa
           if-no-files-found: error
+
+      - name: Publish to Feather repo
+        if: ${{ inputs.publish != false && inputs.upload_method != 'filebin' }}
+        env:
+          GH_TOKEN: ${{ secrets.FEATHER_DISPATCH_TOKEN }}
+          INPUT_TRACK: ${{ inputs.track }}
+          INPUT_TRACK_TITLE: ${{ inputs.track_title }}
+          INPUT_SUBTITLE: ${{ inputs.subtitle }}
+          INPUT_NOTES: ${{ inputs.notes }}
+        run: |
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "FEATHER_DISPATCH_TOKEN secret not set; skipping Feather publish."
+            exit 0
+          fi
+          RAW_VER="$(tr -d '[:space:]' < version.txt 2>/dev/null || true)"
+          VERSION_TAG="${RAW_VER#1.0.0-}"
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          gh workflow run publish.yml -R Rus-IP/feather-repo \
+            -f source_repo="${{ github.repository }}" \
+            -f run_id="${{ github.run_id }}" \
+            -f artifact_name="vitrine.ipa" \
+            -f app="vitrine" \
+            -f short_sha="$SHORT_SHA" \
+            -f track="$INPUT_TRACK" \
+            -f branch="${{ github.ref_name }}" \
+            -f track_title="$INPUT_TRACK_TITLE" \
+            -f subtitle="$INPUT_SUBTITLE" \
+            -f notes="$INPUT_NOTES" \
+            -f version_tag="$VERSION_TAG"
 
       - name: Upload to filebin.net
         if: inputs.upload_method != 'artifacts'

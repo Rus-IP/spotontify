@@ -105,20 +105,28 @@ jobs:
             exit 0
           fi
           RAW_VER="$(tr -d '[:space:]' < version.txt 2>/dev/null || true)"
-          VERSION_TAG="${RAW_VER#1.0.0-}"
-          SHORT_SHA="$(git rev-parse --short HEAD)"
-          gh workflow run publish.yml -R Rus-IP/feather-repo \
-            -f source_repo="$SOURCE_REPO" \
-            -f run_id="$SOURCE_RUN_ID" \
-            -f artifact_name="vitrine.ipa" \
-            -f app="vitrine" \
-            -f short_sha="$SHORT_SHA" \
-            -f track="$INPUT_TRACK" \
-            -f branch="$SOURCE_BRANCH" \
-            -f track_title="$INPUT_TRACK_TITLE" \
-            -f subtitle="$INPUT_SUBTITLE" \
-            -f notes="$INPUT_NOTES" \
-            -f version_tag="$VERSION_TAG"
+          export VERSION_TAG="${RAW_VER#1.0.0-}"
+          export SHORT_SHA="$(git rev-parse --short HEAD)"
+          python3 -c '
+          import json, os
+          payload = {
+              "ref": "main",
+              "inputs": {
+                  "source_repo": os.environ["SOURCE_REPO"],
+                  "run_id": os.environ["SOURCE_RUN_ID"],
+                  "artifact_name": "vitrine.ipa",
+                  "app": "vitrine",
+                  "short_sha": os.environ["SHORT_SHA"],
+                  "track": os.environ.get("INPUT_TRACK", ""),
+                  "branch": os.environ["SOURCE_BRANCH"],
+                  "track_title": os.environ.get("INPUT_TRACK_TITLE", ""),
+                  "subtitle": os.environ.get("INPUT_SUBTITLE", ""),
+                  "notes": os.environ.get("INPUT_NOTES", ""),
+                  "version_tag": os.environ.get("VERSION_TAG", ""),
+              },
+          }
+          print(json.dumps(payload))
+          ' | gh api --method POST repos/Rus-IP/feather-repo/actions/workflows/publish.yml/dispatches --input -
 
       - name: Upload to filebin.net
         if: inputs.upload_method != 'artifacts'

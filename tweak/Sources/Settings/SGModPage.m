@@ -93,6 +93,12 @@ SGModRow *SGPageRow(NSString *title, UIViewController *(^page)(void)) {
     return row;
 }
 
+SGModRow *SGIndexedPageRow(NSString *title, UIViewController *(^page)(void)) {
+    SGModRow *row = SGPageRow(title, page);
+    row.searchChildren = YES;
+    return row;
+}
+
 // The list a choice row opens: the names it was given, each over its note where it has one, a green
 // checkmark against the one set. Picking one writes the index, tells the row, and goes back, where the row
 // it came from reads the new name out and the page it sits on rebuilds around it.
@@ -180,6 +186,7 @@ SGModRow *SGChoiceRow(NSString *title, NSString *subtitle, NSString *key, NSArra
     SGModRow *row = [SGModRow new];
     row.title = title;
     row.subtitle = subtitle;
+    row.searchTerms = choices;
     row.value = ^NSString *{
         NSInteger index = SGInt(key, fallback);
         return index >= 0 && index < (NSInteger)choices.count ? choices[(NSUInteger)index] : choices.firstObject;
@@ -202,6 +209,17 @@ SGModRow *SGSliderRow(NSString *title, NSString *subtitle, double minimum, doubl
     row.number = get;
     row.setNumber = set;
     row.format = format;
+    return row;
+}
+
+SGModRow *SGSegmentRow(NSString *title, NSString *subtitle, NSArray<NSString *> *segments,
+                       NSInteger (^get)(void), void (^set)(NSInteger index)) {
+    SGModRow *row = [SGModRow new];
+    row.title = title;
+    row.subtitle = subtitle;
+    row.segments = segments;
+    row.segmentIndex = get;
+    row.setSegmentIndex = set;
     return row;
 }
 
@@ -527,6 +545,174 @@ static const CGFloat kSliderTop = 12, kSliderGap = 6, kSliderHeight = 28, kSlide
 
 @end
 
+@interface SGModSegmentCell : UITableViewCell
++ (CGFloat)heightFor:(SGModRow *)row width:(CGFloat)width;
+- (void)showRow:(SGModRow *)row;
+- (void)readSegment;
+@end
+
+@implementation SGModSegmentCell {
+    SGModRow *_row;
+    UILabel *_title;
+    UILabel *_subtitle;
+    UIButton *_colorButton;
+    UISegmentedControl *_segmentedControl;
+}
+
+static const CGFloat kSegmentTop = 11, kSegmentSubGap = 3, kSegmentGap = 9, kSegmentHeight = 32, kSegmentBottom = 11;
+static const CGFloat kColorDotSize = 22;
+
+static UIImage *colorDotImage(UIColor *fill, CGFloat side) {
+    return [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(side, side)] imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        [fill setFill];
+        [context fillRect:CGRectMake(0, 0, side, side)];
+    }];
+}
+
++ (CGFloat)heightFor:(SGModRow *)row width:(CGFloat)width {
+    CGFloat contentWidth = width - 32;
+    CGFloat titleW = row.swatch ? (contentWidth - kColorDotSize - 8.0) : contentWidth;
+    CGFloat titleH = SGAccessibilityTextSize()
+        ? ceil([row.title boundingRectWithSize:CGSizeMake(MAX(1, titleW), CGFLOAT_MAX)
+                                       options:NSStringDrawingUsesLineFragmentOrigin
+                                    attributes:@{NSFontAttributeName: SGTitleFont()}
+                                       context:nil].size.height)
+        : ceil(SGTitleFont().lineHeight);
+    CGFloat subH = 0;
+    if (row.subtitle.length > 0) {
+        subH = kSegmentSubGap + SGSliderTextHeight(@"", row.subtitle, contentWidth);
+    }
+    return kSegmentTop + titleH + subH + kSegmentGap + kSegmentHeight + kSegmentBottom;
+}
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)identifier {
+    if (!(self = [super initWithStyle:style reuseIdentifier:identifier])) return nil;
+    self.selectionStyle = UITableViewCellSelectionStyleNone;
+
+    _title = [UILabel new];
+    _title.textColor = UIColor.whiteColor;
+    _title.isAccessibilityElement = NO;
+
+    _subtitle = [UILabel new];
+    _subtitle.textColor = SGGrey();
+    _subtitle.isAccessibilityElement = NO;
+
+    _colorButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    _colorButton.layer.cornerRadius = kColorDotSize / 2.0;
+    _colorButton.layer.masksToBounds = YES;
+    _colorButton.layer.borderWidth = 1.0 / UIScreen.mainScreen.scale;
+    _colorButton.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.35].CGColor;
+    _colorButton.accessibilityLabel = @"Choose color";
+    [_colorButton addTarget:self action:@selector(colorTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    _segmentedControl = [UISegmentedControl new];
+    [_segmentedControl addTarget:self action:@selector(segmentChanged) forControlEvents:UIControlEventValueChanged];
+
+    for (UIView *v in @[_title, _subtitle, _colorButton, _segmentedControl]) {
+        [self.contentView addSubview:v];
+    }
+    return self;
+}
+
+- (void)showRow:(SGModRow *)row {
+    _row = row;
+    _segmentedControl.enabled = YES;
+    _segmentedControl.userInteractionEnabled = YES;
+    _colorButton.enabled = YES;
+    _colorButton.userInteractionEnabled = YES;
+    _title.font = SGTitleFont();
+    _subtitle.font = SGSubtitleFont();
+    _title.text = row.title;
+    _subtitle.text = row.subtitle;
+    _subtitle.hidden = (row.subtitle.length == 0);
+
+    [_segmentedControl removeAllSegments];
+    for (NSUInteger i = 0; i < row.segments.count; i++) {
+        [_segmentedControl insertSegmentWithTitle:row.segments[i] atIndex:i animated:NO];
+    }
+    NSInteger sel = row.segmentIndex ? row.segmentIndex() : 0;
+    if (sel >= 0 && sel < (NSInteger)row.segments.count) {
+        _segmentedControl.selectedSegmentIndex = sel;
+    } else {
+        _segmentedControl.selectedSegmentIndex = UISegmentedControlNoSegment;
+    }
+
+    _segmentedControl.accessibilityLabel = row.title;
+    _segmentedControl.accessibilityHint = row.subtitle;
+
+    _title.numberOfLines = SGAccessibilityTextSize() ? 0 : 1;
+    _subtitle.numberOfLines = 0;
+
+    if (row.swatch) {
+        _colorButton.hidden = NO;
+        [_colorButton setBackgroundImage:colorDotImage(row.swatch(), kColorDotSize) forState:UIControlStateNormal];
+        _colorButton.accessibilityLabel = [NSString stringWithFormat:@"%@ color", row.title];
+    } else {
+        _colorButton.hidden = YES;
+    }
+
+    [self setNeedsLayout];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat width = self.contentView.bounds.size.width;
+    CGFloat side = 16.0;
+    CGFloat contentWidth = width - 2 * side;
+
+    CGFloat y = kSegmentTop;
+    CGFloat lineH = ceil(SGTitleFont().lineHeight);
+
+    if (_row.swatch) {
+        _colorButton.hidden = NO;
+        _colorButton.frame = CGRectMake(width - side - kColorDotSize, y + (lineH - kColorDotSize) / 2.0, kColorDotSize, kColorDotSize);
+        CGFloat titleW = (width - side - kColorDotSize - 8.0) - side;
+        CGFloat titleH = SGAccessibilityTextSize() ? ceil([_title sizeThatFits:CGSizeMake(MAX(1, titleW), CGFLOAT_MAX)].height) : lineH;
+        _title.frame = CGRectMake(side, y, titleW, titleH);
+        y += titleH;
+    } else {
+        _colorButton.hidden = YES;
+        CGFloat titleH = SGAccessibilityTextSize() ? ceil([_title sizeThatFits:CGSizeMake(MAX(1, contentWidth), CGFLOAT_MAX)].height) : lineH;
+        _title.frame = CGRectMake(side, y, contentWidth, titleH);
+        y += titleH;
+    }
+
+    if (_row.subtitle.length > 0) {
+        y += kSegmentSubGap;
+        CGSize subSize = [_subtitle sizeThatFits:CGSizeMake(contentWidth, CGFLOAT_MAX)];
+        _subtitle.frame = CGRectMake(side, y, contentWidth, ceil(subSize.height));
+        y += ceil(subSize.height);
+    }
+
+    y += kSegmentGap;
+    _segmentedControl.frame = CGRectMake(side, y, contentWidth, kSegmentHeight);
+}
+
+- (void)segmentChanged {
+    NSInteger index = _segmentedControl.selectedSegmentIndex;
+    if (_row.setSegmentIndex) _row.setSegmentIndex(index);
+    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+}
+
+- (void)colorTapped {
+    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+    if (_row.colorAction) {
+        _row.colorAction();
+    } else if (_row.action) {
+        _row.action();
+    }
+}
+
+- (void)readSegment {
+    if (!_row.segmentIndex) return;
+    NSInteger sel = _row.segmentIndex();
+    _segmentedControl.selectedSegmentIndex = (sel >= 0 && sel < (NSInteger)_row.segments.count) ? sel : UISegmentedControlNoSegment;
+    if (_row.swatch) {
+        [_colorButton setBackgroundImage:colorDotImage(_row.swatch(), kColorDotSize) forState:UIControlStateNormal];
+    }
+}
+@end
+
 #pragma mark - rows waiting on a switch
 
 // What a disabled control fades to, about the strength of the system's tertiary label.
@@ -565,6 +751,7 @@ static void showWaiting(UITableViewCell *cell, BOOL waiting, NSString *switchTit
     UIView *_footer;
     NSTimer *_ticker;
     BOOL _live;
+    SGModRow *_searchFocus;
     NSIndexPath *_nudgeAfterScroll;   // the switch a waiting row's tap is scrolling to
 }
 
@@ -578,8 +765,48 @@ static void showWaiting(UITableViewCell *cell, BOOL waiting, NSString *switchTit
     // Any row with a value, a test of when it shows, a number or a menu keeps a ticker running: a page row's
     // value can move while the page shows (a download's percentage beside the chevron), a row can come or go
     // by itself (a download that finished brings its Remove row), and a Reset row can move a slider.
-    for (SGModSection *s in sections) for (SGModRow *row in s.rows) _live |= row.value || row.visible || row.number;
+    for (SGModSection *s in sections) for (SGModRow *row in s.rows) _live |= row.value || row.visible || row.number || row.segments.count > 0;
     return self;
+}
+
+- (NSArray<SGModSection *> *)settingsSections { return _sections; }
+
+- (void)replaceSettingsSections:(NSArray<SGModSection *> *)sections {
+    _sections = [sections copy];
+    _shown = [self rowsToShow];
+    _nudgeAfterScroll = nil;
+    [self.tableView reloadData];
+}
+
+- (void)showSearchFocus {
+    SGModRow *row = _searchFocus;
+    _searchFocus = nil;
+    if (!row) return;
+    NSIndexPath *path = [self pathOfRow:row];
+    if (!path) return;
+    UITableView *table = self.tableView;
+    [table layoutIfNeeded];
+    [table scrollToRowAtIndexPath:path atScrollPosition:UITableViewScrollPositionMiddle animated:NO];
+    [table layoutIfNeeded];
+    UITableViewCell *cell = [table cellForRowAtIndexPath:path];
+    if (!cell) return;
+    // Do not invoke didSelectRow or change a setting. A transient overlay points out the actual row.
+    UIView *mark = [[UIView alloc] initWithFrame:cell.contentView.bounds];
+    mark.backgroundColor = [SGGreen() colorWithAlphaComponent:0.14];
+    mark.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    mark.userInteractionEnabled = NO;
+    [cell.contentView addSubview:mark];
+    [UIView animateWithDuration:0.30 delay:0.55 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        mark.alpha = 0;
+    } completion:^(BOOL finished) { [mark removeFromSuperview]; }];
+    UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, cell);
+}
+
+- (void)revealSettingRow:(SGModRow *)row {
+    _searchFocus = row;
+    if (self.isViewLoaded && self.view.window && self.navigationController.topViewController == self) {
+        [self showSearchFocus];
+    }
 }
 
 - (NSArray<NSArray<SGModRow *> *> *)rowsToShow {
@@ -660,26 +887,31 @@ static void showWaiting(UITableViewCell *cell, BOOL waiting, NSString *switchTit
     [self showRowsThen:nil];
 }
 
-// The switch row a row waits on, among this page's rows.
-- (SGModRow *)switchFor:(SGModRow *)row {
+static SGModRow *switchForRow(SGModRow *row, NSArray<SGModSection *> *sections) {
     if (!row.waitsOn) return nil;
-    for (SGModSection *s in _sections) for (SGModRow *other in s.rows) {
-        if (other != row && [other.key isEqualToString:row.waitsOn]) return other;
+    for (SGModSection *section in sections) for (SGModRow *candidate in section.rows) {
+        if (candidate != row && [candidate.key isEqualToString:row.waitsOn]) return candidate;
     }
     return nil;
 }
 
-// Waiting through the switch it waits on too: a row under a switch that itself waits on another (Music Haptics >
-// Everywhere > On the lock screen) is grayed while either is off, not only its own (On the lock screen stayed
-// live with Music Haptics off). A few steps at most, so a loop of rows cannot hang the page.
-- (BOOL)isWaiting:(SGModRow *)row {
+- (SGModRow *)switchFor:(SGModRow *)row {
+    return switchForRow(row, _sections);
+}
+
+// Follow chained switches, with a depth limit for cycles.
+BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
     SGModRow *at = row;
     for (int step = 0; step < 4 && at.waitsOn; step++) {
-        SGModRow *on = [self switchFor:at];
+        SGModRow *on = switchForRow(at, sections);
         if (!SGFlag(at.waitsOn, on.defaultOn)) return YES;
         at = on;
     }
     return NO;
+}
+
+- (BOOL)isWaiting:(SGModRow *)row {
+    return SGModRowIsWaiting(row, _sections);
 }
 
 // Whether `row` waits on `key`, directly or through a switch it waits on.
@@ -772,19 +1004,13 @@ static void showWaiting(UITableViewCell *cell, BOOL waiting, NSString *switchTit
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    SGInsetForBars(self.tableView);
-    SGDressPageBar(self);
+    [self updateSettingsInsets];
 }
 
-// The page is its own table, so the glass Back pinned to it is a subview of what scrolls: it is put back at the
-// top of the screen as the table moves. Only placed: the bar was dressed by the page's passes.
-- (void)scrollViewDidScroll:(UIScrollView *)scrollView {
-    SGPlacePageBar(self);
-}
+- (void)updateSettingsInsets { SGInsetForBars(self.tableView); }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    SGDressPageBar(self);
     // Reloaded whether or not anything ticks: a choice row is showing whatever was picked on the
     // page it opened, which is gone by the time this one comes back, and may bring rows or take them.
     _shown = [self rowsToShow];
@@ -815,16 +1041,7 @@ static void showWaiting(UITableViewCell *cell, BOOL waiting, NSString *switchTit
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
-    // UIKit makes the bar's Back and title once the push has settled.
-    __weak SGModPage *weak = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (weak) SGDressPageBar(weak);
-    });
-}
-
-- (void)viewWillDisappear:(BOOL)animated {
-    [super viewWillDisappear:animated];
-    SGUndressPageBar(self);
+    [self showSearchFocus];
 }
 
 - (void)viewDidDisappear:(BOOL)animated {
@@ -836,6 +1053,10 @@ static void showWaiting(UITableViewCell *cell, BOOL waiting, NSString *switchTit
 - (void)readValues {
     for (UITableViewCell *cell in self.tableView.visibleCells) {
         if (![self.tableView indexPathForCell:cell]) continue;   // a row fading out
+        if ([cell isKindOfClass:SGModSegmentCell.class]) {
+            [(SGModSegmentCell *)cell readSegment];
+            continue;
+        }
         SGModRow *row = [self rowAt:[self.tableView indexPathForCell:cell]];
         if (SGAccessibilityTextSize() && row.value && !row.number
             && [cell.contentConfiguration isKindOfClass:UIListContentConfiguration.class]) {
@@ -880,7 +1101,9 @@ static void showWaiting(UITableViewCell *cell, BOOL waiting, NSString *switchTit
 // A slider row is laid out by hand; every other row sizes itself.
 - (CGFloat)tableView:(UITableView *)table heightForRowAtIndexPath:(NSIndexPath *)path {
     SGModRow *row = [self rowAt:path];
-    return row.number ? [SGModSliderCell heightFor:row width:table.bounds.size.width - table.layoutMargins.left - table.layoutMargins.right] : UITableViewAutomaticDimension;
+    if (row.number) return [SGModSliderCell heightFor:row width:table.bounds.size.width - table.layoutMargins.left - table.layoutMargins.right];
+    if (row.segments.count) return [SGModSegmentCell heightFor:row width:table.bounds.size.width - table.layoutMargins.left - table.layoutMargins.right];
+    return UITableViewAutomaticDimension;
 }
 
 // A section with no row showing has no heading, note or gap: they would sit over no card.
@@ -917,13 +1140,20 @@ static void showWaiting(UITableViewCell *cell, BOOL waiting, NSString *switchTit
         showWaiting(cell, [self isWaiting:row], [self switchFor:row].title);
         return cell;
     }
+    if (row.segments.count) {
+        SGModSegmentCell *cell = [table dequeueReusableCellWithIdentifier:@"segment"] ?: [[SGModSegmentCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"segment"];
+        cell.backgroundColor = SGCardBackground();
+        [cell showRow:row];
+        showWaiting(cell, [self isWaiting:row], [self switchFor:row].title);
+        return cell;
+    }
     // A checked row's cells set their own accessory and traits, which no other row resets.
     UITableViewCell *cell = SGDequeueCell(table, row.checked ? @"checked" : @"row");
     SGFillCell(cell, row.title, row.subtitle, row.color, row.symbol);
     UIListContentConfiguration *content = (UIListContentConfiguration *)cell.contentConfiguration;
     if (SGAccessibilityTextSize() && row.value) content.secondaryText = stackedValue(row);
     if (row.color) content.secondaryTextProperties.color = row.color;
-    BOOL tile = row.symbol && !row.color && self.tiles;
+    BOOL tile = row.symbol && !row.color && (self.tiles || row.forceTile);
     if (tile) content.image = row.tint ? SGTileImageTinted(row.symbol, row.tint) : SGTileImage(row.symbol);
     else if (!row.color) content.image = nil;
     cell.contentConfiguration = content;

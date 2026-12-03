@@ -1,8 +1,6 @@
 #import "Core/SGCore.h"
 #import "Settings/SGPage.h"
 #import "Settings/SGPageStyle.h"
-#import "Settings/SGModPage.h"
-#import "Shared/Flags/Flags.h"
 #import "Shared/Navigation/Links.h"
 #import "FriendsActivity.h"
 #import "FriendsActivityAPI.h"
@@ -16,100 +14,6 @@ static NSCache<NSString *, UIImage *> *avatarCache(void) {
         cache.countLimit = 80;
     });
     return cache;
-}
-
-static int compareFlagKey(const void *key, const void *def) {
-    return strcmp(key, ((const SGFlagDef *)def)->key);
-}
-
-static NSArray<SGModSection *> *knownSections(NSArray<SGModSection *> *sections) {
-    NSMutableArray<SGModSection *> *kept = [NSMutableArray array];
-    for (SGModSection *section in sections) {
-        NSIndexSet *rows = [section.rows indexesOfObjectsPassingTest:^BOOL(SGModRow *row, NSUInteger idx, BOOL *stop) {
-            return !row.flag || bsearch(row.key.UTF8String, SGFlagTable, SGFlagCount, sizeof *SGFlagTable, compareFlagKey);
-        }];
-        if (!rows.count) continue;
-        section.rows = [section.rows objectsAtIndexes:rows];
-        [kept addObject:section];
-    }
-    return kept;
-}
-
-static UIViewController *nativeFlagsPage(void) {
-    NSArray<SGModSection *> *sections = knownSections(@[
-        SGNotedSection(@"Listening Activity (Spotify 9.2.2)", @[
-            SGFlagRow(@"Listening activity enabled", @"ios-listening-activity.listening_activity_enabled"),
-            SGFlagRow(@"Side drawer carousel", @"ios-listening-activity.carousel_enabled"),
-            SGFlagRow(@"Two-row side drawer carousel", @"ios-listening-activity.two_row_side_drawer_carousel_enabled"),
-            SGFlagRow(@"Show play context", @"ios-listening-activity.show_play_context"),
-            SGFlagRow(@"Show 'view others' setting", @"ios-listening-activity.show_view_others_listening_activity_setting"),
-            SGFlagRow(@"Show track row in settings sheet", @"ios-listening-activity.show_track_row_in_settings_sheet"),
-            SGFlagRow(@"Activity sheet preview play", @"ios-listening-activity.activity_sheet_preview_play_enabled"),
-            SGFlagRow(@"Side drawer onboarding", @"ios-listening-activity.show_onboarding_from_side_drawer"),
-            SGFlagRow(@"Side drawer invite first", @"ios-listening-activity.side_drawer_invite_first_enabled"),
-            SGFlagRow(@"Side drawer messaging invite", @"ios-listening-activity.side_drawer_messaging_invite_enabled"),
-            SGFlagRow(@"Visibility indicator", @"ios-listeningactivity-commonflags.visibility_indicator_enabled"),
-        ], @"Forces Spotify's built-in mobile Listening Activity flags. Restart Spotify after changing."),
-        SGSection(@"Messages (Campfire) & Profile", @[
-            SGFlagRow(@"Campfire (Messages) enabled", @"ios-campfire-properties-impl.campfire_feature_enabled"),
-            SGFlagRow(@"Nav header listening activity", @"ios-campfire-properties-impl.nav_header_listening_activity_enabled"),
-            SGFlagRow(@"Listening activity prompt", @"ios-campfire-properties-impl.listening_activity_prompt_enabled"),
-            SGFlagRow(@"Add friend social graph", @"ios-campfire-addfriendspage-impl.listening_activity_add_friend_social_graph_enabled"),
-            SGKillRow(@"Unhide profile friends features", @"ios-feature-profile.hide_friends_features"),
-            SGFlagRow(@"Add friend button on profile", @"ios-feature-profile.add_friend_button_enabled"),
-        ]),
-        SGNotedSection(@"ProductState Overrides (Experimental)", @[
-            SGOptionRow(@"Force Campfire (\"ENABLED\")", @"Overrides SPTCoreProductState[campfire] = ENABLED", SGKeyForceCampfireProductState),
-            SGOptionRow(@"Force Listening Activity PS", @"Overrides Spotify.Feature.ListeningActivity (ALLOWED protobuf) + listening-activity keys", SGKeyForceListeningActivityProductState),
-        ], @"Bypasses Spotify's server-side ProductState gates checked by CampfireFeatureAvailabilityImpl and ListeningActivity. Restart Spotify after changing."),
-        SGSection(nil, @[
-            SGWithSymbol(SGActionRow(@"Restart Spotify", @"Apply flag overrides now", ^{
-                SGRestartSpotify();
-            }), @"arrow.clockwise"),
-        ]),
-    ]);
-    return [[SGModPage alloc] initWithTitle:@"Native Activity Flags"
-                                      intro:@"Spike controls for Spotify's built-in Listening Activity & Messages flags. Changes apply after restart."
-                                   sections:sections
-                                     footer:nil];
-}
-
-static UIViewController *nativeURIsPage(void) {
-    NSArray<NSArray<NSString *> *> *targets = @[
-        @[@"Listening Activity Settings", @"spotify:listening-activity:settings"],
-        @[@"Listening Activity Audience", @"spotify:listening-activity:audiencesetting"],
-        @[@"Listening Activity Onboarding", @"spotify:listening-activity:onboarding"],
-        @[@"Messages (Chat List)", @"spotify:chat-list"],
-        @[@"Messages Add Friends", @"spotify:chat-add-friends"],
-        @[@"Carousel (UBI-only in 9.2.2)", @"spotify:listeningactivity:carousel"],
-        @[@"Shared Activity (UBI-only in 9.2.2)", @"spotify:listeningactivity:sharedactivity"],
-    ];
-    NSMutableArray<SGModRow *> *rows = [NSMutableArray array];
-    for (NSArray<NSString *> *entry in targets) {
-        NSString *label = entry[0];
-        NSString *uriString = entry[1];
-        NSURL *url = [NSURL URLWithString:uriString];
-        NSString *via = nil;
-        SGLinkRoute route = SGSpotifyURIRoute(url, &via);
-        NSString *routeLabel = route == SGLinkRouteOpens ? @"Opens" : (route == SGLinkRouteNone ? @"No route" : @"Unknown");
-        NSString *subtitle = via.length ? [NSString stringWithFormat:@"%@ (%@)", uriString, via] : uriString;
-        SGModRow *row = SGStatActionRow(label, subtitle, ^NSString *{ return routeLabel; }, ^{
-            BOOL opened = SGOpenSpotifyURI(url);
-            if (!opened) {
-                UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Could not open URI"
-                                                                               message:uriString
-                                                                        preferredStyle:UIAlertControllerStyleAlert];
-                [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
-                SGPresentDark(alert);
-                [SGTopController() presentViewController:alert animated:YES completion:nil];
-            }
-        });
-        [rows addObject:row];
-    }
-    return [[SGModPage alloc] initWithTitle:@"Native Activity URIs"
-                                      intro:@"Checks which built-in Spotify Listening Activity / Messages URIs have active handlers on this build."
-                                   sections:@[SGSection(@"Registered Routes", rows)]
-                                     footer:nil];
 }
 
 #pragma mark - Friend Cell
@@ -317,15 +221,25 @@ static UIViewController *nativeURIsPage(void) {
     if (section == 0) {
         return _result.items.count > 0 ? (NSInteger)_result.items.count : 1;
     }
-    return 4;
+    return 3;
 }
 
 - (UIView *)tableView:(UITableView *)tableView viewForHeaderInSection:(NSInteger)section {
-    return SGSectionHeader(tableView, section == 0 ? @"RECENT & NOW PLAYING" : @"SPIKE DIAGNOSTICS & NATIVE 9.2.2");
+    return SGSectionHeader(tableView, section == 0 ? @"RECENT & NOW PLAYING" : @"LISTENING ACTIVITY");
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
     return SGSectionHeaderHeight();
+}
+
+- (UIView *)tableView:(UITableView *)tableView viewForFooterInSection:(NSInteger)section {
+    if (section != 1) return nil;
+    return SGSectionFooter(tableView, @"Listening Activity unlocks Spotify's native Side Drawer carousel and friend sheets after restarting Spotify. Home avatar ring lights up Spotify's pulse indicator on Home whenever a followed friend is listening now.");
+}
+
+- (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section {
+    if (section != 1) return CGFLOAT_MIN;
+    return SGSectionFooterHeight(tableView, @"Listening Activity unlocks Spotify's native Side Drawer carousel and friend sheets after restarting Spotify. Home avatar ring lights up Spotify's pulse indicator on Home whenever a followed friend is listening now.");
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -338,39 +252,54 @@ static UIViewController *nativeURIsPage(void) {
     UITableViewCell *cell = SGDequeueCell(tableView, @"info");
     cell.accessoryView = nil;
     cell.accessoryType = UITableViewCellAccessoryNone;
+    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
 
     if (indexPath.section == 0) {
         if (_loading && !_result) {
-            SGFillCell(cell, @"Checking friends activity…", @"Querying listening-activity/v1/feed via live spclient headers", nil, @"person.2");
+            SGFillCell(cell, @"Checking friends activity…", @"Pulling recent listening activity", nil, @"person.2");
         } else if (_result && _result.statusCode == 200) {
-            SGFillCell(cell, @"No recent friend activity", @"Endpoint returned HTTP 200 with 0 friends (tap Probe below for full report)", nil, @"person.2.slash");
+            SGFillCell(cell, @"No recent friend activity", @"Pull to refresh once your friends start listening", nil, @"person.2.slash");
         } else {
-            NSString *sub = _result.errorText ?: @"Pull to refresh to run the probe again.";
+            NSString *sub = _result.errorText ?: @"Pull to refresh to try again.";
             SGFillCell(cell, @"Activity feed unavailable", sub, SGRed(), @"exclamationmark.triangle.fill");
         }
         return cell;
     }
 
     if (indexPath.row == 0) {
-        NSString *sub = _loading
-            ? @"Probing…"
-            : (_result
-                ? [NSString stringWithFormat:@"HTTP %ld (%@) · %lu friends · Tap for full report",
-                   (long)_result.statusCode, _result.strategy ?: @"none", (unsigned long)_result.items.count]
-                : @"Tap to run probe");
-        SGFillCell(cell, @"Buddy List API Probe", sub, nil, @"antenna.radiowaves.left.and.right");
-        cell.accessoryView = SGChevronView();
+        SGFillCell(cell, @"Listening Activity", @"Side drawer carousel and friend details", nil, @"person.2.wave.2");
+        UISwitch *toggle = [UISwitch new];
+        toggle.onTintColor = SGGreen();
+        toggle.on = SGFlag(SGKeyListeningActivity, NO);
+        [toggle addTarget:self action:@selector(listeningActivityToggled:) forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = toggle;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
     } else if (indexPath.row == 1) {
-        SGFillCell(cell, @"ProductState & Flags Report", @"Inspect live ProductState gates & flag reads (also in Console.app)", nil, @"doc.text.magnifyingglass");
-        cell.accessoryView = SGChevronView();
-    } else if (indexPath.row == 2) {
-        SGFillCell(cell, @"Native 9.2.2 Activity Flags", @"Toggle built-in Listening Activity, Campfire & ProductState overrides", nil, @"flag.fill");
-        cell.accessoryView = SGChevronView();
+        BOOL parentOn = SGFlag(SGKeyListeningActivity, NO);
+        SGFillCell(cell, @"Home avatar ring", @"Pulse ring on Home when a friend is listening", nil, @"circle.dotted.circle");
+        UISwitch *toggle = [UISwitch new];
+        toggle.onTintColor = SGGreen();
+        toggle.on = SGFlag(SGKeyListeningActivityHomeRing, YES);
+        toggle.enabled = parentOn;
+        [toggle addTarget:self action:@selector(homeRingToggled:) forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = toggle;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
     } else {
-        SGFillCell(cell, @"Test Native Activity URIs", @"Probe and open Spotify's built-in Listening Activity routes", nil, @"link");
+        SGFillCell(cell, @"Spotify Activity Settings", @"Manage sharing and who can see your activity", nil, @"gearshape");
         cell.accessoryView = SGChevronView();
     }
     return cell;
+}
+
+- (void)listeningActivityToggled:(UISwitch *)toggle {
+    SGSetEnabled(SGKeyListeningActivity, toggle.isOn);
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:1] withRowAnimation:UITableViewRowAnimationNone];
+    SGOfferRestart(@"Restart Spotify to apply the Listening Activity change.");
+}
+
+- (void)homeRingToggled:(UISwitch *)toggle {
+    SGSetEnabled(SGKeyListeningActivityHomeRing, toggle.isOn);
+    SGFriendsActivityNotifyRingSettingChanged();
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -385,14 +314,8 @@ static UIViewController *nativeURIsPage(void) {
         return;
     }
 
-    if (indexPath.row == 0) {
-        [self showDiagnosticsAlert];
-    } else if (indexPath.row == 1) {
-        [self showGatingReportAlert];
-    } else if (indexPath.row == 2) {
-        SGShowPage(self, nativeFlagsPage());
-    } else {
-        SGShowPage(self, nativeURIsPage());
+    if (indexPath.row == 2) {
+        SGOpenSpotifyURI([NSURL URLWithString:@"spotify:listening-activity:settings"]);
     }
 }
 
@@ -437,39 +360,6 @@ static UIViewController *nativeURIsPage(void) {
     }
     SGPresentDark(sheet);
     [self presentViewController:sheet animated:YES completion:nil];
-}
-
-- (void)showDiagnosticsAlert {
-    NSString *report = _result.diagnostics.length ? _result.diagnostics : @"No probe result yet. Pull to refresh.";
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Friends Activity Probe"
-                                                                   message:report
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Copy Report" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        UIPasteboard.generalPasteboard.string = report;
-    }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Retry" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        [self reloadFeed];
-    }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
-    SGPresentDark(alert);
-    [self presentViewController:alert animated:YES completion:nil];
-}
-
-- (void)showGatingReportAlert {
-    NSString *report = SGFriendsGatingDiagnosticsReport();
-    SGFriendsGatingLogToConsole();
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"ProductState & Flags Report"
-                                                                   message:report
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Copy Report" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        UIPasteboard.generalPasteboard.string = report;
-    }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Log to Console" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        SGFriendsGatingLogToConsole();
-    }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
-    SGPresentDark(alert);
-    [self presentViewController:alert animated:YES completion:nil];
 }
 
 @end

@@ -1,6 +1,7 @@
 #import "Core/SGCore.h"
 #import "Shared/Lyrics/Lyrics.h"
 #import "FriendsActivityAPI.h"
+#import "FriendsActivityGating.h"
 
 static NSString *const kListeningActivityFeedURL = @"https://spclient.wg.spotify.com/listening-activity/v1/feed";
 static NSString *const kBuddyListURL = @"https://spclient.wg.spotify.com/presence-view/v1/buddylist";
@@ -200,6 +201,34 @@ static void sortActivityItems(NSMutableArray<SGFriendActivityItem *> *items) {
 }
 
 #pragma mark - Response Parsers
+
+static BOOL feedJSONHasActiveListener(NSDictionary *json) {
+    NSArray *rawEntities = asArray(json[@"entities"]);
+    for (id entry in rawEntities) {
+        NSDictionary *wrapper = asDict(entry);
+        if (!wrapper) continue;
+        NSDictionary *entity = asDict(wrapper[@"userEntity"])
+            ?: asDict(wrapper[@"followEntity"])
+            ?: asDict(wrapper[@"user_entity"])
+            ?: asDict(wrapper[@"follow_entity"]);
+        if (entity) {
+            NSDictionary *activity = asDict(entity[@"activity"]);
+            id playingVal = activity[@"isPlaying"] ?: activity[@"is_playing"];
+            if ([playingVal isKindOfClass:NSNumber.class] && [(NSNumber *)playingVal boolValue]) return YES;
+        }
+        NSDictionary *group = asDict(wrapper[@"groupEntity"]) ?: asDict(wrapper[@"group_entity"]);
+        if (group) {
+            NSArray *members = asArray(group[@"members"]);
+            for (id m in members) {
+                NSDictionary *member = asDict(m);
+                NSDictionary *activity = asDict(member[@"activity"]);
+                id playingVal = activity[@"isPlaying"] ?: activity[@"is_playing"];
+                if ([playingVal isKindOfClass:NSNumber.class] && [(NSNumber *)playingVal boolValue]) return YES;
+            }
+        }
+    }
+    return NO;
+}
 
 static NSArray<SGFriendActivityItem *> *parseListeningActivityFeed(NSDictionary *json) {
     NSArray *rawEntities = asArray(json[@"entities"]);
@@ -683,6 +712,10 @@ static NSDictionary<NSString *, NSString *> *buildHeaders(NSDictionary<NSString 
             [self.logLines addObject:line];
             SGLog(@"friends-activity: %@", line);
 
+            if (status == 200 && step.isListeningActivity && dict) {
+                SGFriendsActivityUpdateLiveState(feedJSONHasActiveListener(dict));
+            }
+
             if (status == 200 && items.count > 0) {
                 if (step.isListeningActivity) {
                     enrichListeningActivityItems(items, self.capturedHeaders, self.logLines, ^{
@@ -761,5 +794,41 @@ void SGFriendsActivityFetch(void (^completion)(SGFriendsActivityResult *result))
         [runner.logLines addObject:[NSString stringWithFormat:@"Captured header names: [%@]", [names componentsJoinedByString:@", "]]];
         runner.capturedHeaders = headers;
         [runner runNext];
+    });
+}
+
+void SGFriendsActivityCheckLivePlaying(void (^completion)(BOOL ok, BOOL anyPlaying)) {
+    NSCAssert(NSThread.isMainThread, @"SGFriendsActivityCheckLivePlaying must be called on main");
+    __block BOOL done = NO;
+    void (^finish)(BOOL, BOOL) = ^(BOOL ok, BOOL anyPlaying) {
+        if (done) return;
+        done = YES;
+        if (completion) completion(ok, anyPlaying);
+    };
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        finish(NO, NO);
+    });
+
+    SGSpclientHeaders(^(NSDictionary<NSString *, NSString *> *headers) {
+        if (done) return;
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:kListeningActivityFeedURL]];
+        req.HTTPMethod = @"POST";
+        req.timeoutInterval = 10;
+        req.allHTTPHeaderFields = buildHeaders(headers, @"full", YES);
+        req.HTTPBody = [@"{\"unused\":true,\"resultLimit\":100}" dataUsingEncoding:NSUTF8StringEncoding];
+        [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+            NSHTTPURLResponse *http = [response isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)response : nil;
+            BOOL ok = (!error && http.statusCode == 200 && data.length > 0 && data.length <= 2 * 1024 * 1024);
+            BOOL anyPlaying = NO;
+            if (ok) {
+                NSDictionary *dict = asDict([NSJSONSerialization JSONObjectWithData:data options:0 error:nil]);
+                if (dict) anyPlaying = feedJSONHasActiveListener(dict);
+                else ok = NO;
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                finish(ok, anyPlaying);
+            });
+        }] resume];
     });
 }

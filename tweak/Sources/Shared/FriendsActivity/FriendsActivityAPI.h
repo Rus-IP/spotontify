@@ -28,7 +28,10 @@
 @property (nonatomic, copy) NSString *errorText;
 @end
 
-// Fetches Spotify's live Friend Activity feed (POST /listening-activity/v1/feed, plus fallback
-// probes if empty/rejected) via SGSpclientHeaders and resolves user/track/context metadata.
-// Main queue callback. Captured tokens are never logged or included in diagnostics.
+// Fetches Spotify's live Friend Activity feed (POST /listening-activity/v1/feed) via
+// SGSpclientHeaders and resolves user/track/context metadata. Main queue callback.
 void SGFriendsActivityFetch(void (^completion)(SGFriendsActivityResult *result));
+
+// Lightweight check against POST /listening-activity/v1/feed without metadata enrichment.
+// Reports on the main queue whether the request succeeded and whether any friend is playing now.
+void SGFriendsActivityCheckLivePlaying(void (^completion)(BOOL ok, BOOL anyPlaying));

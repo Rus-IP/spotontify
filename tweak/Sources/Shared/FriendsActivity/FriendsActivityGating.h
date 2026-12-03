@@ -1,12 +1,13 @@
 #import <Foundation/Foundation.h>
 
-// Experimental ProductState override switches (off by default, take effect after restart).
-extern NSString *const SGKeyForceCampfireProductState;
-extern NSString *const SGKeyForceListeningActivityProductState;
+// Enables Spotify's native Listening Activity carousel & details sheet (takes effect after restart).
+extern NSString *const SGKeyListeningActivity;
 
-// Builds a full multi-line diagnostic report of relevant SPTCoreProductState keys,
-// CampfireFeatureAvailabilityImpl status, and tracked RemoteConfig flag reads.
-NSString *SGFriendsGatingDiagnosticsReport(void);
+// Drives Spotify's native Home avatar pulse ring from the live Listening Activity feed (live toggle, on by default).
+extern NSString *const SGKeyListeningActivityHomeRing;
 
-// Emits the current report line-by-line via SGLog so Console.app captures it without truncation.
-void SGFriendsGatingLogToConsole(void);
+// Updates the live "any friend is listening now" state from either passive or active feed checks.
+void SGFriendsActivityUpdateLiveState(BOOL anyPlaying);
+
+// Re-evaluates the Home avatar pulse ring immediately after toggling SGKeyListeningActivityHomeRing.
+void SGFriendsActivityNotifyRingSettingChanged(void);

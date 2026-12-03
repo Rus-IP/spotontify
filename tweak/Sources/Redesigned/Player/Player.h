@@ -215,6 +215,9 @@ void SGRPlayerPlayGlyphIn(UIView *host);
 // The footer's shared parts (PlayerFooter.x), for the AI DJ's footer (DJPlayer.x). `row` is the footer unit's view:
 // moved down over the home indicator with the controls following, the volume row and Follow the cover placed.
 void SGRPlayerLowerRow(UIView *row);
+// Vertical midpoint of the footer's glyph row in `row.bounds` coordinates (recorded by FooterElementsUnit so a tall
+// footer with Spotify's AI prompt bar does not shift volume or controls math onto the bar; defaults to midY).
+CGFloat SGRPlayerGlyphRowY(UIView *row);
 // Connect's glyph in `connect`, laid out and with the device name hidden; nil while it has no size yet, and `host`
 // then lays out again on the next turn of the run loop. Leave Connect where it is while it is nil.
 UIView *SGRPlayerConnectGlyphIn(UIView *host, UIView *connect);

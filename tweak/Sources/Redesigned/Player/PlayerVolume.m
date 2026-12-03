@@ -391,7 +391,7 @@ BOOL SGRPlayerPlaceVolume(UIView *stack, UIView *controls, UIView *row, CGFloat 
         return NO;
     }
     CGFloat above = CGRectGetMaxY([play convertRect:play.bounds toView:stack]);
-    CGFloat below = [row convertPoint:CGPointMake(CGRectGetMidX(row.bounds), CGRectGetMidY(row.bounds)) toView:stack].y - kGlyphsHalf;
+    CGFloat below = [row convertPoint:CGPointMake(CGRectGetMidX(row.bounds), SGRPlayerGlyphRowY(row)) toView:stack].y - kGlyphsHalf;
     CGFloat height = kRowHeight, room = below - above;
     CGRect frame = CGRectMake(margin, round((above + below - height) / 2), MAX(0, stack.bounds.size.width - 2 * margin), height);
     BOOL moved = !CGRectEqualToRect(volume.frame, frame);

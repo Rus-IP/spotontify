@@ -43,6 +43,7 @@
 #import "Shared/AnimatedArtwork/AnimatedArtwork.h"
 #import "Redesigned/Kit/SGRBridges.h"
 #import "Redesigned/Kit/SGRField.h"
+#import "Redesigned/Kit/SGRGlyph.h"
 #import "Redesigned/Lyrics/MeaningSheet.h"
 #import "Redesigned/Lyrics/SGRKaraokeView.h"
 
@@ -436,8 +437,9 @@ static void loadLyrics(void) {
     CGFloat headerTop = 62, headerHeight = 48;
     CGFloat bandTop = headerTop + headerHeight;
     const char *volumeEnv = getenv("HARNESS_VOLUME");
-    BOOL hasVolume = !(volumeEnv && volumeEnv[0] == '0');
-    CGFloat bottomHeight = 236 + (hasVolume ? 44 : 0);   // the tree's rows plus a volume row, as the phone has it
+    BOOL agentBar = [scenario() isEqualToString:@"agentbar"];
+    BOOL hasVolume = !agentBar && !(volumeEnv && volumeEnv[0] == '0');
+    CGFloat bottomHeight = 236 + (hasVolume ? 44 : 0) + (agentBar ? 60 : 0);   // the tree's rows plus a volume row or agent prompt bar
     CGFloat bottomTop = H - bottomHeight - 61.33;
     CGFloat bandHeight = bottomTop - bandTop;
     CGFloat coverSide = MIN(354, W - 48);
@@ -530,7 +532,7 @@ static void loadLyrics(void) {
 
     UIView *controls = box(bottom, UIView.class, CGRectMake(0, 104, W, 88), nil);
     glyphButton(controls, CGRectMake(W / 2 - 130, 20, 48, 48), @"backward.fill", nil);
-    glyphButton(controls, CGRectMake(W / 2 - 24, 14, 48, 60), @"pause.fill", nil);
+    glyphButton(controls, CGRectMake(W / 2 - 24, 14, 48, 60), @"pause.fill", agentBar ? @"SPTNowPlayingPlayButton" : nil);
     glyphButton(controls, CGRectMake(W / 2 + 82, 20, 48, 48), @"forward.fill", nil);
 
     if (hasVolume) {
@@ -540,16 +542,64 @@ static void loadLyrics(void) {
         volumeTrack.layer.cornerRadius = 3;
     }
 
-    UIView *footerView = box(bottom, UIView.class, CGRectMake(0, hasVolume ? 236 : 192, W, 44), nil);
-    UIView *footerRow = box(footerView, UIStackView.class, CGRectMake(12, 0, W - 24, 44), nil);
-    UIView *connect = box(footerRow, UIView.class, CGRectMake(0, 4, 153.67, 36), nil);
-    UIView *connectHolder = box(connect, UIView.class, connect.bounds, @"Components.ConnectButtonOutputSwitcher");
-    UIImageView *connectGlyph = [[UIImageView alloc] initWithFrame:CGRectMake(0, 8, 19, 19)];
-    connectGlyph.image = [UIImage systemImageNamed:@"airpods.pro"];
-    connectGlyph.tintColor = UIColor.whiteColor;
-    [connectHolder addSubview:connectGlyph];
-    glyphButton(footerRow, CGRectMake(279, 0, 44, 44), @"square.and.arrow.up", @"ShareButtonNowPlayingView");
-    glyphButton(footerRow, CGRectMake(323, 6, 47, 32), @"list.bullet", @"QueueButtonNowPlaying");
+    UIView *footerView = box(bottom, UIView.class, CGRectMake(0, hasVolume ? 236 : 192, W, agentBar ? 104 : 44), nil);
+    if (agentBar) {
+        UIStackView *footerStack = [[UIStackView alloc] initWithFrame:CGRectMake(12, 0, W - 24, 104)];
+        footerStack.axis = UILayoutConstraintAxisVertical;
+        footerStack.spacing = 16;
+        [footerView addSubview:footerStack];
+
+        UIStackView *footerRow = [UIStackView new];
+        footerRow.translatesAutoresizingMaskIntoConstraints = NO;
+        footerRow.axis = UILayoutConstraintAxisHorizontal;
+        footerRow.alignment = UIStackViewAlignmentCenter;
+        footerRow.distribution = UIStackViewDistributionEqualSpacing;
+        [footerRow.heightAnchor constraintEqualToConstant:44].active = YES;
+        [footerStack addArrangedSubview:footerRow];
+
+        UIView *connect = [UIView new];
+        connect.translatesAutoresizingMaskIntoConstraints = NO;
+        [connect.widthAnchor constraintEqualToConstant:153.67].active = YES;
+        [connect.heightAnchor constraintEqualToConstant:36].active = YES;
+        UIView *connectHolder = box(connect, UIView.class, CGRectMake(0, 0, 153.67, 36), @"Components.ConnectButtonOutputSwitcher");
+        UIImageView *connectGlyph = [[UIImageView alloc] initWithFrame:CGRectMake(0, 8, 19, 19)];
+        connectGlyph.image = [UIImage systemImageNamed:@"airpods.pro"];
+        connectGlyph.tintColor = UIColor.whiteColor;
+        [connectHolder addSubview:connectGlyph];
+        [footerRow addArrangedSubview:connect];
+
+        UIView *share = glyphButton(footerRow, CGRectMake(0, 0, 44, 44), @"square.and.arrow.up", @"ShareButtonNowPlayingView");
+        share.translatesAutoresizingMaskIntoConstraints = NO;
+        [share.widthAnchor constraintEqualToConstant:44].active = YES;
+        [share.heightAnchor constraintEqualToConstant:44].active = YES;
+        [footerRow addArrangedSubview:share];
+
+        UIView *queue = glyphButton(footerRow, CGRectMake(0, 0, 47, 32), @"list.bullet", @"QueueButtonNowPlaying");
+        queue.translatesAutoresizingMaskIntoConstraints = NO;
+        [queue.widthAnchor constraintEqualToConstant:47].active = YES;
+        [queue.heightAnchor constraintEqualToConstant:32].active = YES;
+        [footerRow addArrangedSubview:queue];
+
+        UIView *agentPill = [UIView new];
+        agentPill.translatesAutoresizingMaskIntoConstraints = NO;
+        agentPill.backgroundColor = [UIColor colorWithWhite:1 alpha:0.12];
+        agentPill.layer.cornerRadius = 22;
+        NSLayoutConstraint *pillHeight = [agentPill.heightAnchor constraintEqualToConstant:44];
+        pillHeight.priority = UILayoutPriorityDefaultHigh;
+        pillHeight.active = YES;
+        [footerStack addArrangedSubview:agentPill];
+        [footerStack layoutIfNeeded];
+    } else {
+        UIView *footerRow = box(footerView, UIStackView.class, CGRectMake(12, 0, W - 24, 44), nil);
+        UIView *connect = box(footerRow, UIView.class, CGRectMake(0, 4, 153.67, 36), nil);
+        UIView *connectHolder = box(connect, UIView.class, connect.bounds, @"Components.ConnectButtonOutputSwitcher");
+        UIImageView *connectGlyph = [[UIImageView alloc] initWithFrame:CGRectMake(0, 8, 19, 19)];
+        connectGlyph.image = [UIImage systemImageNamed:@"airpods.pro"];
+        connectGlyph.tintColor = UIColor.whiteColor;
+        [connectHolder addSubview:connectGlyph];
+        glyphButton(footerRow, CGRectMake(279, 0, 44, 44), @"square.and.arrow.up", @"ShareButtonNowPlayingView");
+        glyphButton(footerRow, CGRectMake(323, 6, 47, 32), @"list.bullet", @"QueueButtonNowPlaying");
+    }
 
     // The now playing bar, off screen: the Kit reads its 40pt cover (SPTNowPlayingBar > Encore.ImageView >
     // UIImageView, trees/clean/artist/01.txt).
@@ -622,6 +672,7 @@ static void loadLyrics(void) {
     else if ([scenario() isEqualToString:@"seek"]) [self runSeekChecks];
     else if ([scenario() isEqualToString:@"visualiser"]) [self runVisualiserChecks];
     else if ([scenario() isEqualToString:@"header"]) [self runHeaderChecks];
+    else if ([scenario() isEqualToString:@"agentbar"]) [self runAgentBarChecks];
     // Opened, closed and opened again, so a screenshot can be taken of each state and of the move itself.
     else for (NSNumber *at in @[@2, @6, @10]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(at.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -1777,6 +1828,139 @@ static BOOL linesSeek(SGRKaraokeView *lyrics) {
     after(2, next);
 }
 
+- (void)runAgentBarChecks {
+    __block NSUInteger right = 0, checks = 0;
+    void (^check)(NSString *, BOOL, NSString *) = ^(NSString *step, BOOL ok, NSString *detail) {
+        checks++;
+        if (ok) right++;
+        NSLog(@"[harness] agentbar %@: %@ -- %@", step, detail, ok ? @"ok" : @"WRONG");
+    };
+    UIViewController *footer = nil, *controlsUnit = nil, *durationUnit = nil;
+    for (UIViewController *u in _units) {
+        NSString *name = NSStringFromClass(u.class);
+        if ([name containsString:@"FooterElementsUnit"]) footer = u;
+        else if ([name containsString:@"PlaybackControlsElementsUnit"]) controlsUnit = u;
+        else if ([name containsString:@"DurationElementUnit"]) durationUnit = u;
+    }
+    UIView *footerView = footer.view, *bottom = footerView.superview;
+    UIView *(^findId)(UIView *, NSString *) = ^UIView *(UIView *root, NSString *ident) {
+        if (!root) return nil;
+        NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
+        while (q.count) {
+            UIView *v = q.firstObject;
+            [q removeObjectAtIndex:0];
+            if ([v.accessibilityIdentifier isEqualToString:ident]) return v;
+            [q addObjectsFromArray:v.subviews];
+        }
+        return nil;
+    };
+    UIView *queue = findId(footerView, @"QueueButtonNowPlaying");
+    UIView *connect = findId(footerView, @"Components.ConnectButtonOutputSwitcher");
+    UIView *connectGlyph = connect.subviews.firstObject;
+    UIStackView *innerRow = (UIStackView *)queue.superview;
+
+    after(1.5, ^{
+        SGRGlyphButton *lyrics = SGRPlayerLyricsGlyphIn(footerView);
+        CGFloat queueMidY = round([queue convertPoint:CGPointMake(CGRectGetMidX(queue.bounds), CGRectGetMidY(queue.bounds)) toView:footerView].y);
+        CGFloat connectMidY = round([connectGlyph convertPoint:CGPointMake(CGRectGetMidX(connectGlyph.bounds), CGRectGetMidY(connectGlyph.bounds)) toView:footerView].y);
+
+        // 1. Off-window pre-layout still aligns to the glyph row rather than middleY (52).
+        CGPoint savedCenter = footerView.center;
+        CGRect savedBounds = footerView.bounds;
+        [footerView removeFromSuperview];
+        [footer viewDidLayoutSubviews];
+        CGFloat offWindowY = lyrics.center.y;
+        CGFloat storedOffWindowY = SGRPlayerGlyphRowY(footerView);
+        footerView.bounds = savedBounds;
+        footerView.center = savedCenter;
+        [bottom addSubview:footerView];
+        [footer viewDidLayoutSubviews];
+        check(@"off-window pre-layout", fabs(offWindowY - queueMidY) <= 1 && fabs(storedOffWindowY - queueMidY) <= 1,
+              [NSString stringWithFormat:@"lyrics y %.0f, stored %.0f, expected %.0f", offWindowY, storedOffWindowY, queueMidY]);
+
+        // 2. Both the outer vertical UIStackView and inner horizontal UIStackView are laid out cleanly.
+        UIStackView *outerStack = (UIStackView *)innerRow.superview;
+        [outerStack setNeedsLayout];
+        [innerRow setNeedsLayout];
+        [footer viewDidLayoutSubviews];
+        check(@"horizontal row laid out inside vertical stack", ![outerStack.layer needsLayout] && ![innerRow.layer needsLayout] && fabs(lyrics.center.y - queueMidY) <= 1,
+              [NSString stringWithFormat:@"outerDirty %d, innerDirty %d, lyrics y %.0f vs queue y %.0f", [outerStack.layer needsLayout], [innerRow.layer needsLayout], lyrics.center.y, queueMidY]);
+
+        // 3. Hidden queue falls back to Connect's glyph rather than y=0 or middleY.
+        queue.hidden = YES;
+        [footer viewDidLayoutSubviews];
+        CGFloat hiddenQueueY = lyrics.center.y;
+        queue.hidden = NO;
+        [footer viewDidLayoutSubviews];
+        check(@"hidden queue falls back to connect", fabs(hiddenQueueY - connectMidY) <= 1,
+              [NSString stringWithFormat:@"lyrics y %.0f vs connect glyph y %.0f", hiddenQueueY, connectMidY]);
+
+        // 4. With Volume ON: SGRVolumeRow clears the glyph row, and cramped fallback centers controls.
+        if (SGRPlayerVolumeOn()) {
+            UIView *volumeRow = nil;
+            Class volClass = NSClassFromString(@"SGRVolumeRow");
+            for (UIView *sub in bottom.subviews) if (volClass && [sub isKindOfClass:volClass]) volumeRow = sub;
+            CGFloat glyphMidYInStack = [footerView convertPoint:CGPointMake(CGRectGetMidX(footerView.bounds), SGRPlayerGlyphRowY(footerView)) toView:bottom].y;
+            CGFloat glyphTop = glyphMidYInStack - 14;
+            check(@"volume clears footer glyphs", volumeRow && volumeRow.alpha > 0.99 && CGRectGetMaxY(volumeRow.frame) <= glyphTop + 1,
+                  [NSString stringWithFormat:@"volume maxY %.1f vs glyphTop %.1f (alpha %.2f)", CGRectGetMaxY(volumeRow.frame), glyphTop, volumeRow.alpha]);
+
+            // 5. Cramped volume fallback hides SGRVolumeRow and centers controls (not left at -kVolumeLift).
+            UIView *controlsView = controlsUnit.view, *durationView = durationUnit.view;
+            UIView *playBtn = findId(controlsView, @"SPTNowPlayingPlayButton");
+            CGPoint savedBottomCenter = bottom.center;
+            CGRect savedPlayFrame = playBtn.frame;
+            // Push bottom down so footerView has move == 0 and extend play button down so room < 19.2pt.
+            bottom.center = CGPointMake(savedBottomCenter.x, savedBottomCenter.y + 60);
+            playBtn.frame = CGRectMake(savedPlayFrame.origin.x, savedPlayFrame.origin.y, savedPlayFrame.size.width, 74);
+            [footer viewDidLayoutSubviews];
+            CGFloat crampedDurBottom = CGRectGetMaxY([durationView convertRect:durationView.bounds toView:bottom]);
+            CGFloat crampedGlyphTop = [footerView convertPoint:CGPointMake(CGRectGetMidX(footerView.bounds), SGRPlayerGlyphRowY(footerView)) toView:bottom].y - 14;
+            CGFloat crampedCtrlMid = CGRectGetMidY([controlsView convertRect:controlsView.bounds toView:bottom]);
+            CGFloat expectedMid = (crampedDurBottom + crampedGlyphTop) / 2;
+            check(@"cramped volume fallback centers controls", volumeRow && volumeRow.alpha < 0.01 && controlsView.transform.ty >= 0 && fabs(crampedCtrlMid - expectedMid) <= 1,
+                  [NSString stringWithFormat:@"vol alpha %.2f, ctrl ty %.1f, ctrlMid %.1f vs expected %.1f", volumeRow.alpha, controlsView.transform.ty, crampedCtrlMid, expectedMid]);
+            playBtn.frame = savedPlayFrame;
+            bottom.center = savedBottomCenter;
+            [footer viewDidLayoutSubviews];
+        } else {
+            // 4. Volume OFF centers PlaybackControls equally between Duration and glyph row (gap 1 == gap 2).
+            UIView *controlsView = controlsUnit.view, *durationView = durationUnit.view;
+            CGFloat durBottom = CGRectGetMaxY([durationView convertRect:durationView.bounds toView:bottom]);
+            CGFloat glyphTop = [footerView convertPoint:CGPointMake(CGRectGetMidX(footerView.bounds), SGRPlayerGlyphRowY(footerView)) toView:bottom].y - 14;
+            CGFloat ctrlMid = CGRectGetMidY([controlsView convertRect:controlsView.bounds toView:bottom]);
+            CGFloat gapAbove = ctrlMid - durBottom, gapBelow = glyphTop - ctrlMid;
+            check(@"volume off centers controls equally", fabs(gapAbove - gapBelow) <= 1,
+                  [NSString stringWithFormat:@"gapAbove %.1f vs gapBelow %.1f", gapAbove, gapBelow]);
+
+            // 5. Tall footer bottom stays at least 12pt on screen.
+            CGFloat drawnBottom = CGRectGetMaxY([footerView convertRect:footerView.bounds toView:self->_host]);
+            CGFloat maxAllowed = self->_host.bounds.size.height - 12;
+            check(@"bottom stays at least 12pt on screen", drawnBottom <= maxAllowed + 0.5,
+                  [NSString stringWithFormat:@"bottom %.1f vs max %.1f of %.1f", drawnBottom, maxAllowed, self->_host.bounds.size.height]);
+
+            // 6. Standard 44pt footer regression check (no agent bar).
+            UIView *agentPill = outerStack.arrangedSubviews.lastObject;
+            [outerStack removeArrangedSubview:agentPill];
+            [agentPill removeFromSuperview];
+            footerView.transform = CGAffineTransformIdentity;
+            footerView.bounds = CGRectMake(0, 0, footerView.bounds.size.width, 44);
+            footerView.center = CGPointMake(footerView.center.x, 192 + 22);
+            outerStack.frame = CGRectMake(12, 0, footerView.bounds.size.width - 24, 44);
+            [outerStack layoutIfNeeded];
+            [footer viewDidLayoutSubviews];
+            CGFloat target = self->_host.bounds.size.height - MAX(self.window.safeAreaInsets.bottom + 20, 34);
+            CGFloat stdBottom = CGRectGetMaxY([footerView convertRect:footerView.bounds toView:self->_host]);
+            CGFloat stdGlyphTop = [footerView convertPoint:CGPointMake(CGRectGetMidX(footerView.bounds), SGRPlayerGlyphRowY(footerView)) toView:bottom].y - 14;
+            CGFloat stdCtrlMid = CGRectGetMidY([controlsView convertRect:controlsView.bounds toView:bottom]);
+            check(@"standard 44pt footer regression", fabs(stdBottom - (target + 22)) <= 1 && fabs((stdCtrlMid - durBottom) - (stdGlyphTop - stdCtrlMid)) <= 1,
+                  [NSString stringWithFormat:@"bottom %.1f vs %.1f, gaps %.1f/%.1f", stdBottom, target + 22, stdCtrlMid - durBottom, stdGlyphTop - stdCtrlMid]);
+        }
+
+        NSLog(@"[harness] agentbar checks: %lu of %lu right -- %@", (unsigned long)right, (unsigned long)checks, right == checks ? @"PASS" : @"FAIL");
+    });
+}
+
 - (void)runLook {
     UIImage *second = secondArtwork();
     // Issue #54: the footer row moved down past the bottom stack's bounds must still take its touches,
@@ -1816,6 +2000,13 @@ static BOOL linesSeek(SGRKaraokeView *lyrics) {
 // Before every %ctor, so the redesign's gate reads on, and every session gets the picture server.
 __attribute__((constructor(101))) static void sgr_harnessDefaults(void) {
     [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"spotifyglass.redesign"];
+    if ([scenario() isEqualToString:@"agentbar"]) {
+        const char *agentVol = getenv("HARNESS_AGENT_VOLUME");
+        BOOL volOn = !(agentVol && agentVol[0] == '0');
+        [NSUserDefaults.standardUserDefaults setBool:volOn forKey:SGRKeyPlayerVolume];
+    } else {
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:SGRKeyPlayerVolume];
+    }
     // Animated artwork, its clip served by the picture server to the shared session too.
     if ([scenario() isEqualToString:@"visualiser"]) [NSUserDefaults.standardUserDefaults setInteger:4 forKey:@"spotifyglass.redesign.player.background"];
     // Still at launch, so the player looks up no clip; an address of this run's own, so the store has none of it yet.

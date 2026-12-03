@@ -57,9 +57,11 @@ static const CGFloat kGlyphMaxWidth = 30;
 // 874), so the row's middle sat 83pt up, well clear of the home indicator, and the controls crowded it.
 // The Music app keeps that row just over the home indicator: its middle this far above the safe area's
 // bottom, and never less than kRowMinBottom above the screen's on a phone without a home indicator.
-static const CGFloat kRowAboveSafeArea = 20, kRowMinBottom = 34;
-// The controls follow a share of the row's move when nothing stands between them, so the gaps above
-// and below them even out instead of all the room opening under them.
+// A taller footer (e.g. with Spotify's AI prompt bar) keeps at least kFooterMinBottomEdge above the screen edge.
+static const CGFloat kRowAboveSafeArea = 20, kRowMinBottom = 34, kFooterMinBottomEdge = 12;
+// Half the footer glyphs' height, matching PlayerVolume.m's kGlyphsHalf.
+static const CGFloat kFooterGlyphsHalf = 14;
+// Fallback controls follow ratio when no DurationElementUnit sits above the controls (e.g. AI DJ).
 static const CGFloat kControlsShare = 0.3;
 // The volume row's sides, the player's own margin.
 static const CGFloat kVolumeMargin = 24;
@@ -73,7 +75,7 @@ static NSString *const kConnectSymbol = @"airplayaudio", *const kQueueSymbol = @
 static NSString *const kSharedAudioSymbol = @"person.2.fill";
 
 static char kEncoreKey, kEncoreNameKey;
-static char kConnectKey, kShareKey, kTrimmerKey, kSharedByKey, kQueueKey, kQueueIconKey, kLyricsGlyphKey, kReachKey, kRowKey;
+static char kConnectKey, kShareKey, kTrimmerKey, kSharedByKey, kQueueKey, kQueueIconKey, kLyricsGlyphKey, kReachKey, kOuterRowKey, kRowKey, kGlyphRowYKey;
 static __weak SGRGlyphButton *sg_lyricsGlyph;
 
 // The view the footer's stack view arranges around `view`.
@@ -694,6 +696,38 @@ static UIView *rowAbove(UIView *row) {
     return best;
 }
 
+// The duration unit straight above `above` in `stack`, found regardless of alpha so lyrics auto-hide does not shift
+// the controls while fading. Matches the ordinary player's DurationElementUnit only, leaving AI DJ on kControlsShare.
+static UIView *durationAbove(UIView *above) {
+    if (!SGClassNamed(unitOf(above).class, @"PlaybackControlsElementsUnit")) return nil;
+    UIView *best = nil;
+    CGFloat top = above.center.y - above.bounds.size.height / 2, bestBottom = -CGFLOAT_MAX;
+    for (UIView *sibling in above.superview.subviews) {
+        if (sibling == above || sibling.hidden || sibling.bounds.size.height < 1) continue;
+        if (!SGClassNamed(unitOf(sibling).class, @"DurationElementUnit")) continue;
+        CGFloat bottom = sibling.center.y + sibling.bounds.size.height / 2;
+        if (bottom <= top + 1 && bottom > bestBottom) {
+            best = sibling;
+            bestBottom = bottom;
+        }
+    }
+    return best;
+}
+
+// Vertical offset for `above` (PlaybackControls) when no volume row sits between it and `row`: centers it midway
+// between the bottom of the duration unit and the top of the footer glyphs (`SGRPlayerGlyphRowY(row) - kFooterGlyphsHalf`),
+// falling back to `round(move * kControlsShare)` when no duration unit sits above it.
+static CGFloat controlsFollowOffset(UIView *stack, UIView *above, UIView *row, CGFloat move) {
+    if (!above) return 0;
+    UIView *upper = durationAbove(above);
+    if (!upper) return round(move * kControlsShare);
+    CGFloat topEdge = upper.center.y + upper.bounds.size.height / 2;
+    CGFloat glyphMidY = [row convertPoint:CGPointMake(CGRectGetMidX(row.bounds), SGRPlayerGlyphRowY(row)) toView:stack].y;
+    CGFloat bottomEdge = glyphMidY - kFooterGlyphsHalf;
+    if (bottomEdge <= topEdge) return 0;
+    return MAX(0, round((topEdge + bottomEdge) / 2 - above.center.y));
+}
+
 void SGRPlayerLowerRow(UIView *row) {
     UIView *stack = row.superview, *player = stack.superview;
     UIWindow *window = row.window;
@@ -702,7 +736,9 @@ void SGRPlayerLowerRow(UIView *row) {
     CGFloat middle = [stack convertPoint:row.center toView:player].y;
     CGFloat height = player.bounds.size.height;
     CGFloat target = height - MAX(window.safeAreaInsets.bottom + kRowAboveSafeArea, kRowMinBottom);
-    CGFloat move = MAX(0, round(target - middle));
+    CGFloat bottom = middle + row.bounds.size.height / 2;
+    CGFloat maxMove = MAX(0, floor((height - kFooterMinBottomEdge) - bottom));
+    CGFloat move = MIN(MAX(0, round(target - middle)), maxMove);
     CGAffineTransform down = CGAffineTransformMakeTranslation(0, move);
     if (!CGAffineTransformEqualToTransform(row.transform, down)) row.transform = down;
 
@@ -711,17 +747,16 @@ void SGRPlayerLowerRow(UIView *row) {
     // The ordinary player's controls unit, or the AI DJ's head unit (DJPlayer.x), which holds the same buttons.
     Class unit = unitOf(above).class;
     BOOL controls = SGClassNamed(unit, @"PlaybackControlsElementsUnit") || SGClassNamed(unit, @"DJMHeadUnitViewController");
-    // With the volume row, the controls stay where Spotify put them and the row takes the room the footer leaves.
-    // The volume row is placed against the controls where they would stand for it; one that does not show leaves them
-    // following the footer as they do without it.
+    // With the volume row, the controls lift slightly and the row takes the room the footer leaves.
+    // Without it (or when it does not fit), the controls center between the duration unit and the footer glyphs.
     BOOL volume = SGRPlayerVolumeOn() && controls;
-    CGFloat share = volume ? 0 : kControlsShare, lift = volume ? kVolumeLift : 0;
-    CGAffineTransform follow = CGAffineTransformMakeTranslation(0, controls ? round(move * share) - lift : 0);
+    CGFloat controlsOffset = volume ? -kVolumeLift : (controls ? controlsFollowOffset(stack, above, row, move) : 0);
+    CGAffineTransform follow = CGAffineTransformMakeTranslation(0, controls ? controlsOffset : 0);
     if (above && controls && !CGAffineTransformEqualToTransform(above.transform, follow)) above.transform = follow;
     SGRPlayerPaintCover(stack);
     if (volume && !SGRPlayerPlaceVolume(stack, above, row, kVolumeMargin)) {
-        share = kControlsShare;
-        follow = CGAffineTransformMakeTranslation(0, round(move * share));
+        controlsOffset = controlsFollowOffset(stack, above, row, move);
+        follow = CGAffineTransformMakeTranslation(0, controlsOffset);
         if (!CGAffineTransformEqualToTransform(above.transform, follow)) above.transform = follow;
     } else if (!volume) {
         SGRPlayerPlaceVolume(stack, nil, row, kVolumeMargin);
@@ -743,8 +778,28 @@ void SGRPlayerLowerRow(UIView *row) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         SGLog(@"redesign player: footer row from %.0f to %.0f of %.0f (safe area %.0f), controls %@ %.0f, volume %@", middle, middle + move, height,
-              window.safeAreaInsets.bottom, controls ? @"follow" : @"stay", controls ? round(move * share) : 0, SGRPlayerVolumeOn() ? @"on" : @"off");
+              window.safeAreaInsets.bottom, controls ? @"follow" : @"stay", controls ? controlsOffset : 0, SGRPlayerVolumeOn() ? @"on" : @"off");
     });
+}
+
+// Vertical midpoint of the footer's glyph row in `host.bounds`, preferring the first visible, non-zero-height anchor
+// among queue, Connect's glyph, and Connect so off-window layouts and hidden queues never drop Lyrics onto the AI bar
+// or y = 0. Returns nil when no anchor matched so callers avoid caching a transient fallback value.
+static NSNumber *glyphRowYIn(UIView *host, UIView *queue, UIView *glyph, UIView *connect) {
+    UIView *anchors[3] = {queue, glyph, connect};
+    for (NSUInteger i = 0; i < 3; i++) {
+        UIView *anchor = anchors[i];
+        if (anchor && [anchor isDescendantOfView:host] && SGShownUnder(anchor, host) && anchor.bounds.size.height >= 1) {
+            return @(round([anchor convertPoint:CGPointMake(CGRectGetMidX(anchor.bounds), CGRectGetMidY(anchor.bounds)) toView:host].y));
+        }
+    }
+    return nil;
+}
+
+CGFloat SGRPlayerGlyphRowY(UIView *row) {
+    if (!row) return 0;
+    NSNumber *stored = objc_getAssociatedObject(row, &kGlyphRowYKey);
+    return stored ? (CGFloat)stored.doubleValue : CGRectGetMidY(row.bounds);
 }
 
 %hook _TtC20NowPlaying_ModesImpl18FooterElementsUnit
@@ -753,7 +808,12 @@ void SGRPlayerLowerRow(UIView *row) {
     UIView *host = ((UIViewController *)self).viewIfLoaded;
     if (!host) return;
     // The unit lays out before its row does, and the moves are measured from where the row put things.
-    [SGFindRemembered(host, &kRowKey, ^BOOL(UIView *v) { return SGIsRow(v); }) layoutIfNeeded];
+    // Lay out any outer stack first (e.g. a vertical stack wrapping the glyph row and AI prompt bar) so the inner
+    // horizontal button row has its frame before we lay it out too.
+    UIView *outer = SGFindRemembered(host, &kOuterRowKey, ^BOOL(UIView *v) { return SGIsRow(v); });
+    [outer layoutIfNeeded];
+    UIView *row = SGFindRemembered(host, &kRowKey, ^BOOL(UIView *v) { return SGIsRow(v) && ((UIStackView *)v).axis == UILayoutConstraintAxisHorizontal; });
+    if (row != outer) [row layoutIfNeeded];
     CGFloat width = host.bounds.size.width, middleY = CGRectGetMidY(host.bounds);
     BOOL rtl = host.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
 
@@ -781,9 +841,11 @@ void SGRPlayerLowerRow(UIView *row) {
     CGFloat queueFrom = SGRPlayerTranslateArranged(arrangedAround(queue, host), queue, CGPointMake(CGRectGetMidX(queue.bounds), CGRectGetMidY(queue.bounds)), host, round(width * (rtl ? kLeading : kTrailing)));
 
     // Lyrics on the line of Spotify's own glyphs, not the unit's middle: with Spotify's AI prompt bar on the player
-    // (Labs > Agent button) the unit is taller than the row and its middle falls on the bar. The queue's arranged view
-    // is moved sideways only, so its middle is the row's.
-    CGFloat rowY = queue.window ? round([queue convertPoint:CGPointMake(CGRectGetMidX(queue.bounds), CGRectGetMidY(queue.bounds)) toView:host].y) : middleY;
+    // (Labs > Agent button) the unit is taller than the row and its middle falls on the bar. The glyphs' arranged
+    // views are moved sideways only, so their middle is the row's.
+    NSNumber *anchoredRowY = glyphRowYIn(host, queue, glyph, connect);
+    objc_setAssociatedObject(host, &kGlyphRowYKey, anchoredRowY, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CGFloat rowY = anchoredRowY ? (CGFloat)anchoredRowY.doubleValue : middleY;
     SGRGlyphButton *lyrics = SGRPlayerLyricsGlyphIn(host);
     lyrics.bounds = CGRectMake(0, 0, 44, 44);
     lyrics.center = CGPointMake(round(width * (rtl ? kTrailing : kLeading)), rowY);

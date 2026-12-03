@@ -12,13 +12,42 @@ on:
         default: artifacts
         type: choice
         options: [artifacts, filebin, both]
+      runner:
+        description: "GitHub-hosted macOS runner"
+        default: macos-15-intel
+        type: choice
+        options: [macos-15-intel, macos-latest, macos-15]
+      publish:
+        description: "Publish built IPA to personal Feather repo"
+        default: true
+        type: boolean
+      track:
+        description: "Optional track slug (blank = auto: test/combined* -> combined, else branch slug)"
+        required: false
+        default: ""
+        type: string
+      track_title:
+        description: "Optional short card title suffix for Feather"
+        required: false
+        default: ""
+        type: string
+      subtitle:
+        description: "Optional short subtitle for Feather"
+        required: false
+        default: ""
+        type: string
+      notes:
+        description: "Human-readable changelog for this build"
+        required: false
+        default: ""
+        type: string
 
 env:
   THEOS: ${{ github.workspace }}/theos
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@v5
 
@@ -40,12 +69,17 @@ jobs:
           python3 -m pip install --break-system-packages git+https://github.com/asdfzxcvbn/pyzule-rw.git
 
       - name: Download IPA
+        env:
+          IPA_URL: ${{ inputs.ipa_url }}
         run: |
           mkdir -p ipa
-          curl -fsSL "${{ inputs.ipa_url }}" -o ipa/spotify.ipa
+          curl -fsSL "$IPA_URL" -o ipa/spotify.ipa
           case "$(file --mime-type -b ipa/spotify.ipa)" in application/zip|application/x-ios-app) ;; *) echo "::error::Not an IPA"; exit 1 ;; esac
 
-      - run: make release
+      - name: Build release IPA
+        env:
+          BUNDLE_ID: ${{ secrets.VITRINE_BUNDLE_ID }}
+        run: make release
 
       - uses: actions/upload-artifact@v5
         if: inputs.upload_method != 'filebin'
@@ -53,6 +87,46 @@ jobs:
           name: vitrine.ipa
           path: out/*.ipa
           if-no-files-found: error
+
+      - name: Publish to Feather repo
+        if: ${{ inputs.publish != false && inputs.upload_method != 'filebin' }}
+        env:
+          GH_TOKEN: ${{ secrets.FEATHER_DISPATCH_TOKEN }}
+          SOURCE_REPO: ${{ github.repository }}
+          SOURCE_RUN_ID: ${{ github.run_id }}
+          SOURCE_BRANCH: ${{ github.ref_name }}
+          INPUT_TRACK: ${{ inputs.track }}
+          INPUT_TRACK_TITLE: ${{ inputs.track_title }}
+          INPUT_SUBTITLE: ${{ inputs.subtitle }}
+          INPUT_NOTES: ${{ inputs.notes }}
+        run: |
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "FEATHER_DISPATCH_TOKEN secret not set; skipping Feather publish."
+            exit 0
+          fi
+          RAW_VER="$(tr -d '[:space:]' < version.txt 2>/dev/null || true)"
+          export VERSION_TAG="${RAW_VER#1.0.0-}"
+          export SHORT_SHA="$(git rev-parse --short HEAD)"
+          python3 -c '
+          import json, os
+          payload = {
+              "ref": "main",
+              "inputs": {
+                  "source_repo": os.environ["SOURCE_REPO"],
+                  "run_id": os.environ["SOURCE_RUN_ID"],
+                  "artifact_name": "vitrine.ipa",
+                  "app": "vitrine",
+                  "short_sha": os.environ["SHORT_SHA"],
+                  "track": os.environ.get("INPUT_TRACK", ""),
+                  "branch": os.environ["SOURCE_BRANCH"],
+                  "track_title": os.environ.get("INPUT_TRACK_TITLE", ""),
+                  "subtitle": os.environ.get("INPUT_SUBTITLE", ""),
+                  "notes": os.environ.get("INPUT_NOTES", ""),
+                  "version_tag": os.environ.get("VERSION_TAG", ""),
+              },
+          }
+          print(json.dumps(payload))
+          ' | gh api --method POST repos/Rus-IP/feather-repo/actions/workflows/publish.yml/dispatches --input -
 
       - name: Upload to filebin.net
         if: inputs.upload_method != 'artifacts'

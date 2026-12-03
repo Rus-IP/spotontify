@@ -645,13 +645,19 @@ static void applyHeader(UIView *header, UIView *page) {
     SGRHeaderInfo *info = applyInfo(header, page, &artist, &album);
 
     // The picture reaches to where the content's top is at rest, plus the title and the artist. The header at
-    // rest is the tallest it has been, so the picture does not change size as the header loads or scrolls.
-    CGFloat rest = MAX([objc_getAssociatedObject(header, &kHeaderHeightKey) doubleValue], header.bounds.size.height);
-    objc_setAssociatedObject(header, &kHeaderHeightKey, @(rest), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // rest is the tallest it has been, so the picture does not change size as the header loads or scrolls;
+    // never grow it while pulled down past its top, or the hero would stay that much too tall once let go.
+    SGRAlbumHero *hero = objc_getAssociatedObject(header, &kHeroKey);
+    CGFloat rest = [objc_getAssociatedObject(header, &kHeaderHeightKey) doubleValue];
+    if (header.bounds.size.height > rest && (!hero || hero.pull <= 0)) {
+        rest = header.bounds.size.height;
+        objc_setAssociatedObject(header, &kHeaderHeightKey, @(rest), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (rest <= 0) rest = header.bounds.size.height;
     CGFloat bottom = rest - SGRHeaderInfoBottom - [info contentHeightForWidth:header.bounds.size.width] + SGRHeaderInfoTitleRise;
     UIView *cover = SGRFindByIdentifier(header, @"CreativeWorkPlatform.Components.UI.ArtWorkElement.WithCoverArt", &kCoverKey);
     if (cover) applyHero(header, cover, bottom);
-    SGRAlbumHero *hero = objc_getAssociatedObject(header, &kHeroKey);
+    hero = objc_getAssociatedObject(header, &kHeroKey);
     [hero playMotionForArtist:artist album:album];
 }
 

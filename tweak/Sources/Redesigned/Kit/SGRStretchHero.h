@@ -15,9 +15,9 @@
 //
 // The pull: the nearest scroll view above the hero (the page's list), whose contentOffset is watched while the
 // hero is in a window and let go when it leaves. A step that is not a pull and follows none costs the scroll a
-// read of the offset and a comparison. The host the hero sits in is assumed to move with the list's content,
-// so the pull is how far above the host's top the hero has to reach; the first stretch past 24pt says once per
-// page kind whether a view between the host and the list clips, which would cut the stretch off.
+// read of the offset and a comparison. The pull comes from the host's position in the list's viewport and
+// negative contentOffset.y above baseOverhang; the first stretch past 24pt logs once per page kind whether
+// any ancestor clips and unclips ancestors strictly between the host and the list.
 //
 // Threading: main thread only.
 #import <UIKit/UIKit.h>
@@ -35,18 +35,21 @@ extern const CGFloat SGRStretchHeroDissolve, SGRStretchHeroScrim, SGRStretchHero
 // Whether `content` is masked: YES unless a subclass turns it off (a square cover, whose square reaches into
 // the dissolve). The one place the mask is assigned, and only when this changes.
 @property (nonatomic) BOOL dissolves;
-// The hero's height at rest, from the host's pass; -sgr_place adds the pull to it. Below 1, nothing is placed.
+// The hero's height at rest inside its host, from the host's pass; -sgr_place adds baseOverhang + pull to it.
+// Below 1, nothing is placed.
 @property (nonatomic) CGFloat restHeight;
-// How far the list is pulled down past its top, 0 without a list. What the hero grows upward by.
+// Extra height above the host's top at rest (e.g. under the status bar on an artist page); default 0,
+// overridable by subclasses.
+@property (nonatomic, readonly) CGFloat baseOverhang;
+// How far the list is pulled down past the hero's resting top, 0 without a list or host. What the hero grows upward by.
 @property (nonatomic, readonly) CGFloat pull;
-// How much taller than restHeight the hero is now: the pull it was last placed for, from its bounds.
+// How much taller than restHeight + baseOverhang the hero is now: the pull it was last placed for, from its bounds.
 @property (nonatomic, readonly) CGFloat stretch;
 // The page in the one-time clip log line ("album", "artist").
 @property (nonatomic, copy) NSString *logName;
 
-// Its frame in its superview: the top of it and restHeight at rest, and pulled down, from `pull` above the top
-// down to the same bottom. Writes nothing unless the frame changed. For the host's passes; the hero calls it
-// itself on the list's steps.
+// Its frame in its superview: from -(baseOverhang + pull) down to restHeight. Writes nothing unless the frame
+// changed. For the host's passes; the hero calls it itself on the list's steps and safe-area changes.
 - (void)sgr_place;
 // The dissolve comes in from opaque all the way down, over `duration` on `curve`: for a mask that has just
 // been turned on over a picture already showing, so nothing is cut into at once.

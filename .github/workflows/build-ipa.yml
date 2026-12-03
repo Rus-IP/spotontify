@@ -69,9 +69,11 @@ jobs:
           python3 -m pip install --break-system-packages git+https://github.com/asdfzxcvbn/pyzule-rw.git
 
       - name: Download IPA
+        env:
+          IPA_URL: ${{ inputs.ipa_url }}
         run: |
           mkdir -p ipa
-          curl -fsSL "${{ inputs.ipa_url }}" -o ipa/spotify.ipa
+          curl -fsSL "$IPA_URL" -o ipa/spotify.ipa
           case "$(file --mime-type -b ipa/spotify.ipa)" in application/zip|application/x-ios-app) ;; *) echo "::error::Not an IPA"; exit 1 ;; esac
 
       - name: Build release IPA
@@ -90,6 +92,9 @@ jobs:
         if: ${{ inputs.publish != false && inputs.upload_method != 'filebin' }}
         env:
           GH_TOKEN: ${{ secrets.FEATHER_DISPATCH_TOKEN }}
+          SOURCE_REPO: ${{ github.repository }}
+          SOURCE_RUN_ID: ${{ github.run_id }}
+          SOURCE_BRANCH: ${{ github.ref_name }}
           INPUT_TRACK: ${{ inputs.track }}
           INPUT_TRACK_TITLE: ${{ inputs.track_title }}
           INPUT_SUBTITLE: ${{ inputs.subtitle }}
@@ -103,13 +108,13 @@ jobs:
           VERSION_TAG="${RAW_VER#1.0.0-}"
           SHORT_SHA="$(git rev-parse --short HEAD)"
           gh workflow run publish.yml -R Rus-IP/feather-repo \
-            -f source_repo="${{ github.repository }}" \
-            -f run_id="${{ github.run_id }}" \
+            -f source_repo="$SOURCE_REPO" \
+            -f run_id="$SOURCE_RUN_ID" \
             -f artifact_name="vitrine.ipa" \
             -f app="vitrine" \
             -f short_sha="$SHORT_SHA" \
             -f track="$INPUT_TRACK" \
-            -f branch="${{ github.ref_name }}" \
+            -f branch="$SOURCE_BRANCH" \
             -f track_title="$INPUT_TRACK_TITLE" \
             -f subtitle="$INPUT_SUBTITLE" \
             -f notes="$INPUT_NOTES" \

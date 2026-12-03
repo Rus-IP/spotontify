@@ -165,13 +165,17 @@ static NSInteger sectionOf(UICollectionView *list, NSIndexPath *path) {
     return kNoHeading;
 }
 
+static UICollectionView *listOf(UIView *cell) {
+    for (UIView *v = cell.superview; v; v = v.superview) {
+        if ([v isKindOfClass:UICollectionView.class]) return (UICollectionView *)v;
+    }
+    return nil;
+}
+
 // Records what the cell is and answers whether its section is switched back on.
 static BOOL shown(UICollectionViewCell *cell, UIView *content, NSIndexPath *path, BOOL kept) {
     NSUInteger switched = shownSections();
-    UICollectionView *list = nil;
-    for (UIView *v = cell.superview; v && !list; v = v.superview) {
-        if ([v isKindOfClass:UICollectionView.class]) list = (UICollectionView *)v;
-    }
+    UICollectionView *list = listOf(cell);
     if (!switched || !list || !path) return NO;
     cellsOf(list)[path] = @(kept ? kBoundary : headingIn(content));
     NSInteger section = sectionOf(list, path);
@@ -205,16 +209,22 @@ static void logOnce(NSString *what) {
         cell.contentView.frame = frame;
     }
     UICollectionViewLayoutAttributes *result = %orig;
+    UICollectionView *list = listOf(cell);
+    NSIndexPath *path = attributes.indexPath;
+    if (list && path) SGRSectionCollapseConfigureList(list, YES);
     CGFloat natural = MAX(1, result.size.height);
     if (isKept(content)) {
-        shown(cell, content, attributes.indexPath, YES);
+        shown(cell, content, path, YES);
+        SGRSectionCollapseSetItem(list, path, NO);
         settle(cell, natural, kLead);
         result.size = CGSizeMake(result.size.width, natural + kLead);
         logOnce(@"the album's own line and its copyright kept under the tracks");
-    } else if (shown(cell, content, attributes.indexPath, NO)) {
+    } else if (shown(cell, content, path, NO)) {
         if (settled) unsettle(cell);
+        SGRSectionCollapseSetItem(list, path, NO);
         logOnce(@"a section under the tracks shown, its switch off");
     } else {
+        SGRSectionCollapseSetItem(list, path, YES);
         settle(cell, natural, 0);
         result.size = CGSizeMake(result.size.width, 0);
         logOnce(@"the sections under the tracks dropped");

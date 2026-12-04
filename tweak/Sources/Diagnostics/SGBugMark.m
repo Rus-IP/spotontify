@@ -154,7 +154,8 @@ static void saveComment(NSInteger number, NSString *text) {
     if (!text.length) return;
     SGLog(@"[diag:mark] %ld comment: %@", (long)number, [[text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet] componentsJoinedByString:@" "]);
     dispatch_async(fileQueue(), ^{
-        [NSFileManager.defaultManager createDirectoryAtPath:markDirectory() withIntermediateDirectories:YES attributes:nil error:nil];
+        // Gone with a reset or a switch off while the alert was open: no comment left on its own to go in a share.
+        if (![NSFileManager.defaultManager fileExistsAtPath:markPath(number, @"jpg")]) return;
         [text writeToFile:markPath(number, @"comment.txt") atomically:YES encoding:NSUTF8StringEncoding error:nil];
     });
 }

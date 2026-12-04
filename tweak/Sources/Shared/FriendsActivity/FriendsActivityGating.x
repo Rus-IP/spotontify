@@ -73,6 +73,8 @@ static NSSet<NSString *> *listeningActivityChatFlags(void) {
             @"ios-listening-activity.side_drawer_messaging_invite_enabled",
             @"ios-campfire-properties-impl.listening_activity_prompt_enabled",
             @"ios-campfire-properties-impl.listening_activity_prompt_group_chats_enabled",
+            @"ios-campfire-properties-impl.custom_reactions_enabled",
+            @"ios-campfire-properties-impl.recent_reactions_enabled",
         ]];
     });
     return keys;

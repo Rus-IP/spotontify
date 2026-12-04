@@ -312,11 +312,33 @@ static void spin(CALayer *layer, CFTimeInterval period) {
 }
 @end
 
+// Taken off its page with nothing laying the header out again, the page stayed black (mark 19, 4 Dec 2026: back on
+// Home after a filter, HomePageView without it). Off the page while the page is still on screen, it goes back under
+// everything on the next turn of the run loop; the first few times are logged with who took it off.
 @interface SGRHomeTintView : UIView
+@property (nonatomic, weak) UIView *page;
 @end
 @implementation SGRHomeTintView
 + (Class)layerClass {
     return CAGradientLayer.class;
+}
+- (void)didMoveToSuperview {
+    [super didMoveToSuperview];
+    if (self.superview || !self.page.window) return;
+    static NSUInteger logged;
+    if (logged++ < 3) {
+        NSArray<NSString *> *stack = NSThread.callStackSymbols;
+        SGLog(@"[diag:home-tint] taken off the page: %@", [[stack subarrayWithRange:NSMakeRange(1, MIN((NSUInteger)8, stack.count - 1))]
+                                                             componentsJoinedByString:@" | "]);
+    }
+    __weak SGRHomeTintView *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        SGRHomeTintView *tint = weakSelf;
+        UIView *page = tint.page;
+        if (!tint || tint.superview || !page.window) return;
+        [page insertSubview:tint atIndex:0];
+        SGLog(@"[diag:home-tint] put back on the page");
+    });
 }
 @end
 static NSString *sg_tabName;
@@ -909,9 +931,11 @@ static CGFloat layoutPill(UIView *header, UIStackView *stack, UIView *face, CGFl
     sg_wrappedChip = wrapped ? chip : nil;
     sg_wrappedOn = wrapped;
     sg_wrappedSpotify = chip && wrappedShown(chip, stack);
-    if (button.hidden == wrapped) {
-        button.hidden = !wrapped;
-        if (wrapped) {
+    // Not before the header has a size (layoutHeader): placed off a 0x0 header it stood high at launch (mark 17).
+    BOOL show = wrapped && !CGRectIsEmpty(header.bounds);
+    if (button.hidden == show) {
+        button.hidden = !show;
+        if (show) {
             [button setNeedsLayout];
             [button layoutIfNeeded];
             [button bloomOnce];
@@ -1301,6 +1325,7 @@ static void layoutTint(UIView *view) {
         if (!legacy) { sg_tintView = tint; paintTint(tint, NO); }
     }
     if (legacy) sg_tintView = tint;
+    tint.page = page;
     if (tint.superview != page) [page insertSubview:tint atIndex:0];
     if (legacy) paintTint(tint, NO);
     CGRect frame = CGRectMake(0, 0, page.bounds.size.width, kTintHeight);
@@ -1445,8 +1470,27 @@ static void gateTopEdge(UIScrollView *feed) {
     }
 }
 
+// The feed sent back up while the owner scrolled down (mark 20, 4 Dec 2026), cause not in the log: a fall of the
+// offset by more than 60pt between two changes, without the owner's finger on it, is logged with who moved it.
+static void watchJump(UIScrollView *feed) {
+    static char kLastKey, kStepKey;
+    CGFloat y = feed.contentOffset.y;
+    NSNumber *last = objc_getAssociatedObject(feed, &kLastKey), *step = objc_getAssociatedObject(feed, &kStepKey);
+    objc_setAssociatedObject(feed, &kLastKey, @(y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (last) objc_setAssociatedObject(feed, &kStepKey, @(y - last.doubleValue), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // A fling up falls as fast, but it was falling the step before as well: only a fall right after a rise counts.
+    if (!last || last.doubleValue - y < 60 || step.doubleValue < 0 || feed.isTracking) return;
+    static NSUInteger logged;
+    if (logged++ >= 5) return;
+    NSArray<NSString *> *stack = NSThread.callStackSymbols;
+    SGLog(@"[diag:home-jump] offset %.0f -> %.0f, decelerating %d, content %.0f, inset %@: %@", last.doubleValue, y,
+          feed.isDecelerating, feed.contentSize.height, NSStringFromUIEdgeInsets(feed.adjustedContentInset),
+          [[stack subarrayWithRange:NSMakeRange(1, MIN((NSUInteger)10, stack.count - 1))] componentsJoinedByString:@" | "]);
+}
+
 static void followScroll(UIScrollView *scroll) {
     gateTopEdge(scroll);
+    watchJump(scroll);
     insetFeed(scroll);
     UILabel *title = sg_header ? objc_getAssociatedObject(sg_header, &kTitleKey) : nil;
     if (!title || !scroll) return;
@@ -1483,7 +1527,8 @@ static void followScroll(UIScrollView *scroll) {
 
 // The feed: the page's outermost scroll view taller than the pills, found once. Not the tallest: a shelf can grow taller
 // than the page, and a shelf's offset never moves the title. Followed by an observer that lives as long as it does.
-static char kFollowerKey, kEdgeKey;
+static char kFollowerKey, kEdgeKey, kEdgeBelowKey;
+static const CGFloat kEdgeBelow = 20;
 static __weak UIScrollView *sg_feed;
 static void insetFeed(UIScrollView *feed);
 static __weak UIView *sg_pageView;
@@ -1568,6 +1613,32 @@ static void shapeEdge(UIScrollView *feed) {
             objc_setAssociatedObject(header, &kEdgeKey, edge, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         if (edge.scrollView != feed) edge.scrollView = feed;
+        // The header ends right under the title and the pill, so the band did too, cut off close under "Home"
+        // (mark 20). A clear view of the header's, its size and kEdgeBelow more, at the back, is a container as well.
+        UIView *below = objc_getAssociatedObject(header, &kEdgeBelowKey);
+        if (!below) {
+            below = [UIView new];
+            below.userInteractionEnabled = NO;
+            below.accessibilityElementsHidden = YES;
+            UIScrollEdgeElementContainerInteraction *more = [UIScrollEdgeElementContainerInteraction new];
+            more.edge = UIRectEdgeTop;
+            [below addInteraction:more];
+            objc_setAssociatedObject(header, &kEdgeBelowKey, below, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (below.superview != header) [header insertSubview:below atIndex:0];
+        CGRect frame = header.bounds;
+        frame.size.height = CGRectIsEmpty(frame) ? 0 : frame.size.height + kEdgeBelow;
+        if (!CGRectEqualToRect(below.frame, frame)) below.frame = frame;
+        for (id<UIInteraction> interaction in below.interactions) {
+            if (![interaction isKindOfClass:UIScrollEdgeElementContainerInteraction.class]) continue;
+            UIScrollEdgeElementContainerInteraction *more = (UIScrollEdgeElementContainerInteraction *)interaction;
+            if (more.scrollView != feed) more.scrollView = feed;
+        }
+        static BOOL logged;
+        if (!logged && !CGRectIsEmpty(frame)) {
+            logged = YES;
+            SGLog(@"[diag:home-top-blur] edge containers: header %@, below %@", NSStringFromCGRect(header.frame), NSStringFromCGRect(frame));
+        }
     }
 }
 
@@ -1576,6 +1647,13 @@ static void followFeed(UIScrollView *feed) {
     insetFeed(feed);
     if (keepTitle()) {
         shapeEdge(feed);
+        // The edge stays off at rest here as well (mark 17, 4 Dec 2026: with the title kept, nothing gated it).
+        static char kGateKey;
+        SGRFollowOffset(feed, &kGateKey, ^(UIScrollView *scroll) {
+            gateTopEdge(scroll);
+            watchJump(scroll);
+        });
+        gateTopEdge(feed);
         return;
     }
     SGRFollowOffset(feed, &kFollowerKey, ^(UIScrollView *scroll) { followScroll(scroll); });
@@ -1838,6 +1916,14 @@ static void layoutHeader(UIViewController *page) {
     CGFloat height = ceil(font.lineHeight);
     CGRect frame = CGRectMake(SGRSideMargin, round(CGRectGetMidY(untransformed(stack)) - height / 2), MAX(0, trailing - SGRSideMargin), height);
     place(title, frame);
+    // At launch the first pass comes with the header 0x0 and the stack above the screen's top: the title and the pill,
+    // placed off it, stood high for a moment before the next pass (mark 17, 4 Dec 2026). They wait for a size.
+    BOOL unsized = CGRectIsEmpty(header.bounds);
+    UIView *buttons = objc_getAssociatedObject(header, &kButtonsKey);
+    UIView *glass = objc_getAssociatedObject(header, &kGlassKey);
+    for (UIView *part in @[buttons ?: NSNull.null, glass ?: NSNull.null, title]) {
+        if ([part isKindOfClass:UIView.class] && part.hidden != unsized) part.hidden = unsized;
+    }
     follow(view);
 
     NSString *shape = headerShape(header, stack, face);

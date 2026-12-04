@@ -656,9 +656,13 @@ Redesigned:
                   height where a constraint of the spacer allows it ([diag:friendsheet] logs what sets it), and its chat
                   (the reply field, Go to chat, the reactions, the invite by message) stays off: Spotify's chat does not
                   work here, so Shared/FriendsActivity/FriendsActivityGating.x forces its flags off over any override while
-                  Friends Activity is on, the
+                  Friends Activity is on, and the reactions row and Go to chat, which those flags leave, are put out of
+                  sight and reach by alpha (their room stays), the
                   feed's first cards 24pt under the title row, the gap between its sections, on any iOS, iOS 26's top edge
-                  blur over the feed only once it has scrolled (at rest the top is the page's own color), on a Friday
+                  blur over the feed only once it has scrolled (at rest the top is the page's own color; with the title
+                  kept as well, reaching 20pt below the header's row), the title row and the pill shown only once the
+                  header has a size (at launch it comes 0x0), the page's color put back when something takes it off the
+                  page, on a Friday
                   a thin ring of pinks and purples turning round that pill (at 30 frames a second, still under Reduce Motion,
                   going and coming back with the pill as the title row scrolls), Top picks
                   (the first shelf, or the one Cards from names, found in Spotify's feed model before its cells are

@@ -771,12 +771,50 @@ static void tightenJam(UIView *root) {
     }
 }
 
+// The reactions row and Go to chat stayed with the chat flags off (mark 18, 4 Dec 2026), where the reply field went:
+// they are not drawn from those flags. Spotify's chat does not work here, so they are put out of sight and reach by
+// alpha (hidden crashes in Encore's stacks): the reactions row, and below the stack that holds it the view of Go to
+// chat. Their room stays; once a launch, the stack's class is logged to see whether it can be given back.
+static void hideChat(UIView *root) {
+    __block UIView *reactions = nil;
+    SGForEachView(root, ^(UIView *v) {
+        if (!reactions && [NSStringFromClass(v.class) containsString:@"ReactionRowElement"]) reactions = v;
+    });
+    if (!reactions) return;
+    NSMutableArray<UIView *> *gone = [NSMutableArray arrayWithObject:reactions];
+    UIView *inner = reactions.superview, *outer = inner.superview;
+    for (UIView *v in outer.subviews) {
+        // A plain view with a label and nothing to tap or of Jam's in it: Go to chat, never Jam's row.
+        if (v == inner || v.class != UIView.class || CGRectGetMinY(v.frame) < CGRectGetMaxY(inner.frame) - 1) continue;
+        __block BOOL label = NO, other = NO;
+        SGForEachView(v, ^(UIView *part) {
+            if ([part isKindOfClass:UILabel.class]) label = YES;
+            if ([part isKindOfClass:UIControl.class] || [NSStringFromClass(part.class) containsString:@"Jam"]) other = YES;
+        });
+        if (label && !other) [gone addObject:v];
+    }
+    for (UIView *v in gone) {
+        if (v.alpha != 0) v.alpha = 0;
+        if (v.userInteractionEnabled) v.userInteractionEnabled = NO;
+        v.accessibilityElementsHidden = YES;
+    }
+    static BOOL logged;
+    if (!logged) {
+        logged = YES;
+        SGLog(@"[diag:friendsheet] chat out of sight: %lu views, reactions %@ in %@ < %@, outer %@ < %@",
+              (unsigned long)gone.count, NSStringFromCGRect(reactions.frame), NSStringFromClass(inner.class),
+              NSStringFromClass(inner.superclass), NSStringFromClass(outer.class), NSStringFromClass(outer.superclass));
+    }
+}
+
 %group SGRFriendSheet
 %hook _TtC50ListeningActivity_ListeningActivityDetailsPageImpl38ListeningActivityDetailsViewController
 - (void)viewDidLayoutSubviews {
     %orig;
     UIView *view = ((UIViewController *)self).viewIfLoaded;
-    if (view.window) tightenJam(view);
+    if (!view.window) return;
+    tightenJam(view);
+    hideChat(view);
 }
 %end
 %end

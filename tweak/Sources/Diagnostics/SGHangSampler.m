@@ -113,14 +113,26 @@ static void *watch(void *unused) {
     return NULL;
 }
 
+void SGHangSamplerPrepare(void) {
+    if (!NSThread.isMainThread || sg_main) return;
+    pthread_t main = pthread_self();
+    sg_stackHigh = (uintptr_t)pthread_get_stackaddr_np(main);
+    sg_stackLow = sg_stackHigh - pthread_get_stacksize_np(main);
+    sg_main = mach_thread_self();
+}
+
+NSString *SGHangMainStack(void) {
+    if (!sg_main || NSThread.isMainThread) return @"";
+    uintptr_t frames[kMaxFrames];
+    int count = walk(frames);
+    NSMutableString *text = [NSMutableString string];
+    for (int i = 0; i < count; i++) [text appendFormat:@"%@\n", describe(frames[i])];
+    return text;
+}
+
 void SGHangSamplerStart(NSString *reason, NSTimeInterval duration) {
     if (!NSThread.isMainThread) return;
-    if (!sg_main) {
-        sg_main = mach_thread_self();
-        pthread_t main = pthread_self();
-        sg_stackHigh = (uintptr_t)pthread_get_stackaddr_np(main);
-        sg_stackLow = sg_stackHigh - pthread_get_stacksize_np(main);
-    }
+    SGHangSamplerPrepare();
     sg_reason = [reason copy];
     atomic_fetch_add(&sg_watches, 1);
     if (!atomic_exchange(&sg_running, true)) {

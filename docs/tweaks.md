@@ -17,7 +17,9 @@
     tweak/Sources/Redesigned/   the redesign, running only while Redesigned UI is on
     tweak/Sources/App/          what brings the layers together: Mod Settings' root and composed pages, the Mod page,
                                 backup and signing, the welcome tour
-    tweak/Sources/Diagnostics/  screen dumps, the tree server, the phone driver and the main thread hang sampler of FLEX builds
+    tweak/Sources/Diagnostics/  screen dumps, the tree server, the phone driver and the main thread hang sampler of FLEX builds;
+                                in every build, the freeze report and the process log that Mod > Share full log reads
+                                (SGFreezeReport.m, SGProcessLog.m)
     extension/LiveActivity/     the Live Activity widget, a WidgetKit extension of its own
     extension/AppGroups/        a dylib loaded by Spotify and its widget, Siri and notification extensions that moves
                                 Spotify's App Groups and its extension-credentials keychain group into groups the
@@ -714,7 +716,8 @@ App:
     About/         the update check against the repo's GitHub Releases, the Updates page it fills (the state, and
                    the changelog of every release newer than the build, a line per commit), betas counted only
                    while Mod > Include betas is on (unset, on for a beta build), and the sheet a newer
-                   release brings up on its own a few seconds after Spotify opens, once per release; backup, the
+                   release brings up on its own a few seconds after Spotify opens, once per release; backup, Share diagnostics and
+                   Share full log (the whole log of the process with what earlier launches left), the
                    signing warning, the date the provisioning profile runs out (on the Mod page, and at the top of
                    Mod Settings for a free Apple ID's week) and the Mod page with the reset
     Onboarding/    the welcome page over Home on the first launch, opening on the logo in glass, with Redesigned UI,

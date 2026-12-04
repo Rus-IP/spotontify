@@ -205,7 +205,8 @@ static NSString *markLog(NSDate *until, NSTimeInterval seconds, NSUInteger limit
     clock.dateFormat = @"HH:mm:ss.SSS";
     NSString *process = NSProcessInfo.processInfo.processName;
     NSMutableArray<NSString *> *out = [NSMutableArray array];
-    for (OSLogEntry *entry in [store entriesEnumeratorWithOptions:0 position:from predicate:lines error:&error]) {
+    // Two minutes of a busy launch are tens of thousands of entries: each one's temporaries go with it.
+    for (OSLogEntry *entry in [store entriesEnumeratorWithOptions:0 position:from predicate:lines error:&error]) @autoreleasepool {
         if (![entry isKindOfClass:OSLogEntryLog.class]) continue;
         OSLogEntryLog *log = (OSLogEntryLog *)entry;
         NSString *level = log.level == OSLogEntryLogLevelError ? @"error" : log.level == OSLogEntryLogLevelFault ? @"fault"

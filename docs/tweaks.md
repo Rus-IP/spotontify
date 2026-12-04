@@ -649,9 +649,16 @@ Redesigned:
                   friend with the track and how long ago, or a green ring and bars while listening now, opening Spotify's own
                   sheet of that friend; Invite friends last), a line in its place when others' activity is off in Spotify's
                   settings or the feed failed, and a Profile and settings row that opens the drawer; it stays under a
-                  friend's sheet and closes on a tap outside it. The faces of up to two friends listening now, then +N, sit
-                  overlapped at the avatar's bottom right, the
-                  feed's first cards 24pt under the title row, the gap between its sections, on any iOS, on a Friday
+                  friend's sheet and closes on a tap outside it or when Home leaves the window. The faces of up to two
+                  friends listening now, then +N, sit overlapped at the avatar's bottom right, and while any friend is
+                  listening a green segment runs round the pill's outline in place of Spotify's pulse round the avatar
+                  (winning over the Friday ring); in Spotify's sheet of a friend, Jam's row is brought down to its button's
+                  height where a constraint of the spacer allows it ([diag:friendsheet] logs what sets it), and its chat
+                  (the reply field, Go to chat, the reactions, the invite by message) stays off: Spotify's chat does not
+                  work here, so Shared/FriendsActivity/FriendsActivityGating.x forces its flags off over any override while
+                  Friends Activity is on, the
+                  feed's first cards 24pt under the title row, the gap between its sections, on any iOS, iOS 26's top edge
+                  blur over the feed only once it has scrolled (at rest the top is the page's own color), on a Friday
                   a thin ring of pinks and purples turning round that pill (at 30 frames a second, still under Reduce Motion,
                   going and coming back with the pill as the title row scrolls), Top picks
                   (the first shelf, or the one Cards from names, found in Spotify's feed model before its cells are

@@ -153,7 +153,7 @@ static void spin(CALayer *layer, CFTimeInterval period) {
     [_deco.layer addSublayer:_rim];
 
     _label = [UILabel new];
-    _label.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
+    _label.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
     _label.textAlignment = NSTextAlignmentCenter;
     _label.adjustsFontSizeToFitWidth = YES;
     _label.minimumScaleFactor = 0.8;
@@ -173,7 +173,7 @@ static void spin(CALayer *layer, CFTimeInterval period) {
     [self bringSubviewToFront:self.deco];
     self.deco.frame = bounds;
     self.deco.layer.cornerRadius = radius;
-    self.label.frame = CGRectInset(bounds, 12, 0);
+    self.label.frame = CGRectInset(bounds, 16, 0); // kWrappedPad
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -569,7 +569,8 @@ static SGRHomeFilterButton *pillButton(NSString *symbol, NSString *label) {
 
 // The Wrapped pill: 34pt tall, standing 8pt before the capsule and level with it; 12pt of glass each side of its name,
 // which shrinks to 0.8 of its size before the pill gives up its place to the title (kWrappedMinWidth).
-static const CGFloat kWrappedHeight = 34, kWrappedGap = 8, kWrappedPad = 12, kWrappedMinWidth = 64;
+// As tall as the capsule beside it (kPillHeight).
+static const CGFloat kWrappedHeight = 44, kWrappedGap = 8, kWrappedPad = 16, kWrappedMinWidth = 72;
 static __weak UIView *sg_wrappedChip;
 // Ours shown; Spotify's shown (ours can be left out for room while it is); and chosen.
 static BOOL sg_wrappedOn, sg_wrappedSpotify, sg_wrappedChosen;
@@ -674,9 +675,11 @@ static void place(UIView *view, CGRect frame) {
 // pill's material as the title row scrolls away (riseGlass). Legacy follows feed evidence across midnight;
 // native keeps the weekday gate. Reduce Motion stops the turn. A turn of 6 s needs no more
 // than 30 frames a second.
-static char kFridayKey;
+// With friends listening now (HomeFriends.x) the same ring is a green segment running round the capsule in place of
+// Spotify's pulse round the avatar, faster, and it wins over the Friday colors.
+static char kFridayKey, kRingTurnKey;
 static const CGFloat kFridayRing = 1.5;
-static const CFTimeInterval kFridayTurn = 6;
+static const CFTimeInterval kFridayTurn = 6, kFriendsTurn = 2.8;
 
 static BOOL sg_glassShown = YES;
 static UIColor *sg_pageTint;
@@ -743,7 +746,8 @@ static void turnRing(CALayer *ring, BOOL on) {
     CABasicAnimation *turn = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
     turn.fromValue = @0;
     turn.toValue = @(2 * M_PI);
-    turn.duration = kFridayTurn;
+    NSNumber *period = objc_getAssociatedObject(ring, &kRingTurnKey);
+    turn.duration = period ? period.doubleValue : kFridayTurn;
     turn.repeatCount = HUGE_VALF;
     turn.removedOnCompletion = NO;
     turn.preferredFrameRateRange = CAFrameRateRangeMake(10, 30, 30);
@@ -759,7 +763,8 @@ static BOOL showFridayRing(void) {
 
 static void layoutFriday(UIView *holder, CGSize size) {
     CALayer *ring = objc_getAssociatedObject(holder, &kFridayKey);
-    BOOL friday = showFridayRing() && size.width > 1;
+    BOOL friends = SGRHomeFriendsListening() > 0;
+    BOOL friday = (friends || showFridayRing()) && size.width > 1;
     if (!friday) {
         [ring.sublayers.firstObject removeAnimationForKey:@"turn"];
         ring.hidden = YES;
@@ -787,9 +792,22 @@ static void layoutFriday(UIView *holder, CGSize size) {
     UIColor *base = sg_fridayAccent;
     if (legacyFridayEvidence() && base)
         base = selectedMusicAccent() ?: nativeMusicStrokeAccent() ?: base;
-    id palette = base ?: (id)NSNull.null;
+    id palette = friends ? @"friends" : base ?: (id)NSNull.null;
     id previous = objc_getAssociatedObject(ring, &kFridayPaletteKey);
-    if (![previous isEqual:palette] && !base) {
+    if (![previous isEqual:palette]) {
+        // A new turn's period takes a new animation.
+        [colors removeAnimationForKey:@"turn"];
+        objc_setAssociatedObject(ring, &kRingTurnKey, @(friends ? kFriendsTurn : kFridayTurn), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        colors.locations = nil;
+    }
+    if (![previous isEqual:palette] && friends) {
+        // Spotify's green: a bright head with a fading tail, then a gap, turning round the outline.
+        UIColor *green = [UIColor colorWithRed:0x1E / 255.0 green:0xD7 / 255.0 blue:0x60 / 255.0 alpha:1];
+        colors.colors = @[(id)[green colorWithAlphaComponent:0].CGColor, (id)[green colorWithAlphaComponent:0].CGColor,
+                          (id)[green colorWithAlphaComponent:0.35].CGColor, (id)green.CGColor, (id)[green colorWithAlphaComponent:0].CGColor];
+        colors.locations = @[@0, @0.6, @0.82, @0.97, @1];
+        objc_setAssociatedObject(ring, &kFridayPaletteKey, palette, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (![previous isEqual:palette] && !base) {
         UIColor *pink = [UIColor colorWithRed:1 green:0.36 blue:0.72 alpha:1], *violet = [UIColor colorWithRed:0.62 green:0.36 blue:1 alpha:1];
         UIColor *magenta = [UIColor colorWithRed:0.92 green:0.3 blue:1 alpha:1], *rose = [UIColor colorWithRed:1 green:0.55 blue:0.8 alpha:1];
         colors.colors = @[(id)pink.CGColor, (id)violet.CGColor, (id)magenta.CGColor, (id)rose.CGColor, (id)pink.CGColor];
@@ -1402,7 +1420,25 @@ static void riseGlass(UIView *glass, CGAffineTransform transform, CGFloat alpha)
 
 static void insetFeed(UIScrollView *feed);
 
+// iOS 26's top edge effect blurred the feed under the header from the first frame, the first cards starting inside
+// its region, so at rest the page's top read as another color (mark 13, 4 Dec 2026). It comes on once the feed has
+// scrolled up under the header, and goes when it is back at rest; written only on a crossing, with a little hysteresis.
+static void gateTopEdge(UIScrollView *feed) {
+    if (!feed) return;
+    if (@available(iOS 26.0, *)) {
+        UIScrollEdgeEffect *top = feed.topEdgeEffect;
+        CGFloat scrolled = feed.contentOffset.y + feed.adjustedContentInset.top;
+        BOOL on = top.hidden ? scrolled > 2 : scrolled > 0.5;
+        if (top.hidden != !on) {
+            top.hidden = !on;
+            static NSUInteger logged;
+            if (logged++ < 6) SGLog(@"[diag:home-top-blur] top edge %@ at %.1f", on ? @"on" : @"off", scrolled);
+        }
+    }
+}
+
 static void followScroll(UIScrollView *scroll) {
+    gateTopEdge(scroll);
     insetFeed(scroll);
     UILabel *title = sg_header ? objc_getAssociatedObject(sg_header, &kTitleKey) : nil;
     if (!title || !scroll) return;
@@ -1443,6 +1479,10 @@ static char kFollowerKey, kEdgeKey;
 static __weak UIScrollView *sg_feed;
 static void insetFeed(UIScrollView *feed);
 static __weak UIView *sg_pageView;
+
+void SGRHomeHeaderRefresh(void) {
+    [sg_pageView setNeedsLayout];
+}
 
 
 // A large card's cover may arrive with no new controller layout. Reuse the

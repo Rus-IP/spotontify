@@ -134,6 +134,12 @@ static NSArray<SGFriendActivityItem *> *liveFriends(void) {
     return live;
 }
 
+
+NSUInteger SGRHomeFriendsListening(void) {
+    if (!sg_friendsOn || settingState(@selector(isViewOthersListeningActivityEnabled)) == 0) return 0;
+    return liveFriends().count;
+}
+
 static void refreshFriends(BOOL force) {
     if (!sg_friendsOn || sg_friendsFetching) return;
     if (!force && sg_friendsFetched > 0 && CACurrentMediaTime() - sg_friendsFetched < kFriendsRefresh) return;
@@ -375,7 +381,9 @@ static __weak SGRHomeFriendsPopover *sg_popover;
     _carousel = [UIScrollView new];
     _carousel.showsHorizontalScrollIndicator = NO;
     _carousel.alwaysBounceHorizontal = YES;
-    _carousel.clipsToBounds = NO;
+    // Clipped to the panel: the items scroll under its edges, never past them (mark 15). Each face's ring stays
+    // inside its item, so nothing of an item is cut.
+    _carousel.clipsToBounds = YES;
     [_panel addSubview:_carousel];
 
     _hint = [UILabel new];
@@ -685,6 +693,8 @@ void SGRHomeFriendsLayout(UIView *host, CGRect face, UIView *faceView) {
             [NSNotificationCenter.defaultCenter addObserverForName:SGRHomeFriendsChanged object:nil queue:nil usingBlock:^(NSNotification *n) {
                 UIView *lastHost = sg_friendsHost;
                 if (lastHost.window) SGRHomeFriendsLayout(lastHost, sg_friendsFaceRect, sg_friendsFace);
+                // The capsule's green ring (HomeHeader.x) comes and goes with the friends listening now.
+                SGRHomeHeaderRefresh();
             }];
         });
     }
@@ -697,6 +707,11 @@ void SGRHomeFriendsLayout(UIView *host, CGRect face, UIView *faceView) {
     target.hidden = !faceView;
     badge.hidden = !faceView;
     if (!faceView) return;
+    // Spotify's own green pulse round the avatar gives way to the capsule's turning segment (HomeHeader.x). By alpha:
+    // FriendsActivityGating.x hides and shows the container itself as the feed goes.
+    SGForEachView(faceView, ^(UIView *v) {
+        if (v.alpha != 0 && [NSStringFromClass(v.class) containsString:@"PulseContainerView"]) v.alpha = 0;
+    });
     target.frame = CGRectInset(face, -6, -5);
     NSArray *live = settingState(@selector(isViewOthersListeningActivityEnabled)) == 0 ? @[] : liveFriends();
     CGFloat wide = [badge showFriends:live];
@@ -709,9 +724,64 @@ void SGRHomeFriendsLayout(UIView *host, CGRect face, UIView *faceView) {
     refreshFriends(NO);
 }
 
+#pragma mark - a friend's sheet
+
+// Jam's row in Spotify's sheet of a friend ("Listen together, from anywhere" and Join Jam) stood 58pt tall for a 31pt
+// button: its Encore stack holds a bare UIView spacer between the line and the button, 87x58 (mark 16, 4 Dec 2026),
+// with ~14pt of air above and below the button. What makes the spacer 58 tall is not in the tree; a height constraint
+// of its own above 40 is brought down to the button's, and once a launch the constraints there are logged
+// ([diag:friendsheet]) to prove it or show what does it.
+static void tightenJam(UIView *root) {
+    __block UIView *jam = nil;
+    SGForEachView(root, ^(UIView *v) {
+        NSString *name = NSStringFromClass(v.class);
+        if (!jam && [name containsString:@"Jam_"] && [name containsString:@"ListeningActivityDetailsElementProps"]) jam = v;
+    });
+    if (!jam) return;
+    __block UIView *spacer = nil, *button = nil;
+    SGForEachView(jam, ^(UIView *v) {
+        if (!spacer && v.class == UIView.class && !v.subviews.count && v.bounds.size.height > 40) spacer = v;
+        if (!button && [v isKindOfClass:UIControl.class]) button = v;
+    });
+    if (!spacer) return;
+    CGFloat want = button ? MAX(31, ceil(button.bounds.size.height)) : 31;
+    NSMutableArray<NSLayoutConstraint *> *mine = [NSMutableArray array];
+    for (UIView *holder = spacer; holder && holder != jam.superview; holder = holder.superview) {
+        for (NSLayoutConstraint *c in holder.constraints) {
+            BOOL height = (c.firstItem == spacer && c.firstAttribute == NSLayoutAttributeHeight && !c.secondItem) ||
+                          (c.secondItem == spacer && c.secondAttribute == NSLayoutAttributeHeight && !c.firstItem);
+            if (c.firstItem == spacer || c.secondItem == spacer) [mine addObject:c];
+            if (height && c.constant > 40) c.constant = want;
+        }
+    }
+    static BOOL logged;
+    if (!logged) {
+        logged = YES;
+        NSMutableArray<NSString *> *lines = [NSMutableArray array];
+        for (NSLayoutConstraint *c in mine) [lines addObject:c.description];
+        SGLog(@"[diag:friendsheet] jam %@ spacer %@ intrinsic %@ hugging %.0f/%.0f, stack %@ %@, constraints on the spacer: %@",
+              NSStringFromCGRect(jam.frame), NSStringFromCGRect(spacer.frame), NSStringFromCGSize(spacer.intrinsicContentSize),
+              [spacer contentHuggingPriorityForAxis:UILayoutConstraintAxisVertical],
+              [spacer contentCompressionResistancePriorityForAxis:UILayoutConstraintAxisVertical],
+              NSStringFromClass(spacer.superview.class), NSStringFromCGRect(spacer.superview.frame),
+              lines.count ? [lines componentsJoinedByString:@" | "] : @"none");
+    }
+}
+
+%group SGRFriendSheet
+%hook _TtC50ListeningActivity_ListeningActivityDetailsPageImpl38ListeningActivityDetailsViewController
+- (void)viewDidLayoutSubviews {
+    %orig;
+    UIView *view = ((UIViewController *)self).viewIfLoaded;
+    if (view.window) tightenJam(view);
+}
+%end
+%end
+
 %ctor {
     if (!SGRedesignedUI() || !SGRHomeLook() || !SGFlag(SGKeyListeningActivity, NO)) return;
     sg_friendsOn = YES;
+    if (objc_getClass("_TtC50ListeningActivity_ListeningActivityDetailsPageImpl38ListeningActivityDetailsViewController")) %init(SGRFriendSheet);
     Class settings = objc_getClass("_TtC30ListeningActivity_SettingsImpl29ListeningActivitySettingsImpl");
     SEL enabled = @selector(isListeningActivityEnabled), others = @selector(isViewOthersListeningActivityEnabled);
     if (settings && class_getInstanceMethod(settings, enabled))

@@ -59,6 +59,25 @@ static NSSet<NSString *> *listeningActivityForcedFlags(void) {
     return keys;
 }
 
+// Spotify's chat in the friend sheet and the drawer: the reply field and Go to chat, the reactions row (a reaction is
+// sent as a chat message) and the invite by message. Spotify's chat does not work in this app, so they are kept off
+// while Listening Activity is on, over any override (mark 16, 4 Dec 2026). Jam's row stays.
+static NSSet<NSString *> *listeningActivityChatFlags(void) {
+    static NSSet<NSString *> *keys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        keys = [NSSet setWithArray:@[
+            @"ios-listening-activity.enable_text_input_detail_sheet",
+            @"ios-listening-activity.custom_reactions_enabled",
+            @"ios-listening-activity.following_reactions_enabled",
+            @"ios-listening-activity.side_drawer_messaging_invite_enabled",
+            @"ios-campfire-properties-impl.listening_activity_prompt_enabled",
+            @"ios-campfire-properties-impl.listening_activity_prompt_group_chats_enabled",
+        ]];
+    });
+    return keys;
+}
+
 #pragma mark - ProductState Overrides
 
 @interface SPTCoreProductState : NSObject
@@ -583,6 +602,14 @@ static Class checkedFeedDelegate(NSString *name) {
         },
         ^id(NSString *key) {
             return (SGFlag(SGKeyListeningActivity, NO) && [forcedFlags containsObject:key]) ? @YES : nil;
+        });
+    NSSet<NSString *> *chatFlags = listeningActivityChatFlags();
+    SGRegisterFlagForcer(YES,
+        ^id(NSString *key) {
+            return (sg_listeningActivityEnabled && [chatFlags containsObject:key]) ? @NO : nil;
+        },
+        ^id(NSString *key) {
+            return (SGFlag(SGKeyListeningActivity, NO) && [chatFlags containsObject:key]) ? @NO : nil;
         });
 
     if (!sg_listeningActivityEnabled) return;

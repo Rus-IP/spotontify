@@ -1,12 +1,14 @@
-// Bug mark: while Mod > Bug mark is on, holding three fingers on the screen anywhere puts a numbered line in the
-// log, "[spotifyglass] [diag:mark] N ...", which the log triage on the Mac cuts the log at, so a bug found on the
+// Bug mark: while Mod > Bug mark is on, a translucent button with a flag floats over the app, as AssistiveTouch's
+// does: dragged anywhere, it settles against the nearer side and stays there across launches. A double tap on it
+// puts a numbered line in the log, "[spotifyglass] [diag:mark] N ...", which the log triage on the Mac cuts the log at, so a bug found on the
 // phone can be pointed at in a log of megabytes. Each mark also keeps a screenshot and the screen's view tree in
 // Caches/Vitrine/Launch (mark-N.jpg, mark-N.txt with the views on screen only; the last kept marks only), answers with a tap of the Taptic
 // Engine and shows "Mark N" for a moment. The number goes on across launches.
 //
-// Off (the default), no recognizer is added and nothing is logged. Switching off deletes every mark's files, so a
-// share holds only marks made since the switch last went on; the numbers go on. The switch takes effect at once; a launch with
-// it on adds the recognizer to every window of the app as it appears, the mod's own included.
+// The button is a window of its own above the app's, which takes no touch but the button's and is left out of the
+// marks' screenshots and trees. Off (the default), no window is made and nothing is logged. Switching off deletes
+// every mark's files, so a share holds only marks made since the switch last went on; the numbers go on. The switch
+// takes effect at once; a launch with it on shows the button as the app's first window appears.
 //
 // Threading: main thread only.
 #import <UIKit/UIKit.h>
@@ -17,7 +19,7 @@
 // screen dumps (Diagnostics.x), so the switch does not make a recorded tree unclean.
 #define SGKeyBugMarkCount @"spotifyglass.bugmark.count"
 
-// Adds the gesture to every window (and to each one that appears later) or takes it away.
+// Shows the button (now, or with the app's first window) or takes it away.
 void SGBugMarkApply(BOOL on);
 // The files the kept marks left, oldest first.
 NSArray<NSURL *> *SGBugMarkFiles(void);

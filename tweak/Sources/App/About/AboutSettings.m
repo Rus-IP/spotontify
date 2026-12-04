@@ -65,7 +65,7 @@ static void shareBugMarks(void) {
         if (!zip) {
             UIAlertController *alert = [UIAlertController alertControllerWithTitle:files ? @"Couldn't make the zip" : @"No marks yet"
                                                                           message:files ? @"Try again in a moment."
-                                                                                        : @"Hold three fingers on the screen anywhere in Spotify to make one."
+                                                                                        : @"Double-tap the flag button floating over Spotify to make one."
                                                                    preferredStyle:UIAlertControllerStyleAlert];
             [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
             [top presentViewController:alert animated:YES completion:nil];
@@ -77,10 +77,10 @@ static void shareBugMarks(void) {
     });
 }
 
-// Bug mark (Diagnostics/SGBugMark.h): a numbered line in the log from a three-finger hold, to find a bug by in the
+// Bug mark (Diagnostics/SGBugMark.h): a numbered line in the log from a double tap on a floating flag button, to find a bug by in the
 // logs shared above. Off until switched on, and on or off at once.
 static SGModSection *bugMarkSection(void) {
-    SGModRow *mark = withSymbol(SGOptionRow(@"Bug mark", @"Hold three fingers anywhere to put a numbered mark in the log, with a screenshot and the screen's views", SGKeyBugMark), @"flag");
+    SGModRow *mark = withSymbol(SGOptionRow(@"Bug mark", @"A flag button floats over Spotify; drag it anywhere, double-tap it to put a numbered mark in the log, with a screenshot and the screen's views", SGKeyBugMark), @"flag");
     mark.changed = ^(BOOL on) { SGBugMarkApply(on); };
     SGModRow *share = withSymbol(SGActionRow(@"Share bug marks", @"One zip of the screenshots and view trees of the marks made since Bug mark went on (the last 20). Song names can show.",
                                              ^{ shareBugMarks(); }), @"photo.on.rectangle");

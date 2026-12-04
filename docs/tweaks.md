@@ -935,13 +935,16 @@ one distinct sampled state per run; network bytes, CPU and heap were **not**
 measured. The compatibility trade-off and details for review are in
 `docs/pr227-getstate-cap-measurement.md`.
 
-In every build, Mod > **Bug mark** (`Diagnostics/SGBugMark.m`, off unless `spotifyglass.bugmark` is set) adds a
-three-finger long press to every window of the app. Each hold logs `[spotifyglass] [diag:mark] N ...` with a number
+In every build, Mod > **Bug mark** (`Diagnostics/SGBugMark.m`, off unless `spotifyglass.bugmark` is set) floats a
+translucent button with MUI's FlagCircle over the app, as AssistiveTouch's does: a window of its own above the app's that
+takes no touch but the button's, faint at rest, dragged anywhere and settling against the nearer side, where it stays
+across launches (`bugmark-spot.txt`). Each double tap on it logs `[spotifyglass] [diag:mark] N ...` with a number
 that goes on across launches, keeps a screenshot and the visible views as `mark-N.jpg` and `mark-N.txt` in
-`Caches/Vitrine/Launch` (the last 20 marks), taps the Taptic Engine and shows "Mark N" for a moment. Once a hold is
-recognized the fingers' touches and every gesture they went to are cancelled, so nothing under them is tapped. The
+`Caches/Vitrine/Launch` (the last 20 marks), taps the Taptic Engine and shows "Mark N" for a moment. The screenshot is
+drawn in the screen's own format (an opaque standard-range one came out black on a P3 screen), and the button's window
+is left out of it and of the tree. The
 tree is the views on screen only, a line each. Share bug marks sends one zip, `vitrine-marks-<date-time>.zip`, holding
-a folder of that name with the files. Switching Bug mark off deletes them; the numbers go on. The log triage on the Mac cuts the shared log at these lines. Off, no recognizer is added.
+a folder of that name with the files. Switching Bug mark off deletes them; the numbers go on. The log triage on the Mac cuts the shared log at these lines. Off, no window is made.
 
 A build with FLEX in it (`make build`, `make install FLEX=1`) runs `Diagnostics/`: the tree server, the hang
 sampler, and the phone driver, which lets an agent on the Mac work the app without anyone touching the phone.

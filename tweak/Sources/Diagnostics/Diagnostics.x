@@ -169,7 +169,9 @@ NSString *SGVisibleScreenTree(void) {
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class]) continue;
         for (UIWindow *window in ((UIWindowScene *)scene).windows) {
-            if (window.hidden || window.alpha < 0.01 || [NSStringFromClass(window.class) containsString:@"FLEX"]) continue;
+            // FLEX's and the bug mark's button (SGBugMark.m) are the mod's tools, not the screen.
+            NSString *name = NSStringFromClass(window.class);
+            if (window.hidden || window.alpha < 0.01 || [name containsString:@"FLEX"] || [name hasPrefix:@"SGBugMark"]) continue;
             if (!root || window.isKeyWindow) root = window.rootViewController;
             [out appendFormat:@"== window %@ level %.0f\n", window.class, window.windowLevel];
             appendVisible(window, window, window.bounds, 0, out);

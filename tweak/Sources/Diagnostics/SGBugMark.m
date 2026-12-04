@@ -1,16 +1,17 @@
 // See SGBugMark.h.
 #import <objc/runtime.h>
-#import <UIKit/UIGestureRecognizerSubclass.h>
 #import "Core/SGCore.h"
 #import "Diagnostics.h"
 #import "SGBugMark.h"
 
 // Marks whose files are kept; an older mark's screenshot and tree are deleted as a new one is made.
 static const NSInteger kKeptMarks = 20;
-// Longer than a long press of Spotify's own, so a three-finger hold that means something else rarely makes a mark.
-static const NSTimeInterval kHold = 0.8;
+// The button's side, its icon's, and how far it keeps from the screen's edges and the safe area's.
+static const CGFloat kButtonSide = 58, kIconSide = 40, kEdgeGap = 6;
+// How long the button stays bright after a touch, and how faint it is at rest, as AssistiveTouch's is.
+static const NSTimeInterval kRestAfter = 3;
+static const CGFloat kRestAlpha = 0.4;
 
-static char kRecognizerKey;
 static id sg_windowObserver;
 
 // Writing, pruning, deleting and zipping the files one after another, so switching off never races a write.
@@ -34,6 +35,12 @@ static NSString *countPath(void) {
     return [markDirectory() stringByAppendingPathComponent:@"bugmark-count.txt"];
 }
 
+// Where the button was left, "<side> <height>": 0 for the left edge, 1 for the right, and its center's height as a
+// share of the room it can move in. A file beside the marks, not a setting, so a backup and a screen dump leave it out.
+static NSString *spotPath(void) {
+    return [markDirectory() stringByAppendingPathComponent:@"bugmark-spot.txt"];
+}
+
 NSArray<NSURL *> *SGBugMarkFiles(void) {
     NSString *directory = markDirectory();
     NSMutableArray<NSString *> *names = [NSMutableArray array];
@@ -51,28 +58,92 @@ NSArray<NSURL *> *SGBugMarkFiles(void) {
     return urls;
 }
 
-// Every visible window of the scene, bottom to top, drawn as the screen shows them now.
+@class SGBugMarkWindow;
+static SGBugMarkWindow *sg_window;
+static BOOL takesMark(UIWindow *window);
+
+@interface SGBugMarkButton : UIView
+// 0 against the left edge, 1 the right; the center's height as a share of the room it moves in.
+@property (nonatomic) NSInteger side;
+@property (nonatomic) CGFloat share;
+@property (nonatomic, readonly) BOOL dragging;
+- (void)settleOn:(NSInteger)side height:(CGFloat)share animated:(BOOL)animated;
+@end
+
+@interface SGBugMarkWindow : UIWindow
+@property (nonatomic, strong, readonly) SGBugMarkButton *button;
+@end
+
+@interface SGBugMarkRoot : UIViewController
+@end
+
+// The keyboard's windows draw what another process shows; nothing to mark there, and no button goes with them.
+static BOOL takesMark(UIWindow *window) {
+    NSString *name = NSStringFromClass(window.class);
+    return ![name hasPrefix:@"UIRemoteKeyboard"] && ![name hasPrefix:@"UITextEffects"];
+}
+
+// The button's window in the scene an app window of the scene just appeared in.
+static void showButtonIn(UIWindowScene *scene) {
+    if (!scene) return;
+    if (!sg_window) sg_window = [[SGBugMarkWindow alloc] initWithWindowScene:scene];
+    else if (sg_window.windowScene != scene) sg_window.windowScene = scene;
+    if (sg_window.hidden) sg_window.hidden = NO;
+}
+
+static UIWindowScene *activeScene(void) {
+    UIWindowScene *found = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        if (!found || scene.activationState == UISceneActivationStateForegroundActive) found = (UIWindowScene *)scene;
+    }
+    return found;
+}
+
+// Every visible window of the scene but the button's, bottom to top, drawn as the screen shows them now. The
+// renderer's own format for the screen: an opaque standard-range one (P3 screens are extended-range) came out
+// black from every window, marks 10-12 of 4 Dec 2026.
 static UIImage *screenshot(UIWindowScene *scene) {
     if (!scene) return nil;
     NSArray<UIWindow *> *windows = [scene.windows sortedArrayUsingComparator:^NSComparisonResult(UIWindow *a, UIWindow *b) {
         return a.windowLevel < b.windowLevel ? NSOrderedAscending : a.windowLevel > b.windowLevel ? NSOrderedDescending : NSOrderedSame;
     }];
     CGRect bounds = scene.coordinateSpace.bounds;
-    // The screen's own resolution (a drawing bug can be a pixel wide), in 8-bit color: a wide-range context of a P3
-    // screen would double the memory and the time for nothing a JPEG keeps.
-    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
-    format.opaque = YES;
-    format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:bounds format:format];
-    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:bounds format:[UIGraphicsImageRendererFormat preferredFormat]];
+    __block NSUInteger drawn = 0, failed = 0;
+    UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        [UIColor.blackColor setFill];
+        UIRectFill(bounds);
         for (UIWindow *window in windows) {
-            if (window.hidden || window.alpha <= 0) continue;
-            [window drawViewHierarchyInRect:window.frame afterScreenUpdates:NO];
+            if (window.hidden || window.alpha <= 0 || [window isKindOfClass:SGBugMarkWindow.class]) continue;
+            if ([window drawViewHierarchyInRect:window.frame afterScreenUpdates:NO]) drawn++;
+            else failed++;
         }
     }];
+    if (failed) SGLog(@"[diag:mark] screenshot: %lu windows drawn, %lu failed", (unsigned long)drawn, (unsigned long)failed);
+    return image;
 }
 
-// "Mark N" in a glass capsule near the top of the window, gone after a moment; it takes no touches.
+// MUI's FlagCircle (@mui/icons-material/FlagCircle, Apache 2.0, the Material Symbols glyph) in its 24-unit box:
+// a disc with a flag cut out of it.
+static UIImage *flagCircle(CGFloat side) {
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(side, side)];
+    UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        CGFloat u = side / 24;
+        UIBezierPath *path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(2 * u, 2 * u, 20 * u, 20 * u)];
+        CGPoint flag[] = {{18, 15}, {13, 15}, {12, 13}, {9.5, 13}, {9.5, 18}, {8, 18}, {8, 7}, {14, 7}, {15, 9}, {18, 9}};
+        [path moveToPoint:CGPointMake(flag[0].x * u, flag[0].y * u)];
+        for (NSUInteger i = 1; i < sizeof(flag) / sizeof(flag[0]); i++) [path addLineToPoint:CGPointMake(flag[i].x * u, flag[i].y * u)];
+        [path closePath];
+        path.usesEvenOddFillRule = YES;
+        [UIColor.blackColor setFill];
+        [path fill];
+    }];
+    return [image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+
+// "Mark N" in a glass capsule near the top, gone after a moment; it takes no touches. It comes and goes by its
+// glass's effect and its label's alpha, never an alpha on the glass or above it, which UIKit draws wrongly.
 static void showBadge(UIWindow *window, NSInteger number) {
     UILabel *label = [UILabel new];
     label.text = [NSString stringWithFormat:@"Mark %ld", (long)number];
@@ -84,82 +155,43 @@ static void showBadge(UIWindow *window, NSInteger number) {
                                                              window.safeAreaInsets.top + 8, size.width, size.height)];
     badge.userInteractionEnabled = NO;
     badge.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
+    UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:nil];
     glass.frame = badge.bounds;
     glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     SGShapeGlass(glass, size.height / 2, YES);
     [badge addSubview:glass];
     label.center = CGPointMake(size.width / 2, size.height / 2);
+    label.alpha = 0;
     [glass.contentView addSubview:label];
-    badge.alpha = 0;
     [window addSubview:badge];
-    [UIView animateWithDuration:0.2 animations:^{ badge.alpha = 1; } completion:^(BOOL finished) {
-        [UIView animateWithDuration:0.3 delay:1.2 options:0 animations:^{ badge.alpha = 0; }
-                         completion:^(BOOL done) { [badge removeFromSuperview]; }];
+    [UIView animateWithDuration:0.2 animations:^{
+        glass.effect = SGGlassEffect();
+        label.alpha = 1;
+    } completion:^(BOOL finished) {
+        [UIView animateWithDuration:0.3 delay:1.2 options:0 animations:^{
+            glass.effect = nil;
+            label.alpha = 0;
+        } completion:^(BOOL done) { [badge removeFromSuperview]; }];
     }];
 }
 
-@interface SGBugMarkRecognizer : UILongPressGestureRecognizer <UIGestureRecognizerDelegate>
-@end
-
-@implementation SGBugMarkRecognizer {
-    // The fingers of this hold, kept to find every recognizer UIKit sent them to.
-    NSHashTable<UITouch *> *_touches;
-}
-
-- (instancetype)init {
-    if (!(self = [super initWithTarget:nil action:NULL])) return nil;
-    [self addTarget:self action:@selector(held)];
-    self.numberOfTouchesRequired = 3;
-    self.minimumPressDuration = kHold;
-    self.allowableMovement = 30;
-    // Until the hold is recognized Spotify's views get every touch as if the recognizer were not there; once it
-    // is, their touches are cancelled, so a button under a finger is not tapped as the fingers lift.
-    self.cancelsTouchesInView = YES;
-    self.delaysTouchesBegan = NO;
-    self.delaysTouchesEnded = NO;
-    self.delegate = self;
-    _touches = [NSHashTable weakObjectsHashTable];
-    return self;
-}
-
-- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    for (UITouch *touch in touches) [_touches addObject:touch];
-    [super touchesBegan:touches withEvent:event];
-}
-
-- (void)reset {
-    [super reset];
-    [_touches removeAllObjects];
-}
-
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
-    return YES;
-}
-
-// Every other recognizer the fingers went to (UIKit's own list per touch, so the views they landed on, whatever
-// is under them now) is reset by switching it off and on: one that has begun (a scroll, a long press) is
-// cancelled, one still waiting (a tap) fails, so none acts as the fingers lift. Recognizing alongside every other
-// (above) lets the mark win over one that began first.
-- (void)cancelOthers {
-    NSMutableSet<UIGestureRecognizer *> *others = [NSMutableSet set];
-    for (UITouch *touch in _touches) {
-        for (UIGestureRecognizer *other in touch.gestureRecognizers) {
-            if (other != self && other.enabled) [others addObject:other];
-        }
+// The window a mark names in the log: the scene's key window, or its topmost visible one of the app's.
+static UIWindow *markedWindow(UIWindowScene *scene) {
+    UIWindow *key = scene.keyWindow;
+    if (key && ![key isKindOfClass:SGBugMarkWindow.class]) return key;
+    UIWindow *top = nil;
+    for (UIWindow *window in scene.windows) {
+        if (window.hidden || [window isKindOfClass:SGBugMarkWindow.class] || !takesMark(window)) continue;
+        if (!top || window.windowLevel >= top.windowLevel) top = window;
     }
-    for (UIGestureRecognizer *other in others) {
-        other.enabled = NO;
-        other.enabled = YES;
-    }
+    return top;
 }
 
-- (void)held {
-    // Switched off while this window was out of every scene, so the recognizer was not taken off it.
-    if (self.state != UIGestureRecognizerStateBegan || !sg_windowObserver) return;
-    [self cancelOthers];
-    UIWindow *window = (UIWindow *)self.view;
-    // A number in the log means one hold, ever: the count is kept in the defaults and in a file beside the marks,
+static void makeMark(UIWindowScene *scene) {
+    // Switched off between the tap and now.
+    if (!sg_windowObserver || !scene) return;
+    UIWindow *window = markedWindow(scene);
+    // A number in the log means one mark, ever: the count is kept in the defaults and in a file beside the marks,
     // as Reset all settings clears the one and switching off the marks' files, and the numbers go on past both
     // and past any mark still on disk.
     NSInteger onDisk = [[NSString stringWithContentsOfFile:countPath() encoding:NSUTF8StringEncoding error:nil] integerValue];
@@ -174,12 +206,12 @@ static void showBadge(UIWindow *window, NSInteger number) {
     [[NSString stringWithFormat:@"%ld", (long)number] writeToFile:countPath() atomically:YES encoding:NSUTF8StringEncoding error:nil];
     UIViewController *top = window.rootViewController;
     while (top.presentedViewController) top = top.presentedViewController;
-    SGLog(@"[diag:mark] %ld window %@ top %@", (long)number, NSStringFromClass(window.class), top ? NSStringFromClass(top.class) : @"none");
+    SGLog(@"[diag:mark] %ld window %@ top %@", (long)number, window ? NSStringFromClass(window.class) : @"none", top ? NSStringFromClass(top.class) : @"none");
     [[[UINotificationFeedbackGenerator alloc] init] notificationOccurred:UINotificationFeedbackTypeSuccess];
-    // Before the badge, so the screenshot shows the screen as it was.
-    UIImage *image = screenshot(window.windowScene);
+    // Before the badge, so the screenshot shows the screen as it was; the button's window is left out of both.
+    UIImage *image = screenshot(scene);
     NSString *tree = SGVisibleScreenTree();
-    showBadge(window, number);
+    if (sg_window) showBadge(sg_window, number);
     dispatch_async(fileQueue(), ^{
         NSFileManager *files = NSFileManager.defaultManager;
         [files createDirectoryAtPath:markDirectory() withIntermediateDirectories:YES attributes:nil error:nil];
@@ -190,38 +222,203 @@ static void showBadge(UIWindow *window, NSInteger number) {
         }
         unsigned long long shotBytes = [files attributesOfItemAtPath:markPath(number, @"jpg") error:nil].fileSize;
         unsigned long long treeBytes = [files attributesOfItemAtPath:markPath(number, @"txt") error:nil].fileSize;
-        SGLog(@"[diag:mark] %ld saved: screenshot %d %llu KB, tree %d %llu KB", (long)number, shot, shotBytes / 1024, saved, treeBytes / 1024);
+        SGLog(@"[diag:mark] %ld saved: screenshot %d %llu KB %.0fx%.0f@%.0f, tree %d %llu KB", (long)number, shot, shotBytes / 1024,
+              image.size.width, image.size.height, image.scale, saved, treeBytes / 1024);
     });
+}
+
+#pragma mark - the button
+
+// A dark, translucent rounded square with the flag on it, as AssistiveTouch's button is with its rings: dragged
+// anywhere, it settles against the nearer side; a double tap makes a mark. Faint at rest, bright while touched.
+@implementation SGBugMarkButton {
+    UIImageView *_icon;
+    CGPoint _grab;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.62];
+    self.layer.cornerRadius = 16;
+    self.layer.cornerCurve = kCACornerCurveContinuous;
+    self.layer.borderWidth = 1;
+    self.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.14].CGColor;
+    self.layer.shadowColor = UIColor.blackColor.CGColor;
+    self.layer.shadowOpacity = 0.3;
+    self.layer.shadowRadius = 8;
+    self.layer.shadowOffset = CGSizeMake(0, 3);
+    _icon = [[UIImageView alloc] initWithImage:flagCircle(kIconSide)];
+    _icon.tintColor = [UIColor colorWithWhite:1 alpha:0.92];
+    _icon.frame = CGRectMake((kButtonSide - kIconSide) / 2, (kButtonSide - kIconSide) / 2, kIconSide, kIconSide);
+    [self addSubview:_icon];
+
+    UITapGestureRecognizer *twice = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tappedTwice:)];
+    twice.numberOfTapsRequired = 2;
+    [self addGestureRecognizer:twice];
+    UIPanGestureRecognizer *drag = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(dragged:)];
+    [self addGestureRecognizer:drag];
+
+    self.isAccessibilityElement = YES;
+    self.accessibilityLabel = @"Bug mark";
+    self.accessibilityHint = @"Puts a numbered mark in the log, with a screenshot.";
+    self.accessibilityTraits = UIAccessibilityTraitButton;
+    self.alpha = kRestAlpha;
+    return self;
+}
+
+- (void)wake {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(rest) object:nil];
+    if (self.alpha < 1) [UIView animateWithDuration:0.15 animations:^{ self.alpha = 1; }];
+    [self performSelector:@selector(rest) withObject:nil afterDelay:kRestAfter];
+}
+
+- (void)rest {
+    [UIView animateWithDuration:0.4 animations:^{ self.alpha = kRestAlpha; }];
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self wake];
+    [super touchesBegan:touches withEvent:event];
+}
+
+- (void)mark {
+    [self wake];
+    [UIView animateWithDuration:0.1 animations:^{ self.transform = CGAffineTransformMakeScale(0.88, 0.88); } completion:^(BOOL done) {
+        [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.5 initialSpringVelocity:0 options:0
+                         animations:^{ self.transform = CGAffineTransformIdentity; } completion:nil];
+    }];
+    makeMark(self.window.windowScene);
+}
+
+- (void)tappedTwice:(UITapGestureRecognizer *)tap {
+    if (tap.state == UIGestureRecognizerStateRecognized) [self mark];
+}
+
+- (BOOL)accessibilityActivate {
+    [self mark];
+    return YES;
+}
+
+// The room the button's center can move in: the window less the safe area and a gap.
+- (CGRect)room {
+    UIView *host = self.superview;
+    if (!host) return CGRectZero;
+    UIEdgeInsets safe = host.safeAreaInsets;
+    CGFloat half = kButtonSide / 2 + kEdgeGap;
+    CGRect bounds = host.bounds;
+    return CGRectMake(safe.left + half, safe.top + half, MAX(0, bounds.size.width - safe.left - safe.right - half * 2),
+                      MAX(0, bounds.size.height - safe.top - safe.bottom - half * 2));
+}
+
+- (void)dragged:(UIPanGestureRecognizer *)drag {
+    UIView *host = self.superview;
+    CGPoint at = [drag locationInView:host];
+    switch (drag.state) {
+        case UIGestureRecognizerStateBegan:
+            _dragging = YES;
+            [self wake];
+            _grab = CGPointMake(at.x - self.center.x, at.y - self.center.y);
+            break;
+        case UIGestureRecognizerStateChanged:
+            self.center = CGPointMake(at.x - _grab.x, at.y - _grab.y);
+            break;
+        case UIGestureRecognizerStateEnded:
+        case UIGestureRecognizerStateCancelled: {
+            _dragging = NO;
+            // The way it was thrown decides the side, as it does for AssistiveTouch.
+            CGPoint velocity = [drag velocityInView:host];
+            CGFloat landing = self.center.x + velocity.x * 0.15;
+            CGRect room = [self room];
+            NSInteger side = landing > CGRectGetMidX(room) ? 1 : 0;
+            CGFloat y = self.center.y + velocity.y * 0.1;
+            CGFloat share = room.size.height > 0 ? MIN(1, MAX(0, (y - CGRectGetMinY(room)) / room.size.height)) : 0.5;
+            [self settleOn:side height:share animated:YES];
+            [self wake];
+            NSString *spot = [NSString stringWithFormat:@"%ld %.4f", (long)side, share];
+            dispatch_async(fileQueue(), ^{
+                [NSFileManager.defaultManager createDirectoryAtPath:markDirectory() withIntermediateDirectories:YES attributes:nil error:nil];
+                [spot writeToFile:spotPath() atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            });
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+- (void)settleOn:(NSInteger)side height:(CGFloat)share animated:(BOOL)animated {
+    self.side = side;
+    self.share = share;
+    CGRect room = [self room];
+    CGPoint center = CGPointMake(side ? CGRectGetMaxX(room) : CGRectGetMinX(room), CGRectGetMinY(room) + room.size.height * share);
+    if (!animated) {
+        self.center = center;
+        return;
+    }
+    [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.78 initialSpringVelocity:0
+                        options:UIViewAnimationOptionAllowUserInteraction animations:^{ self.center = center; } completion:nil];
+}
+@end
+
+// Above every window of the app's, as AssistiveTouch is; a touch anywhere but on the button goes through it to the
+// windows under it. It never becomes key, never decides the status bar's look, and is left out of the
+// screenshots and view trees of the marks.
+@implementation SGBugMarkWindow
+
+- (instancetype)initWithWindowScene:(UIWindowScene *)scene {
+    if (!(self = [super initWithWindowScene:scene])) return nil;
+    self.windowLevel = UIWindowLevelAlert + 1;
+    self.backgroundColor = UIColor.clearColor;
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    SGBugMarkRoot *root = [SGBugMarkRoot new];
+    self.rootViewController = root;
+    _button = [[SGBugMarkButton alloc] initWithFrame:CGRectMake(0, 0, kButtonSide, kButtonSide)];
+    [root.view addSubview:_button];
+    NSArray<NSString *> *spot = [[NSString stringWithContentsOfFile:spotPath() encoding:NSUTF8StringEncoding error:nil]
+        componentsSeparatedByString:@" "];
+    _button.side = spot.count == 2 ? (spot[0].integerValue ? 1 : 0) : 1;
+    _button.share = spot.count == 2 ? MIN(1, MAX(0, spot[1].doubleValue)) : 0.62;
+    return self;
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    return [hit isDescendantOfView:self.button] ? hit : nil;
+}
+
+- (BOOL)canBecomeKeyWindow {
+    return NO;
+}
+
+- (BOOL)_canAffectStatusBarAppearance {
+    return NO;
 }
 
 @end
 
-// The keyboard's windows draw what another process shows; nothing to mark there.
-static BOOL takesMark(UIWindow *window) {
-    NSString *name = NSStringFromClass(window.class);
-    return ![name hasPrefix:@"UIRemoteKeyboard"] && ![name hasPrefix:@"UITextEffects"];
+// The window's controller: no look of its own, and the app's own say on which ways the screen turns.
+@implementation SGBugMarkRoot
+- (void)loadView {
+    UIView *view = [UIView new];
+    view.backgroundColor = UIColor.clearColor;
+    self.view = view;
 }
 
-static void addTo(UIWindow *window) {
-    if (!takesMark(window) || objc_getAssociatedObject(window, &kRecognizerKey)) return;
-    SGBugMarkRecognizer *recognizer = [SGBugMarkRecognizer new];
-    [window addGestureRecognizer:recognizer];
-    objc_setAssociatedObject(window, &kRecognizerKey, recognizer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    UIWindow *app = markedWindow(self.view.window.windowScene);
+    UIViewController *root = app.rootViewController;
+    return root ? root.supportedInterfaceOrientations : UIInterfaceOrientationMaskPortrait;
 }
 
-static void removeFrom(UIWindow *window) {
-    UIGestureRecognizer *recognizer = objc_getAssociatedObject(window, &kRecognizerKey);
-    if (!recognizer) return;
-    [window removeGestureRecognizer:recognizer];
-    objc_setAssociatedObject(window, &kRecognizerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+// A turn of the screen or a new safe area puts the button back on its side at the same height; not while it is
+// held, which the drag moves itself.
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    SGBugMarkButton *button = ((SGBugMarkWindow *)self.view.window).button;
+    if (![button isKindOfClass:SGBugMarkButton.class] || button.dragging) return;
+    [button settleOn:button.side height:button.share animated:NO];
 }
-
-static void forEachWindow(void (^fn)(UIWindow *)) {
-    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-        if (![scene isKindOfClass:UIWindowScene.class]) continue;
-        for (UIWindow *window in ((UIWindowScene *)scene).windows) fn(window);
-    }
-}
+@end
 
 // The zips and folders earlier shares left in the temporary folder.
 static void forgetZips(void) {
@@ -278,18 +475,22 @@ void SGBugMarkApply(BOOL on) {
     if (on == (sg_windowObserver != nil)) return;
     if (on) {
         // Posted on the main thread for the window that appears: Spotify's, a sheet window of the mod's, an alert's.
+        // The button's own appearing is posted too, and passed over.
         sg_windowObserver = [NSNotificationCenter.defaultCenter addObserverForName:UIWindowDidBecomeVisibleNotification object:nil queue:nil
                                                                         usingBlock:^(NSNotification *note) {
-            if ([note.object isKindOfClass:UIWindow.class]) addTo(note.object);
+            UIWindow *window = note.object;
+            if (![window isKindOfClass:UIWindow.class] || [window isKindOfClass:SGBugMarkWindow.class] || !takesMark(window)) return;
+            showButtonIn(window.windowScene);
         }];
-        // At launch there is no application yet; the notification brings each window as it appears.
-        if (UIApplication.sharedApplication) forEachWindow(^(UIWindow *window) { if (!window.hidden) addTo(window); });
+        // At launch there is no application yet; the notification brings the first window as it appears.
+        if (UIApplication.sharedApplication) showButtonIn(activeScene());
     } else {
         [NSNotificationCenter.defaultCenter removeObserver:sg_windowObserver];
         sg_windowObserver = nil;
-        if (UIApplication.sharedApplication) forEachWindow(^(UIWindow *window) { removeFrom(window); });
+        sg_window.hidden = YES;
+        sg_window = nil;
     }
-    SGLog(@"bug mark: %@", on ? @"on, hold three fingers to mark" : @"off");
+    SGLog(@"bug mark: %@", on ? @"on, double-tap the flag button to mark" : @"off");
 }
 
 __attribute__((constructor)) static void SGBugMarkInit(void) {

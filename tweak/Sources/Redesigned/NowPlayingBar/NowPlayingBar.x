@@ -27,6 +27,7 @@
 #import "Redesigned/Kit/SGRTokens.h"
 #import "Redesigned/Kit/SGRPass.h"
 #import "Shared/Player/PlayerEvents.h"
+#import "Shared/Player/SGLastTrack.h"
 #import "Settings/SGMarquee.h"
 #import "NowPlayingBar.h"
 #import "Redesigned/Navbar/Navbar.h"
@@ -58,6 +59,9 @@ UIView *SGRNowPlayingBarGlassPane(void) {
 // then, since Spotify's own stand-in of the bar (npbSnapshotView) still shows the song the player opened on
 // (issue #7). The bar's labels follow the song while it is hidden, so it is shown for the render and hidden
 // again inside one transaction, which never reaches the screen.
+static NSArray *showPlayingOnBar(UIView *host, CGRect crop);
+static void restoreBar(NSArray *saved);
+
 static UIImage *cleanContentImage(BOOL hidden) {
     UIView *glass = sg_cardGlass;
     UIView *host = glass.superview;
@@ -85,6 +89,10 @@ static UIImage *cleanContentImage(BOOL hidden) {
         host.alpha = 1.0;
         [host layoutIfNeeded];
     }
+    // Rendering the live bar was not enough (issue #7, mark 23 of 4 Dec 2026): hidden under the player, the bar is
+    // not paged on to a song skipped to there, so its page in sight still held the old one. For the render, that
+    // page's text is the song playing now.
+    NSArray *saved = hidden ? showPlayingOnBar(host, crop) : nil;
     glass.hidden = YES;
     if (artwork) artwork.hidden = YES;
 
@@ -96,12 +104,14 @@ static UIImage *cleanContentImage(BOOL hidden) {
     glass.hidden = glassWasHidden;
     if (artwork) artwork.hidden = artWasHidden;
     if (hidden) {
+        restoreBar(saved);
         host.alpha = hostAlpha;
         host.hidden = hostWasHidden;
     }
     [CATransaction commit];
     static NSUInteger logged;
-    if (hidden && logged++ < 3) SGLog(@"player morph: close takes the live bar (host hidden=%d alpha=%.2f)", hostWasHidden, hostAlpha);
+    if (hidden && logged++ < 3) SGLog(@"player morph: close takes the live bar (host hidden=%d alpha=%.2f), %lu page text set to the song now",
+                                     hostWasHidden, hostAlpha, (unsigned long)saved.count / 3);
     return image;
 }
 
@@ -428,6 +438,33 @@ static char kTextKey;
     _artists.alpha = two ? 1 : 0;
 }
 @end
+
+// The pages' text in sight of `crop` (in `host`) set to the song Spotify has now; what each held, to put back.
+static NSArray *showPlayingOnBar(UIView *host, CGRect crop) {
+    SGShownTrack *track = SGShownTrackNow();
+    if (!track.current || !track.title.length) return nil;
+    NSMutableArray *saved = [NSMutableArray array];
+    SGForEachView(host, ^(UIView *v) {
+        if (![v isKindOfClass:SGRBarText.class] || !CGRectIntersectsRect(SGFrameIn(v, host), crop)) return;
+        SGRBarText *text = (SGRBarText *)v;
+        [saved addObjectsFromArray:@[text, text.title.text ?: @"", text.artists.text ?: @""]];
+        text.title.text = track.title;
+        text.artists.text = track.artist ?: @"";
+        [text setNeedsLayout];
+        [text layoutIfNeeded];
+    });
+    return saved;
+}
+
+static void restoreBar(NSArray *saved) {
+    for (NSUInteger i = 0; i + 2 < saved.count; i += 3) {
+        SGRBarText *text = saved[i];
+        text.title.text = saved[i + 1];
+        text.artists.text = saved[i + 2];
+        [text setNeedsLayout];
+        [text layoutIfNeeded];
+    }
+}
 
 static NSString *marqueeText(UIView *marquee) {
     for (UIView *sub in marquee.subviews) if ([sub isKindOfClass:UILabel.class]) return ((UILabel *)sub).text;

@@ -77,6 +77,17 @@ static void shareBugMarks(void) {
     });
 }
 
+static void confirmResetBugMarks(void) {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Reset bug marks?"
+                                                                  message:@"Every mark's screenshot, view tree and log is deleted from this iPhone, with the zips made to share them. New marks go on from the next number."
+                                                           preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        SGBugMarkReset(nil);
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [SGTopController() presentViewController:alert animated:YES completion:nil];
+}
+
 // Bug mark (Diagnostics/SGBugMark.h): a numbered line in the log from a double tap on a floating flag button, to find a bug by in the
 // logs shared above. Off until switched on, and on or off at once.
 static SGModSection *bugMarkSection(void) {
@@ -85,7 +96,10 @@ static SGModSection *bugMarkSection(void) {
     SGModRow *share = withSymbol(SGActionRow(@"Share bug marks", @"One zip of the screenshots, view trees and logs of the marks made since Bug mark went on (the last 20). Song names can show.",
                                              ^{ shareBugMarks(); }), @"photo.on.rectangle");
     share.waitsOn = SGKeyBugMark;
-    return SGSection(nil, @[mark, share]);
+    SGModRow *reset = withSymbol(SGActionRow(@"Reset bug marks", @"Deletes the marks' screenshots, view trees and logs, and the zips made to share them",
+                                             ^{ confirmResetBugMarks(); }), @"trash");
+    reset.color = SGRed();
+    return SGSection(nil, @[mark, share, reset]);
 }
 
 // Which build this is, whether GitHub has a newer release, and where to reach the mod: without these

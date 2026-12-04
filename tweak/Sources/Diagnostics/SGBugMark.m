@@ -489,6 +489,16 @@ static void forgetMarks(void) {
     });
 }
 
+void SGBugMarkReset(void (^done)(NSUInteger files)) {
+    dispatch_async(fileQueue(), ^{
+        NSUInteger deleted = 0;
+        for (NSURL *url in SGBugMarkFiles()) deleted += [NSFileManager.defaultManager removeItemAtURL:url error:nil];
+        forgetZips();
+        SGLog(@"bug mark: reset, %lu files deleted", (unsigned long)deleted);
+        dispatch_async(dispatch_get_main_queue(), ^{ if (done) done(deleted); });
+    });
+}
+
 void SGBugMarkZip(void (^done)(NSURL *zip, NSUInteger files)) {
     dispatch_async(fileQueue(), ^{
         forgetZips();

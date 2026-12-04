@@ -945,7 +945,7 @@ process, as tab-separated system log lines the log triage reads) as `mark-N.jpg`
 drawn in the screen's own format (an opaque standard-range one came out black on a P3 screen), and the button's window
 is left out of it and of the tree. The
 tree is the views on screen only, a line each. Share bug marks sends one zip, `vitrine-marks-<date-time>.zip`, holding
-a folder of that name with the files. Switching Bug mark off deletes them; the numbers go on. The log triage on the Mac cuts the shared log at these lines. Off, no window is made.
+a folder of that name with the files. Switching Bug mark off deletes them, and so does Reset bug marks (red, below Share, with a confirmation), which also deletes the zips shares left; the numbers go on. The log triage on the Mac cuts the shared log at these lines. Off, no window is made.
 
 A build with FLEX in it (`make build`, `make install FLEX=1`) runs `Diagnostics/`: the tree server, the hang
 sampler, and the phone driver, which lets an agent on the Mac work the app without anyone touching the phone.

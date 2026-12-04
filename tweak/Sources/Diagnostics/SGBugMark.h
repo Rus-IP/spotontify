@@ -28,3 +28,6 @@ NSArray<NSURL *> *SGBugMarkFiles(void);
 // name with mark-N.jpg, mark-N.txt and mark-N.log. `done` gets it on the main thread with the number of files that went in;
 // nil when there is no mark (files 0) or zipping failed. Each call first deletes the zips earlier calls made.
 void SGBugMarkZip(void (^done)(NSURL *zip, NSUInteger files));
+// Deletes every kept mark's files and the zips shares left, whether Bug mark is on or off; the numbers go on, so a
+// new mark never takes an old log's number. `done` gets the number of files deleted, on the main thread.
+void SGBugMarkReset(void (^done)(NSUInteger files));

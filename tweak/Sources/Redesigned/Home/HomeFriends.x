@@ -39,23 +39,36 @@ static NSString *const SGRHomeFriendsChanged = @"SGRHomeFriendsChanged";
 
 // Spotify's sharing settings: whether you share your activity and whether you see others'. Spotify asks its settings
 // object both as it builds the drawer and Home's header; the object is kept as it does (captureSettings) and asked again.
-static __weak id sg_settings;
+// Held strongly with the last answers: weak, it was gone by the time the popover asked, and You showed neither On nor
+// Off (mark 22, 4 Dec 2026).
+static id sg_settings;
+static NSInteger sg_sharing = -1, sg_viewOthers = -1;
 static BOOL (*orig_isEnabled)(id, SEL);
 static BOOL (*orig_isViewOthers)(id, SEL);
 static BOOL capturedIsEnabled(id self, SEL _cmd) {
     sg_settings = self;
-    return orig_isEnabled(self, _cmd);
+    BOOL on = orig_isEnabled(self, _cmd);
+    sg_sharing = on;
+    return on;
 }
 static BOOL capturedIsViewOthers(id self, SEL _cmd) {
     sg_settings = self;
-    return orig_isViewOthers(self, _cmd);
+    BOOL on = orig_isViewOthers(self, _cmd);
+    sg_viewOthers = on;
+    return on;
 }
 
 // 1 on, 0 off, -1 unknown (the settings object not seen yet, or its getter missing in this version).
 static NSInteger settingState(SEL getter) {
     id settings = sg_settings;
-    if (!settings || ![settings respondsToSelector:getter]) return -1;
-    return ((BOOL (*)(id, SEL))objc_msgSend)(settings, getter) ? 1 : 0;
+    if (settings && [settings respondsToSelector:getter]) return ((BOOL (*)(id, SEL))objc_msgSend)(settings, getter) ? 1 : 0;
+    NSInteger last = getter == @selector(isListeningActivityEnabled) ? sg_sharing : sg_viewOthers;
+    static BOOL logged;
+    if (last < 0 && !logged) {
+        logged = YES;
+        SGLog(@"[diag:friends] %@ unknown: Spotify's settings not seen", NSStringFromSelector(getter));
+    }
+    return last;
 }
 
 // Through Spotify's link dispatcher, as its own links open. Whether it has somewhere to send each kind of URI is
@@ -238,7 +251,11 @@ static UIColor *badgeRimColor(void) {
 #pragma mark - the popover
 
 static const CGFloat kPanelRadius = 26, kPanelMargin = 12, kPanelGap = 8;
-static const CGFloat kItemWidth = 80, kItemFace = 62, kItemGap = 12, kItemTop = 18, kItemBottom = 22;
+// Spotify's drawer carousel to the point (mark 21, 4 Dec 2026): items 72 wide, 6 apart; a 57pt ring at the top with a
+// 49pt face 4pt inside it; the cover 28pt, 3pt out past the ring's right and bottom; the name 11pt under the ring, the
+// line under it, 15pt each.
+static const CGFloat kItemWidth = 72, kItemRing = 57, kItemFace = 49, kItemCover = 28, kItemGap = 6, kItemTop = 18,
+                     kItemBottom = 22;
 static const CGFloat kRowHeight = 48;
 
 @interface SGRHomeFriendsItem : UIControl
@@ -255,8 +272,8 @@ static const CGFloat kRowHeight = 48;
     self.accessibilityTraits = UIAccessibilityTraitButton;
     _ring = [UIView new];
     _ring.userInteractionEnabled = NO;
-    _ring.layer.borderWidth = 2.5;
-    _ring.layer.cornerRadius = (kItemFace + 10) / 2;
+    _ring.layer.borderWidth = 2;
+    _ring.layer.cornerRadius = kItemRing / 2;
     [self addSubview:_ring];
     _face = [UIImageView new];
     _face.contentMode = UIViewContentModeScaleAspectFill;
@@ -268,13 +285,13 @@ static const CGFloat kRowHeight = 48;
     _cover = [UIImageView new];
     _cover.contentMode = UIViewContentModeScaleAspectFill;
     _cover.clipsToBounds = YES;
-    _cover.layer.cornerRadius = 5;
-    _cover.layer.borderWidth = 2;
+    _cover.layer.cornerRadius = 4;
+    _cover.layer.borderWidth = 1.5;
     _cover.layer.borderColor = [UIColor colorWithWhite:0.12 alpha:1].CGColor;
     _cover.backgroundColor = [UIColor colorWithWhite:0.3 alpha:1];
     [self addSubview:_cover];
     _name = [UILabel new];
-    _name.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    _name.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
     _name.textColor = UIColor.whiteColor;
     _name.textAlignment = NSTextAlignmentCenter;
     _name.lineBreakMode = NSLineBreakByTruncatingTail;
@@ -300,16 +317,12 @@ static const CGFloat kRowHeight = 48;
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat w = self.bounds.size.width;
-    CGRect face = CGRectMake(round((w - kItemFace) / 2), 5, kItemFace, kItemFace);
-    self.face.frame = face;
-    self.ring.frame = CGRectInset(face, -5, -5);
-    // Spotify's drawer, measured off its carousel (4 Dec 2026): the cover is 0.56 of the ring across, its right edge
-    // 4pt out past the ring's and its bottom 1pt below it, corners 5, a 2pt rim of the background.
-    CGRect ring = self.ring.frame;
-    CGFloat side = round(ring.size.width * 0.56);
-    self.cover.frame = CGRectMake(CGRectGetMaxX(ring) + 4 - side, CGRectGetMaxY(ring) + 1 - side, side, side);
-    self.name.frame = CGRectMake(0, CGRectGetMaxY(face) + 13, w, 17);
-    self.detail.frame = CGRectMake(0, CGRectGetMaxY(self.name.frame) + 1, w, 15);
+    CGRect ring = CGRectMake(round((w - kItemRing) / 2), 0, kItemRing, kItemRing);
+    self.ring.frame = ring;
+    self.face.frame = CGRectInset(ring, (kItemRing - kItemFace) / 2, (kItemRing - kItemFace) / 2);
+    self.cover.frame = CGRectMake(CGRectGetMaxX(ring) + 3 - kItemCover, CGRectGetMaxY(ring) + 3 - kItemCover, kItemCover, kItemCover);
+    self.name.frame = CGRectMake(0, CGRectGetMaxY(ring) + 11, w, 15);
+    self.detail.frame = CGRectMake(0, CGRectGetMaxY(self.name.frame) + 2, w, 15);
 }
 
 - (void)setHighlighted:(BOOL)highlighted {
@@ -319,7 +332,7 @@ static const CGFloat kRowHeight = 48;
 @end
 
 static CGFloat itemHeight(void) {
-    return 5 + kItemFace + 13 + 17 + 1 + 15;
+    return kItemRing + 11 + 15 + 2 + 15;
 }
 
 static UIColor *spotifyGreen(void) {
@@ -553,13 +566,13 @@ static __weak SGRHomeFriendsPopover *sg_popover;
         self.hint.hidden = NO;
         self.hint.text = othersHidden ? @"Friends' activity is off. Turn it on in sharing settings."
                                       : @"Couldn't load your friends' activity.";
-        self.hint.frame = CGRectMake(x, 10, 200, kItemFace);
+        self.hint.frame = CGRectMake(x, 4, 200, kItemFace);
         x += 200 + kItemGap;
     } else {
         self.hint.hidden = YES;
     }
     if (waiting && !othersHidden) {
-        self.spinner.center = CGPointMake(x + 20, 5 + kItemFace / 2);
+        self.spinner.center = CGPointMake(x + 20, kItemRing / 2);
         [self.spinner startAnimating];
         x += 40 + kItemGap;
     } else {

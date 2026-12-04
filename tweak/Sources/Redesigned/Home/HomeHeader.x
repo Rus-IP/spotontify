@@ -411,8 +411,11 @@ static void turnRing(CALayer *ring, BOOL on) {
     [colors addAnimation:turn forKey:@"turn"];
 }
 
+// Only on the evidence: a sampled NMF banner or card (sg_fridayAccent). The weekday alone lit the ring at launch,
+// before Home had loaded anything, and kept it on for a Friday with no NMF on Home (issue #5).
 static BOOL showFridayRing(void) {
-    return legacyFridayEvidence() ? (isFriday() || sg_fridayAccent != nil) : refreshFridayAccentDay();
+    if (legacyFridayEvidence()) return sg_fridayAccent != nil;
+    return refreshFridayAccentDay() && sg_fridayAccent != nil;
 }
 
 static void layoutFriday(UIView *holder, CGSize size) {
@@ -1314,6 +1317,42 @@ static void layoutHeaderOnceSized(UIViewController *page, UIView *header) {
     });
 }
 
+// At launch Spotify still moves its stack and the avatar after the page's last pass (the stack animating in,
+// right to left taking over, the avatar's own size), and nothing lays the page out again: the pill stayed where the
+// avatar had been, beside a title set too high, with the avatar alone at the trailing edge (issue #5). After each
+// pass, the header's geometry is checked again every few frames, for two seconds at most, and a change lays the
+// header out once more; three checks in a row without one end it.
+static char kSettleKey, kSettleShapeKey;
+static const NSUInteger kSettleChecks = 40, kSettleStill = 3;
+static const NSTimeInterval kSettleWait = 0.05;
+
+static NSString *headerShape(UIView *header, UIStackView *stack, UIView *face) {
+    CGRect faceRect = face ? facePlace(stack, face) : CGRectZero;
+    return [NSString stringWithFormat:@"%@|%@|%@", NSStringFromCGRect(header.bounds),
+            NSStringFromCGRect(untransformed(stack)), NSStringFromCGRect(faceRect)];
+}
+
+static void settleHeader(UIViewController *page, NSString *shape, NSUInteger still) {
+    NSUInteger checks = [objc_getAssociatedObject(page, &kSettleKey) unsignedIntegerValue];
+    if (still >= kSettleStill) {
+        // Settled: a later move gets its checks again.
+        objc_setAssociatedObject(page, &kSettleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if (checks >= kSettleChecks) return;
+    objc_setAssociatedObject(page, &kSettleKey, @(checks + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UIViewController *weakPage = page;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kSettleWait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIViewController *strongPage = weakPage;
+        if (!strongPage.viewIfLoaded.window || !sg_header || !sg_stack) return;
+        // A pass of the page's own in the meantime has a check of its own running.
+        if (![objc_getAssociatedObject(strongPage, &kSettleShapeKey) isEqualToString:shape]) return;
+        NSString *now = headerShape(sg_header, sg_stack, sg_face);
+        if ([now isEqualToString:shape]) settleHeader(strongPage, shape, still + 1);
+        else layoutHeader(strongPage);
+    });
+}
+
 static void layoutHeader(UIViewController *page) {
     UIView *view = page.viewIfLoaded;
     if (!view || !findHeader(view)) return;
@@ -1367,6 +1406,12 @@ static void layoutHeader(UIViewController *page) {
     CGRect frame = CGRectMake(SGRSideMargin, round(CGRectGetMidY(untransformed(stack)) - height / 2), MAX(0, trailing - SGRSideMargin), height);
     place(title, frame);
     follow(view);
+
+    NSString *shape = headerShape(header, stack, face);
+    if (![objc_getAssociatedObject(page, &kSettleShapeKey) isEqualToString:shape]) {
+        objc_setAssociatedObject(page, &kSettleShapeKey, shape, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        settleHeader(page, shape, 0);
+    }
 
     static dispatch_once_t once;
     dispatch_once(&once, ^{

@@ -45,16 +45,29 @@ static id sg_settings;
 static NSInteger sg_sharing = -1, sg_viewOthers = -1;
 static BOOL (*orig_isEnabled)(id, SEL);
 static BOOL (*orig_isViewOthers)(id, SEL);
+// The last answers are kept for the next launch: Spotify asks only once its drawer or Home's header needs them, and a
+// popover opened before that showed You with neither ring nor On (mark 26, 4 Dec 2026).
+static NSString *const kLastSharingKey = @"spotifyglass.redesign.home.friends.sharing";
+static NSString *const kLastViewOthersKey = @"spotifyglass.redesign.home.friends.viewOthers";
+static void keepAnswer(NSInteger *last, NSString *key, BOOL on) {
+    if (*last == on) return;
+    *last = on;
+    [NSUserDefaults.standardUserDefaults setInteger:on ? 1 : 0 forKey:key];
+}
+static NSInteger storedAnswer(NSString *key) {
+    id value = [NSUserDefaults.standardUserDefaults objectForKey:key];
+    return [value isKindOfClass:NSNumber.class] ? ([value integerValue] ? 1 : 0) : -1;
+}
 static BOOL capturedIsEnabled(id self, SEL _cmd) {
     sg_settings = self;
     BOOL on = orig_isEnabled(self, _cmd);
-    sg_sharing = on;
+    keepAnswer(&sg_sharing, kLastSharingKey, on);
     return on;
 }
 static BOOL capturedIsViewOthers(id self, SEL _cmd) {
     sg_settings = self;
     BOOL on = orig_isViewOthers(self, _cmd);
-    sg_viewOthers = on;
+    keepAnswer(&sg_viewOthers, kLastViewOthersKey, on);
     return on;
 }
 
@@ -62,11 +75,13 @@ static BOOL capturedIsViewOthers(id self, SEL _cmd) {
 static NSInteger settingState(SEL getter) {
     id settings = sg_settings;
     if (settings && [settings respondsToSelector:getter]) return ((BOOL (*)(id, SEL))objc_msgSend)(settings, getter) ? 1 : 0;
-    NSInteger last = getter == @selector(isListeningActivityEnabled) ? sg_sharing : sg_viewOthers;
+    BOOL sharing = getter == @selector(isListeningActivityEnabled);
+    NSInteger last = sharing ? sg_sharing : sg_viewOthers;
+    if (last < 0) last = storedAnswer(sharing ? kLastSharingKey : kLastViewOthersKey);
     static BOOL logged;
     if (last < 0 && !logged) {
         logged = YES;
-        SGLog(@"[diag:friends] %@ unknown: Spotify's settings not seen", NSStringFromSelector(getter));
+        SGLog(@"[diag:friends] %@ unknown: Spotify's settings not seen this launch or before", NSStringFromSelector(getter));
     }
     return last;
 }
@@ -88,6 +103,22 @@ static void openURI(NSString *uri) {
         SGLog(@"redesign home: friends, %@ route %ld via %@", kind, (long)route, via);
     }
     if (!SGOpenSpotifyURI(url)) SGLog(@"redesign home: friends, Spotify's links not ready for %@", kind);
+}
+
+// "Track • 13h" as the drawer has it: the track cut short with its own ellipsis, so how long ago always shows.
+static NSString *trackAndAgo(NSString *track, NSString *ago, UIFont *font, CGFloat width) {
+    NSString *tail = [@" • " stringByAppendingString:ago];
+    NSDictionary *attributes = @{NSFontAttributeName: font ?: [UIFont systemFontOfSize:12]};
+    NSString *whole = [track stringByAppendingString:tail];
+    if ([whole sizeWithAttributes:attributes].width <= width) return whole;
+    NSString *cut = track;
+    while (cut.length > 1) {
+        NSRange last = [cut rangeOfComposedCharacterSequenceAtIndex:cut.length - 1];
+        cut = [[cut substringToIndex:last.location] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        NSString *tried = [NSString stringWithFormat:@"%@…%@", cut, tail];
+        if ([tried sizeWithAttributes:attributes].width <= width) return tried;
+    }
+    return ago;
 }
 
 #pragma mark - pictures
@@ -596,7 +627,7 @@ static __weak SGRHomeFriendsPopover *sg_popover;
             } else {
                 NSString *ago = [friend relativeTimeText];
                 item.detail.attributedText = nil;
-                item.detail.text = ago.length ? [NSString stringWithFormat:@"%@ · %@", track, ago] : track;
+                item.detail.text = ago.length ? trackAndAgo(track, ago, item.detail.font, kItemWidth) : track;
                 item.detail.textColor = [UIColor colorWithWhite:1 alpha:0.6];
             }
             item.accessibilityLabel = [NSString stringWithFormat:@"%@, %@%@", friend.userName, now ? @"listening now, " : @"", track];
@@ -810,12 +841,12 @@ static void tightenJam(UIView *root) {
 // they are not drawn from those flags. Spotify's chat does not work here, so they are put out of sight and reach by
 // alpha (hidden crashes in Encore's stacks): the reactions row, and below the stack that holds it the view of Go to
 // chat. Their room stays; once a launch, the stack's class is logged to see whether it can be given back.
-static void hideChat(UIView *root) {
+static CGFloat hideChat(UIView *root) {
     __block UIView *reactions = nil;
     SGForEachView(root, ^(UIView *v) {
         if (!reactions && [NSStringFromClass(v.class) containsString:@"ReactionRowElement"]) reactions = v;
     });
-    if (!reactions) return;
+    if (!reactions) return 0;
     NSMutableArray<UIView *> *gone = [NSMutableArray arrayWithObject:reactions];
     UIView *inner = reactions.superview, *outer = inner.superview;
     for (UIView *v in outer.subviews) {
@@ -828,7 +859,9 @@ static void hideChat(UIView *root) {
         });
         if (label && !other) [gone addObject:v];
     }
+    CGFloat height = 0;
     for (UIView *v in gone) {
+        height += v.bounds.size.height;
         if (v.alpha != 0) v.alpha = 0;
         if (v.userInteractionEnabled) v.userInteractionEnabled = NO;
         v.accessibilityElementsHidden = YES;
@@ -840,6 +873,32 @@ static void hideChat(UIView *root) {
               (unsigned long)gone.count, NSStringFromCGRect(reactions.frame), NSStringFromClass(inner.class),
               NSStringFromClass(inner.superclass), NSStringFromClass(outer.class), NSStringFromClass(outer.superclass));
     }
+    return height;
+}
+
+// The sheet is as tall as its content, and the rows out of sight kept their room at its foot, an empty band (mark 18's
+// tree: 69pt of reactions and 73pt of Go to chat in a 431pt sheet). Encore's stacks crash on hidden, so the rows
+// stay; the sheet's height comes down by theirs instead, Spotify's own detent less that, re-applied if Spotify sets
+// its detents again.
+static void shrinkSheet(UIViewController *controller, CGFloat removed) {
+    static NSString *const kDetent = @"spotifyglass.friendsheet";
+    if (removed < 1) return;
+    UIViewController *top = controller;
+    while (top.parentViewController) top = top.parentViewController;
+    UISheetPresentationController *sheet = top.presentingViewController ? top.sheetPresentationController : nil;
+    UISheetPresentationControllerDetent *base = sheet.detents.firstObject;
+    if (!base || [base.identifier isEqualToString:kDetent] || sheet.detents.count != 1) return;
+    UISheetPresentationControllerDetent *shorter =
+        [UISheetPresentationControllerDetent customDetentWithIdentifier:kDetent
+                                                                resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> context) {
+        CGFloat full = [base resolvedValueInContext:context];
+        return full > removed + 120 ? full - removed : full;
+    }];
+    [sheet animateChanges:^{
+        sheet.detents = @[shorter];
+        sheet.selectedDetentIdentifier = kDetent;
+    }];
+    SGLog(@"[diag:friendsheet] sheet %.0f shorter, base %@", removed, base.identifier);
 }
 
 %group SGRFriendSheet
@@ -849,7 +908,7 @@ static void hideChat(UIView *root) {
     UIView *view = ((UIViewController *)self).viewIfLoaded;
     if (!view.window) return;
     tightenJam(view);
-    hideChat(view);
+    shrinkSheet((UIViewController *)self, hideChat(view));
 }
 %end
 %end

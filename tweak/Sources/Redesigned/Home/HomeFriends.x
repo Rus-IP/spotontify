@@ -81,7 +81,8 @@ static NSInteger settingState(SEL getter) {
     static BOOL logged;
     if (last < 0 && !logged) {
         logged = YES;
-        SGLog(@"[diag:friends] %@ unknown: Spotify's settings not seen this launch or before", NSStringFromSelector(getter));
+        SGLog(@"[diag:friends] %@ unknown: Spotify's settings not seen this launch or before; product state: %@",
+              NSStringFromSelector(getter), SGListeningActivityProductStateDump() ?: @"not set yet");
     }
     return last;
 }
@@ -551,6 +552,12 @@ static __weak SGRHomeFriendsPopover *sg_popover;
 
 // The carousel as the drawer has it, from what the feed and Spotify's settings say now.
 - (void)fill {
+    static BOOL dumped;
+    if (!dumped) {
+        dumped = YES;
+        SGLog(@"[diag:friends] popover opens, settings seen %d (sharing %ld, others %ld), product state: %@", sg_settings != nil,
+              (long)sg_sharing, (long)sg_viewOthers, SGListeningActivityProductStateDump() ?: @"not set yet");
+    }
     NSUInteger index = 0;
     CGFloat x = 14;
     NSInteger sharing = settingState(@selector(isListeningActivityEnabled));

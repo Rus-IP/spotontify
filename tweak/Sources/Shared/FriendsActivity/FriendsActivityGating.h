@@ -14,6 +14,10 @@ void SGFriendsActivityUpdateLiveState(BOOL anyPlaying);
 // Posted on the main thread when that state turns (a friend starts or everyone stops), for views that show who is
 // listening (the redesign's Home badge).
 extern NSString *const SGFriendsActivityLiveChangedNotification;
+// Spotify's product state as Spotify itself last set it, before this file's overrides: the entries whose key names
+// listening, activity or social, "key=value" joined by ", ". The drawer's sharing switches are read from product state,
+// so the popover logs this to learn their keys. Nil before Spotify has set it.
+NSString *SGListeningActivityProductStateDump(void);
 
 // Re-evaluates the Home avatar pulse ring immediately after toggling SGKeyListeningActivityHomeRing.
 void SGFriendsActivityNotifyRingSettingChanged(void);

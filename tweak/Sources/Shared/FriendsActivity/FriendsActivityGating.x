@@ -100,6 +100,23 @@ static NSString *forcedPSValue(NSString *key) {
     return nil;
 }
 
+static NSDictionary *sg_rawProductState;
+
+NSString *SGListeningActivityProductStateDump(void) {
+    NSDictionary *raw = sg_rawProductState;
+    if (!raw) return nil;
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    for (id key in [raw.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+        if (![key isKindOfClass:NSString.class]) continue;
+        NSString *lower = [key lowercaseString];
+        if (![lower containsString:@"listening"] && ![lower containsString:@"activity"] && ![lower containsString:@"social"]) continue;
+        NSString *value = [raw[key] description];
+        if (value.length > 40) value = [[value substringToIndex:40] stringByAppendingString:@"…"];
+        [parts addObject:[NSString stringWithFormat:@"%@=%@", key, value]];
+    }
+    return [parts componentsJoinedByString:@", "];
+}
+
 static NSDictionary *applyPSOverridesToDict(NSDictionary *dict) {
     if (![dict isKindOfClass:NSDictionary.class]) return dict;
     NSMutableDictionary *out = [NSMutableDictionary dictionaryWithDictionary:dict];
@@ -115,6 +132,7 @@ static NSDictionary *applyPSOverridesToDict(NSDictionary *dict) {
 %hook SPTCoreProductState
 
 - (void)setOriginalValues:(NSDictionary *)dict {
+    if ([dict isKindOfClass:NSDictionary.class]) sg_rawProductState = [dict copy];
     %orig(applyPSOverridesToDict(dict));
 }
 

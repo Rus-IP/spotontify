@@ -67,6 +67,9 @@ Rules:
   has a file. Sources (providers, downloads) are a design only: `docs/lossless-sources.md`. Do not take Sing's
   `SGPlayerSetStage` slot. After audio edits, run the handoff harness (`harness/lossless/handoff-build.sh`).
 
+- Test IPAs are built only in GitHub Actions (`build-ipa.yml`, dispatched by hand); the run publishes the
+  build itself. After a build that carries work on an issue, comment on that issue through `bot-comment.yml`.
+
 - Build: `make install` (signs and pushes to the phone), `make quick` (a tweak-only change, in seconds), `make release` (IPA only). Tweak only:
   `env -u MAKELEVEL gmake -C tweak clean package`.
 - Look at Spotify's views through recorded trees (`make session` records clean ones into

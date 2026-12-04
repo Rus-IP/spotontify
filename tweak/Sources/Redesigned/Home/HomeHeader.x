@@ -29,7 +29,8 @@ static const NSUInteger kTitleTries = 8;
 static char kTitleKey, kTabKey, kPillGlassKey, kPillDimKey, kGlassKey, kButtonsKey, kConnectKey, kTintKey, kWatchKey;
 // The title row's pill: a glass capsule around the filter button and the avatar, 44pt tall, as the reference has
 // it; the menu drives Spotify's own filter chips, hidden in the stack, and offers the device picker when Spotify
-// has one (a now playing bar) and the large shelf's Show all while its heading is gone (HomeTopPicks.x).
+// has one (a now playing bar) and the large shelf's Show all while its heading is gone (HomeTopPicks.x). While
+// Spotify shows a Wrapped pill, a copy of it leads the capsule (wrappedChip).
 static const CGFloat kPillHeight = 44, kPillButton = 44, kPillPad = 6;
 // The page's color behind the title (SGRHomeSetPageTint), fading to black over this height.
 static const CGFloat kTintHeight = 480;
@@ -51,10 +52,30 @@ static const CGFloat kTintHeight = 480;
 }
 @end
 
+// Wrapped (issue #8): while the campaign runs, Spotify puts a pill for it in the filter row the redesign hides, and
+// that pill was the only way into Wrapped from Home. The same pill comes back inside the title row's glass pill, before
+// the filter button, dressed in what Spotify's own carries (its label, picture and fill: wrappedLook); a tap fires
+// Spotify's. It shows only while Spotify shows its own (wrappedShown): when Spotify drops the pill, ours goes as well.
+@interface SGRHomeWrappedButton : UIButton
+@property (nonatomic, strong) CAGradientLayer *fill;
+@end
+
+@implementation SGRHomeWrappedButton
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.fill.frame = self.bounds;
+    self.fill.cornerRadius = self.bounds.size.height / 2;
+    [CATransaction commit];
+}
+@end
+
 // The pill's buttons sit above Spotify's stack, which would take every touch in the header otherwise; a touch
 // outside a button goes through to the avatar under them.
 @interface SGRHomePillButtons : UIView
 @property (nonatomic, strong) SGRHomeFilterButton *filter;
+@property (nonatomic, strong) SGRHomeWrappedButton *wrapped;
 @end
 @implementation SGRHomePillButtons
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
@@ -140,13 +161,53 @@ void SGRHomeLegacyResetFilterSelection(void) {
 static __weak UIView *sg_scrim;
 static UIControl *connectButton(UIView *window);
 
+#pragma mark - Wrapped
+
+static BOOL mentionsWrapped(NSString *text) {
+    return text.length && [text rangeOfString:@"wrapped" options:NSCaseInsensitiveSearch].location != NSNotFound;
+}
+
+static BOOL pillLike(UIView *view) {
+    return [view isKindOfClass:UIControl.class] || [NSStringFromClass(view.class) containsString:@"PillView"];
+}
+
+// Spotify's Wrapped pill in the stack's hidden scroller: a view whose identifier names Wrapped, or a pill or label
+// that says it (the brand name stays English in every language Spotify ships), taken up to the pill it belongs to.
+// The id of the campaign's pill comes from the feed's data, so no fixed one is matched.
+static UIView *wrappedChip(UIStackView *stack) {
+    if (!stack) return nil;
+    __block UIView *hit = nil;
+    SGForEachView(stack, ^(UIView *v) {
+        if (hit || SGRIsAvatar(v)) return;
+        if (mentionsWrapped(v.accessibilityIdentifier) ||
+            (pillLike(v) && mentionsWrapped(v.accessibilityLabel)) ||
+            ([v isKindOfClass:UILabel.class] && mentionsWrapped(((UILabel *)v).text))) hit = v;
+    });
+    for (UIView *v = hit; v && v != stack; v = v.superview) {
+        if (pillLike(v)) return v;
+    }
+    return hit;
+}
+
+// Spotify shows the pill: in the window, with a size, and neither hidden nor faded out on the way up to the view the
+// stack arranges, which the redesign itself takes the alpha of (vanish).
+static BOOL wrappedShown(UIView *chip, UIStackView *stack) {
+    if (!chip.window || chip.bounds.size.width < 1 || ![chip isDescendantOfView:stack]) return NO;
+    for (UIView *v = chip; v && v.superview != stack; v = v.superview) {
+        if (v.hidden || v.alpha < 0.01) return NO;
+    }
+    return YES;
+}
+
 #pragma mark - the pill
 
 // Spotify's filter chips (All, Music, Podcasts, Audiobooks), controls in the stack's hidden pill scroller, in
-// their order there.
+// their order there. The Wrapped pill is not a filter: it has its own button (wrappedChip).
 static NSArray<UIControl *> *chips(UIStackView *stack) {
     NSMutableArray<UIControl *> *found = [NSMutableArray array];
+    UIView *wrapped = wrappedChip(stack);
     SGForEachView(stack, ^(UIView *v) {
+        if (wrapped && (v == wrapped || [v isDescendantOfView:wrapped])) return;
         if ([v.accessibilityIdentifier hasPrefix:@"home-feed-"] && [v isKindOfClass:UIControl.class]) [found addObject:(UIControl *)v];
     });
     return [found sortedArrayUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
@@ -278,10 +339,159 @@ static SGRHomeFilterButton *pillButton(NSString *symbol, NSString *label) {
     return button;
 }
 
+// The Wrapped pill's height inside the 44pt glass pill, the gap after it, and the narrowest it keeps its label at:
+// narrower, it is the picture alone in a circle, so the title keeps its room.
+static const CGFloat kWrappedHeight = 34, kWrappedGap = 4, kWrappedMinLabel = 72;
+static __weak UIView *sg_wrappedChip;
+static BOOL sg_wrappedOn;
+static char kWrappedLookKey;
+
+static BOOL inStroke(UIView *view, UIView *chip) {
+    for (UIView *v = view; v && v != chip.superview; v = v.superview) {
+        if ([NSStringFromClass(v.class) containsString:@"StrokeView"]) return YES;
+    }
+    return NO;
+}
+
+// What Spotify's pill is drawn with: the first label with text, the first picture shown, and its fill, a gradient
+// when one is laid inside (the rim's StrokeView aside, which only outlines the Music chip), else a solid color.
+static UILabel *wrappedLabel(UIView *chip) {
+    __block UILabel *label = nil;
+    SGForEachView(chip, ^(UIView *v) {
+        if (!label && [v isKindOfClass:UILabel.class] && ((UILabel *)v).text.length && !v.hidden) label = (UILabel *)v;
+    });
+    return label;
+}
+
+static UIImage *wrappedImage(UIView *chip) {
+    __block UIImage *image = nil;
+    SGForEachView(chip, ^(UIView *v) {
+        if (!image && [v isKindOfClass:UIImageView.class] && ((UIImageView *)v).image && !v.hidden && v.alpha > 0.01)
+            image = ((UIImageView *)v).image;
+    });
+    return image;
+}
+
+static CAGradientLayer *wrappedGradient(UIView *chip) {
+    __block CAGradientLayer *gradient = nil;
+    SGForEachView(chip, ^(UIView *v) {
+        if (gradient || inStroke(v, chip)) return;
+        NSArray<CALayer *> *layers = [@[v.layer] arrayByAddingObjectsFromArray:v.layer.sublayers ?: @[]];
+        for (CALayer *layer in layers) {
+            if ([layer isKindOfClass:CAGradientLayer.class] && ((CAGradientLayer *)layer).colors.count >= 2 && !layer.hidden) {
+                gradient = (CAGradientLayer *)layer;
+                break;
+            }
+        }
+    });
+    return gradient;
+}
+
+static UIColor *wrappedFill(UIView *chip) {
+    __block UIColor *fill = nil;
+    SGForEachView(chip, ^(UIView *v) {
+        if (fill || v.hidden || inStroke(v, chip) || [v isKindOfClass:UILabel.class]) return;
+        if (SGIsVisibleColor(v.layer.backgroundColor)) fill = [UIColor colorWithCGColor:v.layer.backgroundColor];
+    });
+    return fill;
+}
+
+static NSString *wrappedText(UIView *chip) {
+    UILabel *label = wrappedLabel(chip);
+    return label.text.length ? label.text : chip.accessibilityLabel.length ? chip.accessibilityLabel : @"Wrapped";
+}
+
+// Spotify's picture at the size of the symbol it stands in for (a configuration draws an image at its own size),
+// in its own colors.
+static UIImage *wrappedPicture(UIImage *image) {
+    static const CGFloat side = 16;
+    CGSize size = image.size;
+    if (size.width < 1 || size.height < 1) return nil;
+    CGFloat scale = MIN(side / size.width, side / size.height);
+    CGSize drawn = CGSizeMake(round(size.width * scale), round(size.height * scale));
+    UIImage *picture = [[[UIGraphicsImageRenderer alloc] initWithSize:drawn] imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        [image drawInRect:(CGRect){CGPointZero, drawn}];
+    }];
+    return [picture imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+}
+
+static UIFont *wrappedFont(void) {
+    return [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
+}
+
+// Our pill dressed as Spotify's, again only when what Spotify's carries has changed.
+static void wrappedLook(SGRHomeWrappedButton *button, UIView *chip, BOOL withLabel) {
+    UILabel *label = wrappedLabel(chip);
+    NSString *text = wrappedText(chip);
+    UIImage *image = wrappedImage(chip);
+    CAGradientLayer *gradient = wrappedGradient(chip);
+    UIColor *fill = gradient ? nil : wrappedFill(chip);
+    UIColor *ink = label.textColor ?: SGRPrimary();
+    NSString *look = [NSString stringWithFormat:@"%@|%p|%@|%@|%@|%@|%d", text, image, gradient.colors, fill, ink,
+                      NSStringFromCGPoint(gradient.endPoint), withLabel];
+    if ([objc_getAssociatedObject(button, &kWrappedLookKey) isEqualToString:look]) return;
+    objc_setAssociatedObject(button, &kWrappedLookKey, look, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    button.accessibilityLabel = text;
+
+    UIButtonConfiguration *config = [UIButtonConfiguration plainButtonConfiguration];
+    UIImageSymbolConfiguration *symbol = [UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightSemibold];
+    config.image = image ? wrappedPicture(image) : [UIImage systemImageNamed:@"sparkles" withConfiguration:symbol];
+    config.preferredSymbolConfigurationForImage = symbol;
+    config.baseForegroundColor = ink;
+    config.imagePadding = 6;
+    config.titleLineBreakMode = NSLineBreakByTruncatingTail;
+    if (withLabel) {
+        config.attributedTitle = [[NSAttributedString alloc] initWithString:text attributes:@{
+            NSFontAttributeName : wrappedFont(),
+        }];
+        config.contentInsets = NSDirectionalEdgeInsetsMake(0, 10, 0, 12);
+    } else {
+        config.contentInsets = NSDirectionalEdgeInsetsZero;
+    }
+    button.configuration = config;
+
+    if (!button.fill) {
+        button.fill = [CAGradientLayer layer];
+        [button.layer insertSublayer:button.fill atIndex:0];
+    }
+    if (gradient) {
+        button.fill.colors = gradient.colors;
+        button.fill.locations = gradient.locations;
+        button.fill.startPoint = gradient.startPoint;
+        button.fill.endPoint = gradient.endPoint;
+        button.fill.type = gradient.type;
+    } else {
+        UIColor *solid = fill ?: [UIColor colorWithWhite:1 alpha:0.16];
+        button.fill.colors = @[(id)solid.CGColor, (id)solid.CGColor];
+        button.fill.locations = nil;
+    }
+    [button setNeedsLayout];
+
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        SGLog(@"redesign home: Wrapped pill %@ id=%@ \"%@\", picture %@, fill %@", NSStringFromClass(chip.class),
+              chip.accessibilityIdentifier, text, image ? @"Spotify's" : @"sparkles", gradient ? @"gradient" : fill ? @"solid" : @"none");
+    });
+}
+
+static SGRHomeWrappedButton *wrappedButton(void) {
+    SGRHomeWrappedButton *button = [SGRHomeWrappedButton buttonWithType:UIButtonTypeCustom];
+    button.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    button.clipsToBounds = YES;
+    button.hidden = YES;
+    [button addAction:[UIAction actionWithHandler:^(UIAction *a) {
+        UIView *chip = sg_wrappedChip;
+        if (chip) SGRActivate(chip);
+    }] forControlEvents:UIControlEventPrimaryActionTriggered];
+    return button;
+}
+
 static SGRHomePillButtons *buttonsIn(UIView *header) {
     SGRHomePillButtons *buttons = objc_getAssociatedObject(header, &kButtonsKey);
     if (!buttons) {
         buttons = [SGRHomePillButtons new];
+        buttons.wrapped = wrappedButton();
+        [buttons addSubview:buttons.wrapped];
         buttons.filter = pillButton(@"line.3.horizontal.decrease", @"Filter Home");
         buttons.filter.menu = [UIMenu menuWithChildren:@[[UIDeferredMenuElement elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
             completion(menuElements());
@@ -494,19 +704,48 @@ static void layoutFriday(UIView *holder, CGSize size) {
     turnRing(ring, ring.opacity > 0.01f);
 }
 
-static CGFloat layoutPill(UIView *header, UIStackView *stack, UIView *face) {
+// `titleWidth` is the room the title needs at the leading edge: the Wrapped pill narrows, then loses its label, to
+// leave it.
+static CGFloat layoutPill(UIView *header, UIStackView *stack, UIView *face, CGFloat titleWidth) {
     SGRHomePillButtons *buttons = buttonsIn(header);
     UIView *glass = glassIn(header);
     CGRect faceFrame = face ? facePlace(stack, face) : CGRectZero;
     CGFloat width = kPillPad + kPillButton + (face ? faceFrame.size.width + kPillPad * 2 : kPillPad);
     CGFloat maxX = face ? CGRectGetMaxX(faceFrame) + kPillPad : header.bounds.size.width - SGRSideMargin;
     CGFloat midY = face ? CGRectGetMidY(faceFrame) : CGRectGetMidY(untransformed(stack));
+
+    UIView *chip = wrappedChip(stack);
+    BOOL wrapped = chip && wrappedShown(chip, stack);
+    sg_wrappedChip = wrapped ? chip : nil;
+    sg_wrappedOn = wrapped;
+    CGFloat wrappedWidth = 0;
+    if (wrapped) {
+        CGFloat room = maxX - width - kWrappedGap - (SGRSideMargin + titleWidth + SGRGrid);
+        // The insets, the picture and its padding around the label (wrappedLook).
+        CGFloat natural = ceil(10 + 16 + 6 + [wrappedText(chip) sizeWithAttributes:@{NSFontAttributeName : wrappedFont()}].width + 12);
+        BOOL withLabel = MIN(natural, room) >= kWrappedMinLabel;
+        wrappedLook(buttons.wrapped, chip, withLabel);
+        wrappedWidth = withLabel ? MIN(natural, room) : kWrappedHeight;
+        width += wrappedWidth + kWrappedGap;
+    }
+    if (buttons.wrapped.hidden == wrapped) buttons.wrapped.hidden = !wrapped;
+
     CGRect pill = CGRectMake(round(maxX - width), round(midY - kPillHeight / 2), width, kPillHeight);
     place(glass, pill);
     place(buttons, pill);
-    CGRect filter = CGRectMake(kPillPad, 0, kPillButton, kPillHeight);
+    CGFloat filterX = kPillPad;
+    if (wrapped) {
+        CGRect frame = CGRectMake(kPillPad - 1, round((kPillHeight - kWrappedHeight) / 2), wrappedWidth, kWrappedHeight);
+        if (!CGRectEqualToRect(buttons.wrapped.frame, frame)) buttons.wrapped.frame = frame;
+        filterX = CGRectGetMaxX(frame) + kWrappedGap;
+    }
+    CGRect filter = CGRectMake(filterX, 0, kPillButton, kPillHeight);
     if (!CGRectEqualToRect(buttons.filter.frame, filter)) buttons.filter.frame = filter;
-    UIView *pillGlass = SGRGlassGroupPillInside(glass, face ? @[buttons.filter, face] : @[buttons.filter], &kPillGlassKey, pill.size);
+    NSMutableArray<UIView *> *controls = [NSMutableArray array];
+    if (wrapped) [controls addObject:buttons.wrapped];
+    [controls addObject:buttons.filter];
+    if (face) [controls addObject:face];
+    UIView *pillGlass = SGRGlassGroupPillInside(glass, controls, &kPillGlassKey, pill.size);
     if (legacyFridayEvidence() && pillGlass)
         SGRDarkenGlass(pillGlass, &kPillDimKey, kPillHeight / 2, SGRBarDim);
     layoutFriday(glass, pill.size);
@@ -1174,8 +1413,10 @@ static char kLiftedKey, kExtraKey, kWrittenKey;
 // and the feed's safe area then.
 static CGFloat sg_firstTop;
 
-// Room between the header's row (the title and the pill) and the first row of cards, which sat right under it.
-static const CGFloat kFeedGap = 12;
+// Room between the header's row (the title and the pill) and the first row of cards, which sat right under it: the
+// gap the feed leaves between its sections (each one's 24pt top inset, HomeSections.x), so the first shelf stands
+// off the title as the next stands off it (issue #9). Top picks loses its own inset with its heading (HomeTopPicks.x).
+static const CGFloat kFeedGap = 24;
 
 // The feed's top inset is Spotify's own plus what keeps its first content at sg_firstTop under the safe area it has
 // now. The safe area changes after the container rises (8pt became 56pt, and a lift worked out once left Home 48pt
@@ -1189,10 +1430,9 @@ static void insetFeed(UIScrollView *feed) {
     static BOOL inside;
     if (inside) return;
     inside = YES;
-    // Legacy already restores Spotify's original first-content position.
-    // Do not add a second spacer above the first cards.
-    CGFloat gap = SGBelowiOS26() && SGUseLegacyGlass() ? 0 : kFeedGap;
-    CGFloat extra = MAX(0, sg_firstTop - feed.safeAreaInsets.top) + gap;
+    // The same gap in every look: Legacy's first cards, at Spotify's own first-content position, sat flush under the
+    // title row as well (issue #9).
+    CGFloat extra = MAX(0, sg_firstTop - feed.safeAreaInsets.top) + kFeedGap;
     CGFloat added = [objc_getAssociatedObject(feed, &kExtraKey) doubleValue];
     NSNumber *written = objc_getAssociatedObject(feed, &kWrittenKey);
     UIEdgeInsets inset = feed.contentInset;
@@ -1347,12 +1587,6 @@ static void layoutHeader(UIViewController *page) {
     [stack layoutIfNeeded];
     // With the Home look off, the avatar stands alone in the stack and the title ends before it; it rises and fades
     // with the title either way.
-    CGFloat pillLeading = face ? CGRectGetMinX(facePlace(stack, face)) : header.bounds.size.width - SGRSideMargin + SGRGrid;
-    if (SGRHomeLook()) {
-        pillLeading = layoutPill(header, stack, face);
-        layoutTint(view);
-    }
-
     UILabel *title = titleIn(header);
     NSString *text = tabName(header.window);
     if (![title.text isEqualToString:text]) {
@@ -1361,6 +1595,13 @@ static void layoutHeader(UIViewController *page) {
     }
     UIFont *font = SGRFont(UIFontTextStyleLargeTitle, UIFontWeightBold, UIContentSizeCategoryLarge);
     if (![title.font isEqual:font]) title.font = font;
+
+    CGFloat pillLeading = face ? CGRectGetMinX(facePlace(stack, face)) : header.bounds.size.width - SGRSideMargin + SGRGrid;
+    if (SGRHomeLook()) {
+        CGFloat titleWidth = ceil([text sizeWithAttributes:@{NSFontAttributeName : font}].width);
+        pillLeading = layoutPill(header, stack, face, titleWidth);
+        layoutTint(view);
+    }
 
     CGFloat trailing = pillLeading - SGRGrid;
     CGFloat height = ceil(font.lineHeight);
@@ -1471,6 +1712,39 @@ static void scheduleHomeReflowForLoadedPage(UIView *loadedView) {
     });
 }
 
+// Spotify drops or hides its Wrapped pill without a pass of the page: what follows is a pass of the pill scroller, or
+// the pill leaving the window. Either asks the page for a pass when Spotify's pill and ours no longer agree, so ours
+// goes when Spotify's does, and comes when it comes.
+static void checkWrapped(UIView *from) {
+    UIStackView *stack = sg_stack;
+    UIView *page = sg_pageView;
+    if (!stack || !page || !SGRHomeLook()) return;
+    if (from != sg_wrappedChip && ![from isDescendantOfView:stack]) return;
+    UIView *chip = wrappedChip(stack);
+    BOOL shown = chip && wrappedShown(chip, stack);
+    if (shown == sg_wrappedOn && (!shown || chip == sg_wrappedChip)) return;
+    static NSUInteger logged;
+    if (logged < 4) {
+        logged++;
+        SGLog(@"redesign home: Spotify's Wrapped pill %@", shown ? @"shown" : @"gone");
+    }
+    [page setNeedsLayout];
+}
+
+%hook _TtC14Home_PillUIKit14PillScrollView
+- (void)layoutSubviews {
+    %orig;
+    checkWrapped((UIView *)self);
+}
+%end
+
+%hook _TtC14Home_PillUIKit8PillView
+- (void)didMoveToWindow {
+    %orig;
+    checkWrapped((UIView *)self);
+}
+%end
+
 %hook _TtC16Home_EvoPageImpl33EvoLoadableResourceViewController
 - (void)viewDidLayoutSubviews {
     %orig;
@@ -1508,5 +1782,7 @@ static void scheduleHomeReflowForLoadedPage(UIView *loadedView) {
         @"_TtC19Home_FunkisPageImpl20FunkisViewController",
         @"_TtC16Home_EvoPageImpl33EvoLoadableResourceViewController",
         @"_TtC29ListeningActivity_ElementsKit21AdaptiveFaceContainer",
+        @"_TtC14Home_PillUIKit14PillScrollView",
+        @"_TtC14Home_PillUIKit8PillView",
     ]);
 }

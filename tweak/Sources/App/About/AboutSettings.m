@@ -82,7 +82,7 @@ static void shareBugMarks(void) {
 static SGModSection *bugMarkSection(void) {
     SGModRow *mark = withSymbol(SGOptionRow(@"Bug mark", @"A flag button floats over Spotify; drag it anywhere, double-tap it to put a numbered mark in the log, with a screenshot and the screen's views", SGKeyBugMark), @"flag");
     mark.changed = ^(BOOL on) { SGBugMarkApply(on); };
-    SGModRow *share = withSymbol(SGActionRow(@"Share bug marks", @"One zip of the screenshots and view trees of the marks made since Bug mark went on (the last 20). Song names can show.",
+    SGModRow *share = withSymbol(SGActionRow(@"Share bug marks", @"One zip of the screenshots, view trees and logs of the marks made since Bug mark went on (the last 20). Song names can show.",
                                              ^{ shareBugMarks(); }), @"photo.on.rectangle");
     share.waitsOn = SGKeyBugMark;
     return SGSection(nil, @[mark, share]);

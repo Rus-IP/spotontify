@@ -1,5 +1,6 @@
 // See SGBugMark.h.
 #import <objc/runtime.h>
+#import <OSLog/OSLog.h>
 #import "Core/SGCore.h"
 #import "Diagnostics.h"
 #import "SGBugMark.h"
@@ -187,6 +188,39 @@ static UIWindow *markedWindow(UIWindowScene *scene) {
     return top;
 }
 
+// This process's log over the `seconds` before `until`, every line of the app's (Spotify's, UIKit's, the mod's), the
+// newest `limit`, as tab-separated system log lines the log triage on the Mac reads as it reads a Console export:
+// "level<TAB>HH:mm:ss.SSS<TAB>Spotify(sender)<TAB>text". The mod's own lines keep their [spotifyglass] tag, so the
+// triage finds the mark's line in it and cuts around it. The system lets an app read only its own launch. Slow:
+// never on the main thread.
+static NSString *markLog(NSDate *until, NSTimeInterval seconds, NSUInteger limit) {
+    NSError *error = nil;
+    OSLogStore *store = [OSLogStore storeWithScope:OSLogStoreCurrentProcessIdentifier error:&error];
+    if (!store) return [NSString stringWithFormat:@"(no log: %@)\n", error.localizedDescription ?: @"no store"];
+    OSLogPosition *from = [store positionWithDate:[until dateByAddingTimeInterval:-seconds]];
+    // FLEX builds dump the screen's views into the log, page after page; the mark keeps its own tree.
+    NSPredicate *lines = [NSPredicate predicateWithFormat:@"NOT composedMessage BEGINSWITH '[spotifyglass] screen dump'"];
+    NSDateFormatter *clock = [NSDateFormatter new];
+    clock.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    clock.dateFormat = @"HH:mm:ss.SSS";
+    NSString *process = NSProcessInfo.processInfo.processName;
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    for (OSLogEntry *entry in [store entriesEnumeratorWithOptions:0 position:from predicate:lines error:&error]) {
+        if (![entry isKindOfClass:OSLogEntryLog.class]) continue;
+        OSLogEntryLog *log = (OSLogEntryLog *)entry;
+        NSString *level = log.level == OSLogEntryLogLevelError ? @"error" : log.level == OSLogEntryLogLevelFault ? @"fault"
+                        : log.level == OSLogEntryLogLevelInfo ? @"info" : log.level == OSLogEntryLogLevelDebug ? @"debug" : @"default";
+        NSString *text = [[log.composedMessage stringByReplacingOccurrencesOfString:@"\n" withString:@" "]
+            stringByReplacingOccurrencesOfString:@"\t" withString:@" "];
+        [out addObject:[NSString stringWithFormat:@"%@\t%@\t%@(%@)\t%@", level, [clock stringFromDate:log.date], process,
+                                                  log.sender ?: @"?", text]];
+        if (out.count > limit * 2) [out removeObjectsInRange:NSMakeRange(0, out.count - limit)];
+    }
+    if (out.count > limit) [out removeObjectsInRange:NSMakeRange(0, out.count - limit)];
+    if (!out.count) return [NSString stringWithFormat:@"(log empty: %@)\n", error.localizedDescription ?: @"no lines"];
+    return [[out componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"];
+}
+
 static void makeMark(UIWindowScene *scene) {
     // Switched off between the tap and now.
     if (!sg_windowObserver || !scene) return;
@@ -220,10 +254,16 @@ static void makeMark(UIWindowScene *scene) {
         for (NSURL *url in SGBugMarkFiles()) {
             if ([url.lastPathComponent substringFromIndex:5].integerValue <= number - kKeptMarks) [files removeItemAtURL:url error:nil];
         }
+        // The log over the two minutes before the mark, the mark's own line included: os_log hands a line on to the
+        // store a moment after it is written, hence the wait.
+        [NSThread sleepForTimeInterval:1];
+        NSString *log = markLog(NSDate.date, 120, 6000);
+        BOOL logged = [log writeToFile:markPath(number, @"log") atomically:YES encoding:NSUTF8StringEncoding error:nil];
         unsigned long long shotBytes = [files attributesOfItemAtPath:markPath(number, @"jpg") error:nil].fileSize;
         unsigned long long treeBytes = [files attributesOfItemAtPath:markPath(number, @"txt") error:nil].fileSize;
-        SGLog(@"[diag:mark] %ld saved: screenshot %d %llu KB %.0fx%.0f@%.0f, tree %d %llu KB", (long)number, shot, shotBytes / 1024,
-              image.size.width, image.size.height, image.scale, saved, treeBytes / 1024);
+        unsigned long long logBytes = [files attributesOfItemAtPath:markPath(number, @"log") error:nil].fileSize;
+        SGLog(@"[diag:mark] %ld saved: screenshot %d %llu KB %.0fx%.0f@%.0f, tree %d %llu KB, log %d %llu KB", (long)number, shot,
+              shotBytes / 1024, image.size.width, image.size.height, image.scale, saved, treeBytes / 1024, logged, logBytes / 1024);
     });
 }
 

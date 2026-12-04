@@ -939,7 +939,8 @@ In every build, Mod > **Bug mark** (`Diagnostics/SGBugMark.m`, off unless `spoti
 translucent button with MUI's FlagCircle over the app, as AssistiveTouch's does: a window of its own above the app's that
 takes no touch but the button's, faint at rest, dragged anywhere and settling against the nearer side, where it stays
 across launches (`bugmark-spot.txt`). Each double tap on it logs `[spotifyglass] [diag:mark] N ...` with a number
-that goes on across launches, keeps a screenshot and the visible views as `mark-N.jpg` and `mark-N.txt` in
+that goes on across launches, keeps a screenshot, the visible views and the app's log over the two minutes before it (every line of the
+process, as tab-separated system log lines the log triage reads) as `mark-N.jpg`, `mark-N.txt` and `mark-N.log` in
 `Caches/Vitrine/Launch` (the last 20 marks), taps the Taptic Engine and shows "Mark N" for a moment. The screenshot is
 drawn in the screen's own format (an opaque standard-range one came out black on a P3 screen), and the button's window
 is left out of it and of the tree. The

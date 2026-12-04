@@ -2,7 +2,8 @@
 // does: dragged anywhere, it settles against the nearer side and stays there across launches. A double tap on it
 // puts a numbered line in the log, "[spotifyglass] [diag:mark] N ...", which the log triage on the Mac cuts the log at, so a bug found on the
 // phone can be pointed at in a log of megabytes. Each mark also keeps a screenshot and the screen's view tree in
-// Caches/Vitrine/Launch (mark-N.jpg, mark-N.txt with the views on screen only; the last kept marks only), answers with a tap of the Taptic
+// Caches/Vitrine/Launch (mark-N.jpg, mark-N.txt with the views on screen only, mark-N.log with the app's log over the two
+// minutes before it; the last kept marks only), answers with a tap of the Taptic
 // Engine and shows "Mark N" for a moment. The number goes on across launches.
 //
 // The button is a window of its own above the app's, which takes no touch but the button's and is left out of the
@@ -24,6 +25,6 @@ void SGBugMarkApply(BOOL on);
 // The files the kept marks left, oldest first.
 NSArray<NSURL *> *SGBugMarkFiles(void);
 // The kept marks in one zip in the temporary folder, vitrine-marks-<yyyyMMdd-HHmmss>.zip, holding a folder of that
-// name with mark-N.jpg and mark-N.txt. `done` gets it on the main thread with the number of files that went in;
+// name with mark-N.jpg, mark-N.txt and mark-N.log. `done` gets it on the main thread with the number of files that went in;
 // nil when there is no mark (files 0) or zipping failed. Each call first deletes the zips earlier calls made.
 void SGBugMarkZip(void (^done)(NSURL *zip, NSUInteger files));

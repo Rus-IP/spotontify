@@ -645,7 +645,7 @@ Redesigned:
                   with them and the name dark while Wrapped is the chosen filter, the fill blooming once a launch; a tap
                   firing Spotify's chip, gone when Spotify drops it or the title needs the room), with Friends Activity on
                   the avatar's tap opening a glass popover under the pill in place of the side drawer (HomeFriends.x): the
-                  drawer's carousel of faces (you first, with your sharing On or Off, opening the sharing settings; each
+                  drawer's carousel of faces (you first as Spotify draws you: sharing on, a green ring, a green On and the cover of the track Spotify has now; off, a dim face and Off; opening the sharing settings; each
                   friend with the track and how long ago, or a green ring and bars while listening now, opening Spotify's own
                   sheet of that friend; Invite friends last), a line in its place when others' activity is off in Spotify's
                   settings or the feed failed, and a Profile and settings row that opens the drawer; it stays under a

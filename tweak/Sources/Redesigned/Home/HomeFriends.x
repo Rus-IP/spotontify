@@ -22,6 +22,7 @@
 #import "Shared/FriendsActivity/FriendsActivityAPI.h"
 #import "Shared/FriendsActivity/FriendsActivityGating.h"
 #import "Shared/Navigation/Links.h"
+#import "Shared/Player/SGLastTrack.h"
 #import <objc/message.h>
 #import <substrate.h>
 #import "Home.h"
@@ -89,7 +90,7 @@ static NSCache<NSString *, UIImage *> *pictureCache(void) {
 }
 
 // The picture at `url` into `view` when it comes, if the view still wants that one (a reused face asks for another).
-static char kPictureURLKey;
+static char kPictureURLKey, kOwnTrackKey;
 static void loadPicture(UIImageView *view, NSString *url) {
     objc_setAssociatedObject(view, &kPictureURLKey, url, OBJC_ASSOCIATION_COPY_NONATOMIC);
     if (!url.length) {
@@ -267,7 +268,7 @@ static const CGFloat kRowHeight = 48;
     _cover = [UIImageView new];
     _cover.contentMode = UIViewContentModeScaleAspectFill;
     _cover.clipsToBounds = YES;
-    _cover.layer.cornerRadius = 6;
+    _cover.layer.cornerRadius = 5;
     _cover.layer.borderWidth = 2;
     _cover.layer.borderColor = [UIColor colorWithWhite:0.12 alpha:1].CGColor;
     _cover.backgroundColor = [UIColor colorWithWhite:0.3 alpha:1];
@@ -302,7 +303,11 @@ static const CGFloat kRowHeight = 48;
     CGRect face = CGRectMake(round((w - kItemFace) / 2), 5, kItemFace, kItemFace);
     self.face.frame = face;
     self.ring.frame = CGRectInset(face, -5, -5);
-    self.cover.frame = CGRectMake(CGRectGetMaxX(face) - 22, CGRectGetMaxY(face) - 24, 28, 28);
+    // Spotify's drawer, measured off its carousel (4 Dec 2026): the cover is 0.56 of the ring across, its right edge
+    // 4pt out past the ring's and its bottom 1pt below it, corners 5, a 2pt rim of the background.
+    CGRect ring = self.ring.frame;
+    CGFloat side = round(ring.size.width * 0.56);
+    self.cover.frame = CGRectMake(CGRectGetMaxX(ring) + 4 - side, CGRectGetMaxY(ring) + 1 - side, side, side);
     self.name.frame = CGRectMake(0, CGRectGetMaxY(face) + 13, w, 17);
     self.detail.frame = CGRectMake(0, CGRectGetMaxY(self.name.frame) + 1, w, 15);
 }
@@ -508,14 +513,31 @@ static __weak SGRHomeFriendsPopover *sg_popover;
     SGRHomeFriendsItem *you = [self itemAt:index++];
     you.face.image = ownPicture(self.face);
     objc_setAssociatedObject(you.face, &kPictureURLKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    // As Spotify's drawer draws you: sharing on, a green ring and a green On, and the cover of the track Spotify has
+    // now at the corner; off, a dim face and a grey Off.
     you.face.alpha = sharing == 0 ? 0.5 : 1;
     you.ring.hidden = sharing == 0;
-    you.ring.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.4].CGColor;
-    you.cover.hidden = YES;
+    you.ring.layer.borderColor = (sharing == 1 ? spotifyGreen() : [UIColor colorWithWhite:1 alpha:0.4]).CGColor;
+    SGShownTrack *track = sharing == 1 ? SGShownTrackNow() : nil;
+    if (!track.current) track = nil;
+    you.cover.hidden = !track;
+    objc_setAssociatedObject(you.cover, &kPictureURLKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    if (track) {
+        __weak UIImageView *cover = you.cover;
+        NSString *uri = track.uri;
+        objc_setAssociatedObject(cover, &kOwnTrackKey, uri, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        SGShownTrackArtwork(track, ^(UIImage *image) {
+            if (![objc_getAssociatedObject(cover, &kOwnTrackKey) isEqualToString:uri]) return;
+            cover.image = image;
+            cover.hidden = !image;
+        });
+    } else {
+        objc_setAssociatedObject(you.cover, &kOwnTrackKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    }
     you.name.text = @"Activity";
     you.detail.attributedText = nil;
     you.detail.text = sharing == 1 ? @"On" : sharing == 0 ? @"Off" : @"";
-    you.detail.textColor = [UIColor colorWithWhite:1 alpha:0.6];
+    you.detail.textColor = sharing == 1 ? spotifyGreen() : [UIColor colorWithWhite:1 alpha:0.6];
     you.accessibilityLabel = sharing < 0 ? @"Your activity" : [NSString stringWithFormat:@"Your activity, %@", you.detail.text];
     __weak SGRHomeFriendsPopover *weakSelf = self;
     you.tapped = ^{

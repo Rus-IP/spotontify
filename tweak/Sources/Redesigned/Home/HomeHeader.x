@@ -1622,16 +1622,15 @@ static void shapeEdge(UIScrollView *feed) {
     if (@available(iOS 26.0, *)) {
         UIView *header = sg_header;
         if (!header) return;
-        UIScrollEdgeElementContainerInteraction *edge = objc_getAssociatedObject(header, &kEdgeKey);
-        if (!edge) {
-            edge = [UIScrollEdgeElementContainerInteraction new];
-            edge.edge = UIRectEdgeTop;
-            [header addInteraction:edge];
-            objc_setAssociatedObject(header, &kEdgeKey, edge, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        if (edge.scrollView != feed) edge.scrollView = feed;
         // The header ends right under the title and the pill, so the band did too, cut off close under "Home"
-        // (mark 20). A clear view of the header's, its size and kEdgeBelow more, at the back, is a container as well.
+        // (mark 20). A clear view of the header's, its size and kEdgeBelow more, at the back, is the one container:
+        // with the header one as well, the band still ended at the header's foot, 3pt under the pills, and the
+        // 20pt more never showed (mark 27's tree: header to 97, edge view 137, the band's line at 97).
+        UIScrollEdgeElementContainerInteraction *edge = objc_getAssociatedObject(header, &kEdgeKey);
+        if (edge) {
+            [header removeInteraction:edge];
+            objc_setAssociatedObject(header, &kEdgeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         UIView *below = objc_getAssociatedObject(header, &kEdgeBelowKey);
         if (!below) {
             below = [UIView new];

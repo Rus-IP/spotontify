@@ -935,6 +935,12 @@ one distinct sampled state per run; network bytes, CPU and heap were **not**
 measured. The compatibility trade-off and details for review are in
 `docs/pr227-getstate-cap-measurement.md`.
 
+In every build, Mod > **Bug mark** (`Diagnostics/SGBugMark.m`, off unless `spotifyglass.bugmark` is set) adds a
+three-finger long press to every window of the app. Each hold logs `[spotifyglass] [diag:mark] N ...` with a number
+that goes on across launches, keeps a screenshot and the screen's view tree as `mark-N.jpg` and `mark-N.txt` in
+`Caches/Vitrine/Launch` (the last 20 marks), taps the Taptic Engine and shows "Mark N" for a moment; Share bug marks
+sends the files. The log triage on the Mac cuts the shared log at these lines. Off, no recognizer is added.
+
 A build with FLEX in it (`make build`, `make install FLEX=1`) runs `Diagnostics/`: the tree server, the hang
 sampler, and the phone driver, which lets an agent on the Mac work the app without anyone touching the phone.
 The server listens on the phone's loopback only, 127.0.0.1:8085, which the Mac reaches through iproxy over

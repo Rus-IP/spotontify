@@ -1,6 +1,7 @@
 #import "Core/SGCore.h"
 #import "Settings/SGPageStyle.h"
 #import "About.h"
+#import "Diagnostics/SGBugMark.h"
 #import "App/Onboarding/Onboarding.h"
 #import "Shared/AutoMix/AutoMix.h"
 #import "Shared/Lossless/LosslessQuality.h"
@@ -53,6 +54,33 @@ static SGModRow *withSymbol(SGModRow *row, NSString *symbol) {
     return row;
 }
 
+static void shareBugMarks(void) {
+    NSArray<NSURL *> *files = SGBugMarkFiles();
+    UIViewController *top = SGTopController();
+    if (!files.count) {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"No marks yet"
+                                                                      message:@"Hold three fingers on the screen anywhere in Spotify to make one."
+                                                               preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+        [top presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:files applicationActivities:nil];
+    sheet.popoverPresentationController.sourceView = top.view;
+    [top presentViewController:sheet animated:YES completion:nil];
+}
+
+// Bug mark (Diagnostics/SGBugMark.h): a numbered line in the log from a three-finger hold, to find a bug by in the
+// logs shared above. Off until switched on, and on or off at once.
+static SGModSection *bugMarkSection(void) {
+    SGModRow *mark = withSymbol(SGOptionRow(@"Bug mark", @"Hold three fingers anywhere to put a numbered mark in the log, with a screenshot and the screen's views", SGKeyBugMark), @"flag");
+    mark.changed = ^(BOOL on) { SGBugMarkApply(on); };
+    SGModRow *share = withSymbol(SGActionRow(@"Share bug marks", @"The screenshots and view trees of the last 20 marks. Song names can show.",
+                                             ^{ shareBugMarks(); }), @"photo.on.rectangle");
+    share.waitsOn = SGKeyBugMark;
+    return SGSection(nil, @[mark, share]);
+}
+
 // Which build this is, whether GitHub has a newer release, and where to reach the mod: without these
 // rows a build that is already installed has no way of telling its user that anything moved on.
 UIViewController *SGAboutPage(void) {
@@ -92,6 +120,7 @@ UIViewController *SGAboutPage(void) {
             withSymbol(SGActionRow(@"Share diagnostics", @"For a bug report: versions, ad counts, this launch's log and Spotify's config. Song names can show.",
                                    ^{ SGShareDiagnostics(); }), @"stethoscope"),
         ]),
+        bugMarkSection(),
         SGSection(nil, @[clearKeys, reset]),
     ] footer:nil];
 }

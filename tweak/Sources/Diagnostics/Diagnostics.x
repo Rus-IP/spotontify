@@ -99,7 +99,7 @@ static void appendModState(NSMutableString *out) {
                                    @"spotifyglass.sponsorblock.skipCount", @"spotifyglass.sponsorblock.timeSaved",
                                    @"spotifyglass.update.", @"spotifyglass.signing.", @"spotifyglass.onboarding.",
                                    @"spotifyglass.navbar.stock", @"spotifyglass.redesign.navbar.stock",
-                                   @"spotifyglass.musixmatch.token", @"spotifyglass.bugmark.count"];
+                                   @"spotifyglass.musixmatch.token", @"spotifyglass.bugmark"];
     for (NSString *key in [stored.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
         if (![key hasPrefix:@"spotifyglass."] || [key isEqualToString:SGKeyStock]) continue;
         BOOL skip = NO;

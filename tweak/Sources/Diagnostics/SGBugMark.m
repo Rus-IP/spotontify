@@ -105,12 +105,17 @@ static void showBadge(UIWindow *window, NSInteger number) {
 }
 
 - (void)held {
-    if (self.state != UIGestureRecognizerStateBegan) return;
+    // Switched off while this window was out of every scene, so the recognizer was not taken off it.
+    if (self.state != UIGestureRecognizerStateBegan || !sg_windowObserver) return;
     UIWindow *window = (UIWindow *)self.view;
+    // Reset all settings clears the count but not the files: the numbers go on past those, so no file is
+    // overwritten and a number in the log means one hold.
+    NSInteger onDisk = 0;
+    for (NSURL *url in SGBugMarkFiles()) onDisk = MAX(onDisk, [url.lastPathComponent substringFromIndex:5].integerValue);
     __block NSInteger number = 0;
     SGPrefsWriteUnmemoized(^{
         NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
-        number = [store integerForKey:SGKeyBugMarkCount] + 1;
+        number = MAX([store integerForKey:SGKeyBugMarkCount], onDisk) + 1;
         [store setInteger:number forKey:SGKeyBugMarkCount];
     });
     UIViewController *top = window.rootViewController;

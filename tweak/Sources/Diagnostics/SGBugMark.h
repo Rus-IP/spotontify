@@ -11,7 +11,8 @@
 #import <UIKit/UIKit.h>
 
 #define SGKeyBugMark @"spotifyglass.bugmark"
-// The last mark's number. Belongs to the install: left out of backups and of the mod state in screen dumps.
+// The last mark's number. Belongs to the install: left out of backups. Neither key shows in the mod state of
+// screen dumps (Diagnostics.x), so the switch does not make a recorded tree unclean.
 #define SGKeyBugMarkCount @"spotifyglass.bugmark.count"
 
 // Adds the gesture to every window (and to each one that appears later) or takes it away.

@@ -205,10 +205,15 @@ static NSString *markLog(NSDate *until, NSTimeInterval seconds, NSUInteger limit
     clock.dateFormat = @"HH:mm:ss.SSS";
     NSString *process = NSProcessInfo.processInfo.processName;
     NSMutableArray<NSString *> *out = [NSMutableArray array];
+    NSUInteger read = 0;
+    NSDate *first = nil, *last = nil;
     // Two minutes of a busy launch are tens of thousands of entries: each one's temporaries go with it.
     for (OSLogEntry *entry in [store entriesEnumeratorWithOptions:0 position:from predicate:lines error:&error]) @autoreleasepool {
         if (![entry isKindOfClass:OSLogEntryLog.class]) continue;
         OSLogEntryLog *log = (OSLogEntryLog *)entry;
+        read++;
+        if (!first) first = log.date;
+        last = log.date;
         NSString *level = log.level == OSLogEntryLogLevelError ? @"error" : log.level == OSLogEntryLogLevelFault ? @"fault"
                         : log.level == OSLogEntryLogLevelInfo ? @"info" : log.level == OSLogEntryLogLevelDebug ? @"debug" : @"default";
         NSString *text = [[log.composedMessage stringByReplacingOccurrencesOfString:@"\n" withString:@" "]
@@ -218,6 +223,12 @@ static NSString *markLog(NSDate *until, NSTimeInterval seconds, NSUInteger limit
         if (out.count > limit * 2) [out removeObjectsInRange:NSMakeRange(0, out.count - limit)];
     }
     if (out.count > limit) [out removeObjectsInRange:NSMakeRange(0, out.count - limit)];
+    // Marks of 4 Dec 2026 came with a log of one entry (21), or of the 4 s after launch for a mark made long after
+    // (23): what the store gave is logged, for the next mark's log and the device's, to see which it is.
+    SGLog(@"[diag:mark] log read: %lu entries from %@ to %@, for %@ back from %@, kept %lu%@", (unsigned long)read,
+          first ? [clock stringFromDate:first] : @"-", last ? [clock stringFromDate:last] : @"-",
+          [clock stringFromDate:[until dateByAddingTimeInterval:-seconds]], [clock stringFromDate:until],
+          (unsigned long)out.count, error ? [@", error " stringByAppendingString:error.localizedDescription] : @"");
     if (!out.count) return [NSString stringWithFormat:@"(log empty: %@)\n", error.localizedDescription ?: @"no lines"];
     return [[out componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"];
 }

@@ -30,7 +30,7 @@ static char kTitleKey, kTabKey, kPillGlassKey, kPillDimKey, kGlassKey, kButtonsK
 // The title row's pill: a glass capsule around the filter button and the avatar, 44pt tall, as the reference has
 // it; the menu drives Spotify's own filter chips, hidden in the stack, and offers the device picker when Spotify
 // has one (a now playing bar) and the large shelf's Show all while its heading is gone (HomeTopPicks.x). While
-// Spotify shows a Wrapped pill, a copy of it leads the capsule (wrappedChip).
+// Spotify shows a Wrapped pill, a pill of ours for it stands before the capsule (wrappedChip, SGRHomeWrappedButton).
 static const CGFloat kPillHeight = 44, kPillButton = 44, kPillPad = 6;
 // The page's color behind the title (SGRHomeSetPageTint), fading to black over this height.
 static const CGFloat kTintHeight = 480;
@@ -52,22 +52,248 @@ static const CGFloat kTintHeight = 480;
 }
 @end
 
-// Wrapped (issue #8): while the campaign runs, Spotify puts a pill for it in the filter row the redesign hides, and
-// that pill was the only way into Wrapped from Home. The same pill comes back inside the title row's glass pill, before
-// the filter button, dressed in what Spotify's own carries (its label, picture and fill: wrappedLook); a tap fires
-// Spotify's. It shows only while Spotify shows its own (wrappedShown): when Spotify drops the pill, ours goes as well.
-@interface SGRHomeWrappedButton : UIButton
-@property (nonatomic, strong) CAGradientLayer *fill;
+// Wrapped (issue #8): while the campaign runs, Spotify puts a pill for it in the filter row the redesign hides. It is a
+// filter like Music or Podcasts (a tap turns Home into the Wrapped feed), and the only way into Wrapped from Home, so
+// it comes back as a pill of its own on glass before the title row's capsule, as it stands apart in Spotify's row; a
+// tap fires Spotify's. It shows only while Spotify shows its own (wrappedShown).
+//
+// Spotify draws its pill with a Rive animation on Metal (Home_PillUIKit.AnimationView > RiveRuntime.RiveView, trees
+// 2026-12-04), which no layer of ours can copy, so the pill is drawn here after a recording of it (2026-12-04, 9.1.90):
+// no picture, the name in bold; at rest glass with a thin rim of the campaign's colors running round it; chosen, filled
+// with those colors in soft patches and the name dark; and once a launch, 0.6 s after it shows, the fill blooms in
+// and goes again over 1.6 s, leaving the rim. Reduce Motion keeps the rim still and skips the bloom.
+static char kWrappedGlassKey;
+static UIColor *wrappedHex(uint32_t rgb) {
+    return [UIColor colorWithRed:((rgb >> 16) & 0xFF) / 255.0 green:((rgb >> 8) & 0xFF) / 255.0 blue:(rgb & 0xFF) / 255.0 alpha:1];
+}
+static const CGFloat kWrappedRim = 1.5;
+static const CFTimeInterval kWrappedRimTurn = 6, kWrappedFillTurn = 10;
+static BOOL sg_wrappedBloomed;
+
+static NSArray *wrappedRimColors(void) {
+    return @[(id)wrappedHex(0x8779F4).CGColor, (id)wrappedHex(0xF1C25A).CGColor, (id)wrappedHex(0x97C6F4).CGColor,
+             (id)wrappedHex(0xC9E36E).CGColor, (id)wrappedHex(0x8779F4).CGColor];
+}
+
+static void spin(CALayer *layer, CFTimeInterval period) {
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        [layer removeAnimationForKey:@"spin"];
+        return;
+    }
+    if ([layer animationForKey:@"spin"]) return;
+    CABasicAnimation *turn = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+    turn.fromValue = @0;
+    turn.toValue = @(2 * M_PI);
+    turn.duration = period;
+    turn.repeatCount = HUGE_VALF;
+    turn.removedOnCompletion = NO;
+    [layer addAnimation:turn forKey:@"spin"];
+}
+
+@interface SGRHomeWrappedButton : UIControl
+@property (nonatomic, strong) UIView *deco;
+@property (nonatomic, strong) UILabel *label;
+@property (nonatomic, strong) CALayer *rim, *fill;
+@property (nonatomic, strong) CAGradientLayer *rimColors;
+@property (nonatomic, strong) CALayer *fillPatches;
+@property (nonatomic, strong) CAShapeLayer *rimMask;
+@property (nonatomic) BOOL chosen;
+// The title row's fade as it scrolls away (followScroll), times the press's dim.
+@property (nonatomic) CGFloat rowAlpha;
 @end
 
 @implementation SGRHomeWrappedButton
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    self.isAccessibilityElement = YES;
+    self.accessibilityTraits = UIAccessibilityTraitButton;
+    _rowAlpha = 1;
+
+    _deco = [UIView new];
+    _deco.userInteractionEnabled = NO;
+    _deco.clipsToBounds = YES;
+    [self addSubview:_deco];
+
+    // The chosen fill: a soft wash of the campaign's colors with patches turning slowly over it.
+    _fill = [CALayer layer];
+    _fill.opacity = 0;
+    CAGradientLayer *base = [CAGradientLayer layer];
+    base.name = @"base";
+    base.colors = @[(id)wrappedHex(0xA7A4F5).CGColor, (id)wrappedHex(0x97C6F4).CGColor, (id)wrappedHex(0xE8D890).CGColor];
+    base.startPoint = CGPointMake(0, 0.5);
+    base.endPoint = CGPointMake(1, 0.5);
+    [_fill addSublayer:base];
+    _fillPatches = [CALayer layer];
+    NSArray<UIColor *> *patches = @[wrappedHex(0x8779F4), wrappedHex(0xF1C25A), wrappedHex(0x97C6F4), wrappedHex(0xCEA883)];
+    for (UIColor *color in patches) {
+        CAGradientLayer *patch = [CAGradientLayer layer];
+        patch.type = kCAGradientLayerRadial;
+        patch.colors = @[(id)color.CGColor, (id)[color colorWithAlphaComponent:0].CGColor];
+        patch.startPoint = CGPointMake(0.5, 0.5);
+        patch.endPoint = CGPointMake(1, 1);
+        [_fillPatches addSublayer:patch];
+    }
+    [_fill addSublayer:_fillPatches];
+    [_deco.layer addSublayer:_fill];
+
+    // The rim: a conic sweep of the colors turning under a capsule's outline.
+    _rim = [CALayer layer];
+    _rimColors = [CAGradientLayer layer];
+    _rimColors.type = kCAGradientLayerConic;
+    _rimColors.colors = wrappedRimColors();
+    _rimColors.startPoint = CGPointMake(0.5, 0.5);
+    _rimColors.endPoint = CGPointMake(0.5, 0);
+    [_rim addSublayer:_rimColors];
+    _rimMask = [CAShapeLayer layer];
+    _rimMask.fillColor = UIColor.clearColor.CGColor;
+    _rimMask.strokeColor = UIColor.blackColor.CGColor;
+    _rimMask.lineWidth = kWrappedRim;
+    _rim.mask = _rimMask;
+    [_deco.layer addSublayer:_rim];
+
+    _label = [UILabel new];
+    _label.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
+    _label.textAlignment = NSTextAlignmentCenter;
+    _label.adjustsFontSizeToFitWidth = YES;
+    _label.minimumScaleFactor = 0.8;
+    _label.textColor = SGRPrimary();
+    [_deco addSubview:_label];
+    return self;
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
+    CGRect bounds = self.bounds;
+    if (CGRectIsEmpty(bounds)) return;
+    CGFloat radius = bounds.size.height / 2;
+    SGRGlassCapsuleInside(self, &kWrappedGlassKey, bounds.size, NO);
+    [self bringSubviewToFront:self.deco];
+    self.deco.frame = bounds;
+    self.deco.layer.cornerRadius = radius;
+    self.label.frame = CGRectInset(bounds, 12, 0);
+
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    self.fill.frame = self.bounds;
-    self.fill.cornerRadius = self.bounds.size.height / 2;
+    CGFloat side = hypot(bounds.size.width, bounds.size.height);
+    CGRect square = CGRectMake(CGRectGetMidX(bounds) - side / 2, CGRectGetMidY(bounds) - side / 2, side, side);
+    self.rim.frame = bounds;
+    self.rimColors.frame = square;
+    CGRect line = CGRectInset(bounds, kWrappedRim / 2, kWrappedRim / 2);
+    self.rimMask.frame = bounds;
+    self.rimMask.path = [UIBezierPath bezierPathWithRoundedRect:line cornerRadius:line.size.height / 2].CGPath;
+    self.fill.frame = bounds;
+    for (CALayer *layer in self.fill.sublayers) {
+        if ([layer.name isEqualToString:@"base"]) layer.frame = bounds;
+    }
+    self.fillPatches.frame = square;
+    NSArray<CALayer *> *patches = self.fillPatches.sublayers;
+    CGFloat patch = side * 0.7;
+    for (NSUInteger i = 0; i < patches.count; i++) {
+        CGFloat angle = M_PI_2 * i + M_PI_4;
+        CGPoint center = CGPointMake(side / 2 + cos(angle) * side * 0.22, side / 2 + sin(angle) * side * 0.22);
+        patches[i].frame = CGRectMake(center.x - patch / 2, center.y - patch / 2, patch, patch);
+    }
     [CATransaction commit];
+    [self keepTurning];
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (!self.window) return;
+    [self keepTurning];
+    [self bloomOnce];
+}
+
+// The animations go when the app is put away and the layers leave the render tree; they come back on the next pass.
+- (void)keepTurning {
+    if (!self.window || self.hidden) return;
+    spin(self.rimColors, kWrappedRimTurn);
+    if (self.chosen || [self.fill animationForKey:@"bloom"]) spin(self.fillPatches, kWrappedFillTurn);
+}
+
+- (void)bloomOnce {
+    if (sg_wrappedBloomed || self.hidden || !self.window || self.chosen || UIAccessibilityIsReduceMotionEnabled()) return;
+    sg_wrappedBloomed = YES;
+    CAKeyframeAnimation *bloom = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+    bloom.values = @[@0, @1, @1, @0];
+    bloom.keyTimes = @[@0, @0.35, @0.6, @1];
+    bloom.duration = 1.6;
+    bloom.beginTime = [self.fill convertTime:CACurrentMediaTime() fromLayer:nil] + 0.6;
+    bloom.fillMode = kCAFillModeBackwards;
+    [self.fill addAnimation:bloom forKey:@"bloom"];
+    spin(self.fillPatches, kWrappedFillTurn);
+    // The patches stop turning under the faded fill once the bloom is over, unless Wrapped was chosen meanwhile.
+    __weak SGRHomeWrappedButton *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        SGRHomeWrappedButton *button = weakSelf;
+        if (button && !button.chosen) [button.fillPatches removeAnimationForKey:@"spin"];
+    });
+    CABasicAnimation *rimIn = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    rimIn.fromValue = @0;
+    rimIn.toValue = @1;
+    rimIn.duration = 0.6;
+    [self.rim addAnimation:rimIn forKey:@"in"];
+}
+
+- (void)setText:(NSString *)text chosen:(BOOL)chosen {
+    if (![self.label.text isEqualToString:text]) {
+        self.label.text = text;
+        self.accessibilityLabel = text;
+    }
+    self.accessibilityTraits = UIAccessibilityTraitButton | (chosen ? UIAccessibilityTraitSelected : 0);
+    if (chosen == self.chosen && self.label.textColor) return;
+    self.chosen = chosen;
+    [CATransaction begin];
+    [CATransaction setAnimationDuration:0.25];
+    self.fill.opacity = chosen ? 1 : 0;
+    self.rim.opacity = chosen ? 0 : 1;
+    [CATransaction commit];
+    if (chosen) [self.fill removeAnimationForKey:@"bloom"];
+    else [self.fillPatches removeAnimationForKey:@"spin"];
+    self.label.textColor = chosen ? wrappedHex(0x121212) : SGRPrimary();
+    [self keepTurning];
+}
+
+- (void)setHighlighted:(BOOL)highlighted {
+    BOOL was = self.highlighted;
+    [super setHighlighted:highlighted];
+    if (was == highlighted) return;
+    [UIView animateWithDuration:highlighted ? 0.12 : 0.3 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        self.deco.transform = highlighted ? CGAffineTransformMakeScale(0.94, 0.94) : CGAffineTransformIdentity;
+        [self applyAlpha];
+    } completion:nil];
+}
+
+- (void)applyAlpha {
+    CGFloat alpha = self.rowAlpha * (self.highlighted ? 0.75 : 1);
+    if (self.deco.alpha != alpha) self.deco.alpha = alpha;
+}
+
+// Rises and fades with the title row. The glass takes no alpha (SGRGlass.h): its material goes off once the row is
+// half faded and comes back with it, as the capsule's does (riseGlass).
+- (void)riseBy:(CGAffineTransform)transform alpha:(CGFloat)alpha {
+    if (!CGAffineTransformEqualToTransform(self.transform, transform)) self.transform = transform;
+    BOOL shown = alpha > 0.5, wasShown = self.rowAlpha > 0.5;
+    self.rowAlpha = alpha;
+    [self applyAlpha];
+    if (self.userInteractionEnabled != shown) self.userInteractionEnabled = shown;
+    UIView *glass = objc_getAssociatedObject(self, &kWrappedGlassKey);
+    if (glass && shown != wasShown) [UIView animateWithDuration:0.15 animations:^{ SGRShowGlass(glass, shown); }];
+}
+
+// A plain control sends no primary action of its own: the tap is its touch up inside, and VoiceOver's the same.
+- (BOOL)accessibilityActivate {
+    [self sendActionsForControlEvents:UIControlEventTouchUpInside];
+    return YES;
+}
+
+// The pill is 34pt tall; a touch within the 44pt row around it counts.
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    CGFloat grow = MAX(0, (44 - self.bounds.size.height) / 2);
+    return CGRectContainsPoint(CGRectInset(self.bounds, 0, -grow), point);
 }
 @end
 
@@ -339,150 +565,49 @@ static SGRHomeFilterButton *pillButton(NSString *symbol, NSString *label) {
     return button;
 }
 
-// The Wrapped pill's height inside the 44pt glass pill, the gap after it, and the narrowest it keeps its label at:
-// narrower, it is the picture alone in a circle, so the title keeps its room.
-static const CGFloat kWrappedHeight = 34, kWrappedGap = 4, kWrappedMinLabel = 72;
+// The Wrapped pill: 34pt tall, standing 8pt before the capsule and level with it; 12pt of glass each side of its name,
+// which shrinks to 0.8 of its size before the pill gives up its place to the title (kWrappedMinWidth).
+static const CGFloat kWrappedHeight = 34, kWrappedGap = 8, kWrappedPad = 12, kWrappedMinWidth = 64;
 static __weak UIView *sg_wrappedChip;
-static BOOL sg_wrappedOn;
-static char kWrappedLookKey;
+static BOOL sg_wrappedOn, sg_wrappedChosen;
 
-static BOOL inStroke(UIView *view, UIView *chip) {
-    for (UIView *v = view; v && v != chip.superview; v = v.superview) {
-        if ([NSStringFromClass(v.class) containsString:@"StrokeView"]) return YES;
-    }
-    return NO;
-}
-
-// What Spotify's pill is drawn with: the first label with text, the first picture shown, and its fill, a gradient
-// when one is laid inside (the rim's StrokeView aside, which only outlines the Music chip), else a solid color.
-static UILabel *wrappedLabel(UIView *chip) {
+// Spotify's name for the pill: its label's text, else its accessibility label.
+static NSString *wrappedText(UIView *chip) {
     __block UILabel *label = nil;
     SGForEachView(chip, ^(UIView *v) {
         if (!label && [v isKindOfClass:UILabel.class] && ((UILabel *)v).text.length && !v.hidden) label = (UILabel *)v;
     });
-    return label;
-}
-
-static UIImage *wrappedImage(UIView *chip) {
-    __block UIImage *image = nil;
-    SGForEachView(chip, ^(UIView *v) {
-        if (!image && [v isKindOfClass:UIImageView.class] && ((UIImageView *)v).image && !v.hidden && v.alpha > 0.01)
-            image = ((UIImageView *)v).image;
-    });
-    return image;
-}
-
-static CAGradientLayer *wrappedGradient(UIView *chip) {
-    __block CAGradientLayer *gradient = nil;
-    SGForEachView(chip, ^(UIView *v) {
-        if (gradient || inStroke(v, chip)) return;
-        NSArray<CALayer *> *layers = [@[v.layer] arrayByAddingObjectsFromArray:v.layer.sublayers ?: @[]];
-        for (CALayer *layer in layers) {
-            if ([layer isKindOfClass:CAGradientLayer.class] && ((CAGradientLayer *)layer).colors.count >= 2 && !layer.hidden) {
-                gradient = (CAGradientLayer *)layer;
-                break;
-            }
-        }
-    });
-    return gradient;
-}
-
-static UIColor *wrappedFill(UIView *chip) {
-    __block UIColor *fill = nil;
-    SGForEachView(chip, ^(UIView *v) {
-        if (fill || v.hidden || inStroke(v, chip) || [v isKindOfClass:UILabel.class]) return;
-        if (SGIsVisibleColor(v.layer.backgroundColor)) fill = [UIColor colorWithCGColor:v.layer.backgroundColor];
-    });
-    return fill;
-}
-
-static NSString *wrappedText(UIView *chip) {
-    UILabel *label = wrappedLabel(chip);
     return label.text.length ? label.text : chip.accessibilityLabel.length ? chip.accessibilityLabel : @"Wrapped";
 }
 
-// Spotify's picture at the size of the symbol it stands in for (a configuration draws an image at its own size),
-// in its own colors.
-static UIImage *wrappedPicture(UIImage *image) {
-    static const CGFloat side = 16;
-    CGSize size = image.size;
-    if (size.width < 1 || size.height < 1) return nil;
-    CGFloat scale = MIN(side / size.width, side / size.height);
-    CGSize drawn = CGSizeMake(round(size.width * scale), round(size.height * scale));
-    UIImage *picture = [[[UIGraphicsImageRenderer alloc] initWithSize:drawn] imageWithActions:^(UIGraphicsImageRendererContext *context) {
-        [image drawInRect:(CGRect){CGPointZero, drawn}];
-    }];
-    return [picture imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
-}
-
-static UIFont *wrappedFont(void) {
-    return [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
-}
-
-// Our pill dressed as Spotify's, again only when what Spotify's carries has changed.
-static void wrappedLook(SGRHomeWrappedButton *button, UIView *chip, BOOL withLabel) {
-    UILabel *label = wrappedLabel(chip);
-    NSString *text = wrappedText(chip);
-    UIImage *image = wrappedImage(chip);
-    CAGradientLayer *gradient = wrappedGradient(chip);
-    UIColor *fill = gradient ? nil : wrappedFill(chip);
-    UIColor *ink = label.textColor ?: SGRPrimary();
-    NSString *look = [NSString stringWithFormat:@"%@|%p|%@|%@|%@|%@|%d", text, image, gradient.colors, fill, ink,
-                      NSStringFromCGPoint(gradient.endPoint), withLabel];
-    if ([objc_getAssociatedObject(button, &kWrappedLookKey) isEqualToString:look]) return;
-    objc_setAssociatedObject(button, &kWrappedLookKey, look, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    button.accessibilityLabel = text;
-
-    UIButtonConfiguration *config = [UIButtonConfiguration plainButtonConfiguration];
-    UIImageSymbolConfiguration *symbol = [UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightSemibold];
-    config.image = image ? wrappedPicture(image) : [UIImage systemImageNamed:@"sparkles" withConfiguration:symbol];
-    config.preferredSymbolConfigurationForImage = symbol;
-    config.baseForegroundColor = ink;
-    config.imagePadding = 6;
-    config.titleLineBreakMode = NSLineBreakByTruncatingTail;
-    if (withLabel) {
-        config.attributedTitle = [[NSAttributedString alloc] initWithString:text attributes:@{
-            NSFontAttributeName : wrappedFont(),
-        }];
-        config.contentInsets = NSDirectionalEdgeInsetsMake(0, 10, 0, 12);
-    } else {
-        config.contentInsets = NSDirectionalEdgeInsetsZero;
-    }
-    button.configuration = config;
-
-    if (!button.fill) {
-        button.fill = [CAGradientLayer layer];
-        [button.layer insertSublayer:button.fill atIndex:0];
-    }
-    if (gradient) {
-        button.fill.colors = gradient.colors;
-        button.fill.locations = gradient.locations;
-        button.fill.startPoint = gradient.startPoint;
-        button.fill.endPoint = gradient.endPoint;
-        button.fill.type = gradient.type;
-    } else {
-        UIColor *solid = fill ?: [UIColor colorWithWhite:1 alpha:0.16];
-        button.fill.colors = @[(id)solid.CGColor, (id)solid.CGColor];
-        button.fill.locations = nil;
-    }
-    [button setNeedsLayout];
-
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        SGLog(@"redesign home: Wrapped pill %@ id=%@ \"%@\", picture %@, fill %@", NSStringFromClass(chip.class),
-              chip.accessibilityIdentifier, text, image ? @"Spotify's" : @"sparkles", gradient ? @"gradient" : fill ? @"solid" : @"none");
+// Spotify's pill is the chosen filter as the other chips are (chosen): selected, or drawn solid with its glass hidden,
+// the Rive fill showing and its name dark (trees 2026-12-04, mark 9).
+static BOOL wrappedChosen(UIView *chip) {
+    if ([chip isKindOfClass:UIControl.class] && ((UIControl *)chip).selected) return YES;
+    __block BOOL solid = NO;
+    SGForEachView(chip, ^(UIView *v) {
+        if ([NSStringFromClass(v.class) containsString:@"ChipGlassView"] && v.hidden) solid = YES;
     });
+    return solid;
 }
+
+static void refreshWrapped(void);
 
 static SGRHomeWrappedButton *wrappedButton(void) {
-    SGRHomeWrappedButton *button = [SGRHomeWrappedButton buttonWithType:UIButtonTypeCustom];
-    button.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    button.clipsToBounds = YES;
+    SGRHomeWrappedButton *button = [SGRHomeWrappedButton new];
     button.hidden = YES;
     [button addAction:[UIAction actionWithHandler:^(UIAction *a) {
         UIView *chip = sg_wrappedChip;
-        if (chip) SGRActivate(chip);
-    }] forControlEvents:UIControlEventPrimaryActionTriggered];
+        if (!chip) return;
+        SGRActivate(chip);
+        // Spotify turns its chip over a moment later, with a pass of its scroller that checkWrapped hears; these two
+        // catch a turn that comes without one.
+        for (NSNumber *delay in @[@0.3, @0.9]) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                refreshWrapped();
+            });
+        }
+    }] forControlEvents:UIControlEventTouchUpInside];
     return button;
 }
 
@@ -491,7 +616,6 @@ static SGRHomePillButtons *buttonsIn(UIView *header) {
     if (!buttons) {
         buttons = [SGRHomePillButtons new];
         buttons.wrapped = wrappedButton();
-        [buttons addSubview:buttons.wrapped];
         buttons.filter = pillButton(@"line.3.horizontal.decrease", @"Filter Home");
         buttons.filter.menu = [UIMenu menuWithChildren:@[[UIDeferredMenuElement elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
             completion(menuElements());
@@ -500,8 +624,10 @@ static SGRHomePillButtons *buttonsIn(UIView *header) {
         [buttons addSubview:buttons.filter];
         objc_setAssociatedObject(header, &kButtonsKey, buttons, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    // The Wrapped pill stands outside the capsule, so it is the header's own, above Spotify's stack as the buttons are.
     if (buttons.superview != header) [header addSubview:buttons];
     else if (header.subviews.lastObject != buttons) [header bringSubviewToFront:buttons];
+    if (buttons.wrapped.superview != header) [header insertSubview:buttons.wrapped belowSubview:buttons];
     return buttons;
 }
 
@@ -704,8 +830,8 @@ static void layoutFriday(UIView *holder, CGSize size) {
     turnRing(ring, ring.opacity > 0.01f);
 }
 
-// `titleWidth` is the room the title needs at the leading edge: the Wrapped pill narrows, then loses its label, to
-// leave it.
+// `titleWidth` is the room the title needs at the leading edge: the Wrapped pill narrows, then goes, to leave it.
+// Returns where the row's controls begin, the Wrapped pill's leading edge while it shows.
 static CGFloat layoutPill(UIView *header, UIStackView *stack, UIView *face, CGFloat titleWidth) {
     SGRHomePillButtons *buttons = buttonsIn(header);
     UIView *glass = glassIn(header);
@@ -714,42 +840,49 @@ static CGFloat layoutPill(UIView *header, UIStackView *stack, UIView *face, CGFl
     CGFloat maxX = face ? CGRectGetMaxX(faceFrame) + kPillPad : header.bounds.size.width - SGRSideMargin;
     CGFloat midY = face ? CGRectGetMidY(faceFrame) : CGRectGetMidY(untransformed(stack));
 
-    UIView *chip = wrappedChip(stack);
-    BOOL wrapped = chip && wrappedShown(chip, stack);
-    sg_wrappedChip = wrapped ? chip : nil;
-    sg_wrappedOn = wrapped;
-    CGFloat wrappedWidth = 0;
-    if (wrapped) {
-        CGFloat room = maxX - width - kWrappedGap - (SGRSideMargin + titleWidth + SGRGrid);
-        // The insets, the picture and its padding around the label (wrappedLook).
-        CGFloat natural = ceil(10 + 16 + 6 + [wrappedText(chip) sizeWithAttributes:@{NSFontAttributeName : wrappedFont()}].width + 12);
-        BOOL withLabel = MIN(natural, room) >= kWrappedMinLabel;
-        wrappedLook(buttons.wrapped, chip, withLabel);
-        wrappedWidth = withLabel ? MIN(natural, room) : kWrappedHeight;
-        width += wrappedWidth + kWrappedGap;
-    }
-    if (buttons.wrapped.hidden == wrapped) buttons.wrapped.hidden = !wrapped;
-
     CGRect pill = CGRectMake(round(maxX - width), round(midY - kPillHeight / 2), width, kPillHeight);
     place(glass, pill);
     place(buttons, pill);
-    CGFloat filterX = kPillPad;
-    if (wrapped) {
-        CGRect frame = CGRectMake(kPillPad - 1, round((kPillHeight - kWrappedHeight) / 2), wrappedWidth, kWrappedHeight);
-        if (!CGRectEqualToRect(buttons.wrapped.frame, frame)) buttons.wrapped.frame = frame;
-        filterX = CGRectGetMaxX(frame) + kWrappedGap;
-    }
-    CGRect filter = CGRectMake(filterX, 0, kPillButton, kPillHeight);
+    CGRect filter = CGRectMake(kPillPad, 0, kPillButton, kPillHeight);
     if (!CGRectEqualToRect(buttons.filter.frame, filter)) buttons.filter.frame = filter;
-    NSMutableArray<UIView *> *controls = [NSMutableArray array];
-    if (wrapped) [controls addObject:buttons.wrapped];
-    [controls addObject:buttons.filter];
+    NSMutableArray<UIView *> *controls = [NSMutableArray arrayWithObject:buttons.filter];
     if (face) [controls addObject:face];
     UIView *pillGlass = SGRGlassGroupPillInside(glass, controls, &kPillGlassKey, pill.size);
     if (legacyFridayEvidence() && pillGlass)
         SGRDarkenGlass(pillGlass, &kPillDimKey, kPillHeight / 2, SGRBarDim);
     layoutFriday(glass, pill.size);
-    return CGRectGetMinX(pill);
+
+    SGRHomeWrappedButton *button = buttons.wrapped;
+    UIView *chip = wrappedChip(stack);
+    BOOL wrapped = chip && wrappedShown(chip, stack);
+    CGFloat leading = CGRectGetMinX(pill);
+    if (wrapped) {
+        NSString *text = wrappedText(chip);
+        CGFloat natural = ceil([text sizeWithAttributes:@{NSFontAttributeName : button.label.font}].width) + kWrappedPad * 2;
+        CGFloat room = CGRectGetMinX(pill) - kWrappedGap - (SGRSideMargin + titleWidth + SGRGrid);
+        CGFloat wide = MIN(natural, floor(room));
+        wrapped = wide >= kWrappedMinWidth;
+        if (wrapped) {
+            BOOL chosen = wrappedChosen(chip);
+            [button setText:text chosen:chosen];
+            sg_wrappedChosen = chosen;
+            // Placed by bounds and center as the capsule is: the row's rise is a transform on it (followScroll).
+            CGRect frame = CGRectMake(CGRectGetMinX(pill) - kWrappedGap - wide, round(midY - kWrappedHeight / 2), wide, kWrappedHeight);
+            place(button, frame);
+            leading = CGRectGetMinX(frame);
+        }
+    }
+    sg_wrappedChip = wrapped ? chip : nil;
+    sg_wrappedOn = wrapped;
+    if (button.hidden == wrapped) {
+        button.hidden = !wrapped;
+        if (wrapped) {
+            [button setNeedsLayout];
+            [button layoutIfNeeded];
+            [button bloomOnce];
+        }
+    }
+    return leading;
 }
 
 #pragma mark - the page's color
@@ -1291,6 +1424,7 @@ static void followScroll(UIScrollView *scroll) {
         turnRing(ring, alpha > 0.01f);
     }
     rise(buttons, up, alpha);
+    [buttons.wrapped riseBy:up alpha:alpha];
     if (!menuOpen && [sg_face isDescendantOfView:sg_header]) rise(sg_face, up, alpha);
 }
 
@@ -1424,7 +1558,10 @@ static const CGFloat kFeedGap = 24;
 // was added last, unless Spotify has set the inset again since (it is no longer the value written here): then all of
 // it is Spotify's, as LibraryHeader.x's raiseList reads it.
 static void insetFeed(UIScrollView *feed) {
-    if (sg_firstTop <= 0 || !feed) return;
+    if (!feed) return;
+    // Below iOS 26 the gap waits for the container's lift (liftFeed), which sets sg_firstTop; on iOS 26 the container
+    // stays where Spotify puts it and the gap is all there is (the first cards sat 1pt under the pill, 2026-12-04).
+    if (SGBelowiOS26() && sg_firstTop <= 0) return;
     // Setting the inset makes UIKit move the offset at once, which the follower hears (SGRFollowOffset) and answers
     // with followScroll, so this is entered again before it has finished: that inner pass is left to the outer one.
     static BOOL inside;
@@ -1432,7 +1569,8 @@ static void insetFeed(UIScrollView *feed) {
     inside = YES;
     // The same gap in every look: Legacy's first cards, at Spotify's own first-content position, sat flush under the
     // title row as well (issue #9).
-    CGFloat extra = MAX(0, sg_firstTop - feed.safeAreaInsets.top) + kFeedGap;
+    CGFloat lift = sg_firstTop > 0 ? MAX(0, sg_firstTop - feed.safeAreaInsets.top) : 0;
+    CGFloat extra = lift + kFeedGap;
     CGFloat added = [objc_getAssociatedObject(feed, &kExtraKey) doubleValue];
     NSNumber *written = objc_getAssociatedObject(feed, &kWrittenKey);
     UIEdgeInsets inset = feed.contentInset;
@@ -1722,13 +1860,20 @@ static void checkWrapped(UIView *from) {
     if (from != sg_wrappedChip && ![from isDescendantOfView:stack]) return;
     UIView *chip = wrappedChip(stack);
     BOOL shown = chip && wrappedShown(chip, stack);
-    if (shown == sg_wrappedOn && (!shown || chip == sg_wrappedChip)) return;
+    BOOL agree = shown == sg_wrappedOn && (!shown || (chip == sg_wrappedChip && wrappedChosen(chip) == sg_wrappedChosen));
+    if (agree) return;
     static NSUInteger logged;
     if (logged < 4) {
         logged++;
         SGLog(@"redesign home: Spotify's Wrapped pill %@", shown ? @"shown" : @"gone");
     }
     [page setNeedsLayout];
+}
+
+// After a tap on the pill: Spotify's chip has turned (or gone) without a pass that reached checkWrapped.
+static void refreshWrapped(void) {
+    UIView *chip = sg_wrappedChip;
+    if (chip) checkWrapped(chip);
 }
 
 %hook _TtC14Home_PillUIKit14PillScrollView

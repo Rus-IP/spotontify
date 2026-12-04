@@ -639,10 +639,12 @@ Redesigned:
                   Music app's size,
                   continuous corners on the covers, and, under the Home look switch (the Home page's first row; off, none of
                   its hooks install and Home is as before it): at the trailing edge a glass pill of the filter (a menu that
-                  drives Spotify's own chips, with the device picker and the top shelf's Show all) and the avatar, led by
-                  Spotify's Wrapped pill while Spotify shows one (its label, picture and fill copied off Spotify's hidden pill,
-                  a tap firing it, gone when Spotify drops it, narrowed to its picture when the title needs the room), the
-                  feed's first cards 24pt under the title row, the gap between its sections, on a Friday
+                  drives Spotify's own chips, with the device picker and the top shelf's Show all) and the avatar, with
+                  a Wrapped pill of its own on glass before it while Spotify shows its Wrapped filter (drawn after Spotify's
+                  Rive pill: its name in bold, no picture, a rim of the campaign's colors running round it at rest, filled
+                  with them and the name dark while Wrapped is the chosen filter, the fill blooming once a launch; a tap
+                  firing Spotify's chip, gone when Spotify drops it or the title needs the room), the
+                  feed's first cards 24pt under the title row, the gap between its sections, on any iOS, on a Friday
                   a thin ring of pinks and purples turning round that pill (at 30 frames a second, still under Reduce Motion,
                   going and coming back with the pill as the title row scrolls), Top picks
                   (the first shelf, or the one Cards from names, found in Spotify's feed model before its cells are

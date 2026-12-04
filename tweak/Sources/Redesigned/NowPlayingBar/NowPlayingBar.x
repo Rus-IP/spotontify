@@ -536,7 +536,10 @@ static void placeText(UIView *page) {
         }
     }
 
-    if (CACurrentMediaTime() < sg_playingPinnedUntil) {
+    // Only the page in the card's sight: the pages either side keep their own songs for a swipe.
+    UIView *cardGlass = sg_cardGlass, *cardHost = cardGlass.superview;
+    BOOL inCard = cardHost && CGRectIntersectsRect(SGFrameIn(page, cardHost), cardGlass.frame);
+    if (inCard && CACurrentMediaTime() < sg_playingPinnedUntil) {
         SGShownTrack *now = SGShownTrackNow();
         if (now.current && now.title.length && ![title isEqualToString:now.title]) {
             title = now.title;

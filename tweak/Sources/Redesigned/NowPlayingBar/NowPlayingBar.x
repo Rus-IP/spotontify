@@ -466,8 +466,16 @@ static void restoreBar(NSArray *saved) {
     }
 }
 
+// A label's text without the attachments Spotify puts in its attributed text (the explicit badge before the artists):
+// their character, U+FFFC, drew as a gap before the name, which the text set to the song now during a close has not,
+// so the name jumped sideways as the live text came back (mark 25, 4 Dec 2026, "\uFFFC Machine Girl").
 static NSString *marqueeText(UIView *marquee) {
-    for (UIView *sub in marquee.subviews) if ([sub isKindOfClass:UILabel.class]) return ((UILabel *)sub).text;
+    for (UIView *sub in marquee.subviews) {
+        if (![sub isKindOfClass:UILabel.class]) continue;
+        NSString *text = [((UILabel *)sub).text stringByReplacingOccurrencesOfString:@"\uFFFC\\s*" withString:@""
+                                                                             options:NSRegularExpressionSearch range:NSMakeRange(0, ((UILabel *)sub).text.length)];
+        return [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    }
     return nil;
 }
 

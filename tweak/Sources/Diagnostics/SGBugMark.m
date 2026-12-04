@@ -1,5 +1,6 @@
 // See SGBugMark.h.
 #import <objc/runtime.h>
+#import <UIKit/UIGestureRecognizerSubclass.h>
 #import "Core/SGCore.h"
 #import "Diagnostics.h"
 #import "SGBugMark.h"
@@ -84,7 +85,10 @@ static void showBadge(UIWindow *window, NSInteger number) {
 @interface SGBugMarkRecognizer : UILongPressGestureRecognizer <UIGestureRecognizerDelegate>
 @end
 
-@implementation SGBugMarkRecognizer
+@implementation SGBugMarkRecognizer {
+    // The fingers of this hold, kept to find every recognizer UIKit sent them to.
+    NSHashTable<UITouch *> *_touches;
+}
 
 - (instancetype)init {
     if (!(self = [super initWithTarget:nil action:NULL])) return nil;
@@ -92,21 +96,51 @@ static void showBadge(UIWindow *window, NSInteger number) {
     self.numberOfTouchesRequired = 3;
     self.minimumPressDuration = kHold;
     self.allowableMovement = 30;
-    // Spotify's views get every touch as if the recognizer were not there.
-    self.cancelsTouchesInView = NO;
+    // Until the hold is recognized Spotify's views get every touch as if the recognizer were not there; once it
+    // is, their touches are cancelled, so a button under a finger is not tapped as the fingers lift.
+    self.cancelsTouchesInView = YES;
     self.delaysTouchesBegan = NO;
     self.delaysTouchesEnded = NO;
     self.delegate = self;
+    _touches = [NSHashTable weakObjectsHashTable];
     return self;
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    for (UITouch *touch in touches) [_touches addObject:touch];
+    [super touchesBegan:touches withEvent:event];
+}
+
+- (void)reset {
+    [super reset];
+    [_touches removeAllObjects];
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
     return YES;
 }
 
+// Every other recognizer the fingers went to (UIKit's own list per touch, so the views they landed on, whatever
+// is under them now) is reset by switching it off and on: one that has begun (a scroll, a long press) is
+// cancelled, one still waiting (a tap) fails, so none acts as the fingers lift. Recognizing alongside every other
+// (above) lets the mark win over one that began first.
+- (void)cancelOthers {
+    NSMutableSet<UIGestureRecognizer *> *others = [NSMutableSet set];
+    for (UITouch *touch in _touches) {
+        for (UIGestureRecognizer *other in touch.gestureRecognizers) {
+            if (other != self && other.enabled) [others addObject:other];
+        }
+    }
+    for (UIGestureRecognizer *other in others) {
+        other.enabled = NO;
+        other.enabled = YES;
+    }
+}
+
 - (void)held {
     // Switched off while this window was out of every scene, so the recognizer was not taken off it.
     if (self.state != UIGestureRecognizerStateBegan || !sg_windowObserver) return;
+    [self cancelOthers];
     UIWindow *window = (UIWindow *)self.view;
     // Reset all settings clears the count but not the files: the numbers go on past those, so no file is
     // overwritten and a number in the log means one hold.

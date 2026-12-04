@@ -13,6 +13,14 @@ static const NSTimeInterval kHold = 0.8;
 static char kRecognizerKey;
 static id sg_windowObserver;
 
+// Writing, pruning, deleting and zipping the files one after another, so switching off never races a write.
+static dispatch_queue_t fileQueue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ queue = dispatch_queue_create("spotifyglass.bugmark.files", DISPATCH_QUEUE_SERIAL); });
+    return queue;
+}
+
 static NSString *markDirectory(void) {
     NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
     return [caches stringByAppendingPathComponent:@"Vitrine/Launch"];
@@ -20,6 +28,10 @@ static NSString *markDirectory(void) {
 
 static NSString *markPath(NSInteger number, NSString *extension) {
     return [markDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"mark-%ld.%@", (long)number, extension]];
+}
+
+static NSString *countPath(void) {
+    return [markDirectory() stringByAppendingPathComponent:@"bugmark-count.txt"];
 }
 
 NSArray<NSURL *> *SGBugMarkFiles(void) {
@@ -46,7 +58,12 @@ static UIImage *screenshot(UIWindowScene *scene) {
         return a.windowLevel < b.windowLevel ? NSOrderedAscending : a.windowLevel > b.windowLevel ? NSOrderedDescending : NSOrderedSame;
     }];
     CGRect bounds = scene.coordinateSpace.bounds;
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:bounds];
+    // The screen's own resolution (a drawing bug can be a pixel wide), in 8-bit color: a wide-range context of a P3
+    // screen would double the memory and the time for nothing a JPEG keeps.
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+    format.opaque = YES;
+    format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:bounds format:format];
     return [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
         for (UIWindow *window in windows) {
             if (window.hidden || window.alpha <= 0) continue;
@@ -142,9 +159,10 @@ static void showBadge(UIWindow *window, NSInteger number) {
     if (self.state != UIGestureRecognizerStateBegan || !sg_windowObserver) return;
     [self cancelOthers];
     UIWindow *window = (UIWindow *)self.view;
-    // Reset all settings clears the count but not the files: the numbers go on past those, so no file is
-    // overwritten and a number in the log means one hold.
-    NSInteger onDisk = 0;
+    // A number in the log means one hold, ever: the count is kept in the defaults and in a file beside the marks,
+    // as Reset all settings clears the one and switching off the marks' files, and the numbers go on past both
+    // and past any mark still on disk.
+    NSInteger onDisk = [[NSString stringWithContentsOfFile:countPath() encoding:NSUTF8StringEncoding error:nil] integerValue];
     for (NSURL *url in SGBugMarkFiles()) onDisk = MAX(onDisk, [url.lastPathComponent substringFromIndex:5].integerValue);
     __block NSInteger number = 0;
     SGPrefsWriteUnmemoized(^{
@@ -152,15 +170,17 @@ static void showBadge(UIWindow *window, NSInteger number) {
         number = MAX([store integerForKey:SGKeyBugMarkCount], onDisk) + 1;
         [store setInteger:number forKey:SGKeyBugMarkCount];
     });
+    [NSFileManager.defaultManager createDirectoryAtPath:markDirectory() withIntermediateDirectories:YES attributes:nil error:nil];
+    [[NSString stringWithFormat:@"%ld", (long)number] writeToFile:countPath() atomically:YES encoding:NSUTF8StringEncoding error:nil];
     UIViewController *top = window.rootViewController;
     while (top.presentedViewController) top = top.presentedViewController;
     SGLog(@"[diag:mark] %ld window %@ top %@", (long)number, NSStringFromClass(window.class), top ? NSStringFromClass(top.class) : @"none");
     [[[UINotificationFeedbackGenerator alloc] init] notificationOccurred:UINotificationFeedbackTypeSuccess];
     // Before the badge, so the screenshot shows the screen as it was.
     UIImage *image = screenshot(window.windowScene);
-    NSString *tree = SGScreenTree();
+    NSString *tree = SGVisibleScreenTree();
     showBadge(window, number);
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    dispatch_async(fileQueue(), ^{
         NSFileManager *files = NSFileManager.defaultManager;
         [files createDirectoryAtPath:markDirectory() withIntermediateDirectories:YES attributes:nil error:nil];
         BOOL shot = [UIImageJPEGRepresentation(image, 0.8) writeToFile:markPath(number, @"jpg") atomically:YES];
@@ -168,7 +188,9 @@ static void showBadge(UIWindow *window, NSInteger number) {
         for (NSURL *url in SGBugMarkFiles()) {
             if ([url.lastPathComponent substringFromIndex:5].integerValue <= number - kKeptMarks) [files removeItemAtURL:url error:nil];
         }
-        SGLog(@"[diag:mark] %ld saved: screenshot %d, tree %d", (long)number, shot, saved);
+        unsigned long long shotBytes = [files attributesOfItemAtPath:markPath(number, @"jpg") error:nil].fileSize;
+        unsigned long long treeBytes = [files attributesOfItemAtPath:markPath(number, @"txt") error:nil].fileSize;
+        SGLog(@"[diag:mark] %ld saved: screenshot %d %llu KB, tree %d %llu KB", (long)number, shot, shotBytes / 1024, saved, treeBytes / 1024);
     });
 }
 
@@ -201,7 +223,58 @@ static void forEachWindow(void (^fn)(UIWindow *)) {
     }
 }
 
+// The zips and folders earlier shares left in the temporary folder.
+static void forgetZips(void) {
+    NSString *tmp = NSTemporaryDirectory();
+    for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:tmp error:nil]) {
+        if ([name hasPrefix:@"vitrine-marks-"]) [NSFileManager.defaultManager removeItemAtPath:[tmp stringByAppendingPathComponent:name] error:nil];
+    }
+}
+
+// Switching off takes every mark away, so a share after the next switch on carries only marks made since.
+// The numbers go on (see -held).
+static void forgetMarks(void) {
+    dispatch_async(fileQueue(), ^{
+        for (NSURL *url in SGBugMarkFiles()) [NSFileManager.defaultManager removeItemAtURL:url error:nil];
+        forgetZips();
+    });
+}
+
+void SGBugMarkZip(void (^done)(NSURL *zip, NSUInteger files)) {
+    dispatch_async(fileQueue(), ^{
+        forgetZips();
+        NSArray<NSURL *> *marks = SGBugMarkFiles();
+        NSURL *zip = nil;
+        if (marks.count) {
+            NSDateFormatter *format = [NSDateFormatter new];
+            format.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+            format.dateFormat = @"yyyyMMdd-HHmmss";
+            NSString *name = [@"vitrine-marks-" stringByAppendingString:[format stringFromDate:NSDate.date]];
+            NSFileManager *files = NSFileManager.defaultManager;
+            NSURL *folder = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:name isDirectory:YES];
+            [files removeItemAtURL:folder error:nil];
+            [files createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:nil];
+            for (NSURL *url in marks) [files copyItemAtURL:url toURL:[folder URLByAppendingPathComponent:url.lastPathComponent] error:nil];
+            // Reading a folder for uploading hands over a zip of it, the one zipper iOS gives an app; the zip holds
+            // the folder, the marks inside it.
+            NSURL *target = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:[name stringByAppendingPathExtension:@"zip"]];
+            __block BOOL zipped = NO;
+            NSError *error = nil;
+            [[NSFileCoordinator new] coordinateReadingItemAtURL:folder options:NSFileCoordinatorReadingForUploading error:&error
+                                                     byAccessor:^(NSURL *made) {
+                [files removeItemAtURL:target error:nil];
+                zipped = [files copyItemAtURL:made toURL:target error:nil];
+            }];
+            [files removeItemAtURL:folder error:nil];
+            if (zipped) zip = target;
+            SGLog(@"bug mark: %lu files zipped %d%@", (unsigned long)marks.count, zipped, error ? [@", " stringByAppendingString:error.localizedDescription] : @"");
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{ done(zip, marks.count); });
+    });
+}
+
 void SGBugMarkApply(BOOL on) {
+    if (!on) forgetMarks();
     if (on == (sg_windowObserver != nil)) return;
     if (on) {
         // Posted on the main thread for the window that appears: Spotify's, a sheet window of the mod's, an alert's.

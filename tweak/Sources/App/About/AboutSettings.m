@@ -55,19 +55,26 @@ static SGModRow *withSymbol(SGModRow *row, NSString *symbol) {
 }
 
 static void shareBugMarks(void) {
-    NSArray<NSURL *> *files = SGBugMarkFiles();
-    UIViewController *top = SGTopController();
-    if (!files.count) {
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"No marks yet"
-                                                                      message:@"Hold three fingers on the screen anywhere in Spotify to make one."
-                                                               preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
-        [top presentViewController:alert animated:YES completion:nil];
-        return;
-    }
-    UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:files applicationActivities:nil];
-    sheet.popoverPresentationController.sourceView = top.view;
-    [top presentViewController:sheet animated:YES completion:nil];
+    // One zip at a time: a second tap would present a sheet over the first.
+    static BOOL zipping;
+    if (zipping) return;
+    zipping = YES;
+    SGBugMarkZip(^(NSURL *zip, NSUInteger files) {
+        zipping = NO;
+        UIViewController *top = SGTopController();
+        if (!zip) {
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:files ? @"Couldn't make the zip" : @"No marks yet"
+                                                                          message:files ? @"Try again in a moment."
+                                                                                        : @"Hold three fingers on the screen anywhere in Spotify to make one."
+                                                                   preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+            [top presentViewController:alert animated:YES completion:nil];
+            return;
+        }
+        UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[zip] applicationActivities:nil];
+        sheet.popoverPresentationController.sourceView = top.view;
+        [top presentViewController:sheet animated:YES completion:nil];
+    });
 }
 
 // Bug mark (Diagnostics/SGBugMark.h): a numbered line in the log from a three-finger hold, to find a bug by in the
@@ -75,7 +82,7 @@ static void shareBugMarks(void) {
 static SGModSection *bugMarkSection(void) {
     SGModRow *mark = withSymbol(SGOptionRow(@"Bug mark", @"Hold three fingers anywhere to put a numbered mark in the log, with a screenshot and the screen's views", SGKeyBugMark), @"flag");
     mark.changed = ^(BOOL on) { SGBugMarkApply(on); };
-    SGModRow *share = withSymbol(SGActionRow(@"Share bug marks", @"The screenshots and view trees of the last 20 marks. Song names can show.",
+    SGModRow *share = withSymbol(SGActionRow(@"Share bug marks", @"One zip of the screenshots and view trees of the marks made since Bug mark went on (the last 20). Song names can show.",
                                              ^{ shareBugMarks(); }), @"photo.on.rectangle");
     share.waitsOn = SGKeyBugMark;
     return SGSection(nil, @[mark, share]);

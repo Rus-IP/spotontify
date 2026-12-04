@@ -1,17 +1,19 @@
 // Bug mark: while Mod > Bug mark is on, holding three fingers on the screen anywhere puts a numbered line in the
 // log, "[spotifyglass] [diag:mark] N ...", which the log triage on the Mac cuts the log at, so a bug found on the
 // phone can be pointed at in a log of megabytes. Each mark also keeps a screenshot and the screen's view tree in
-// Caches/Vitrine/Launch (mark-N.jpg, mark-N.txt; the last kept marks only), answers with a tap of the Taptic
+// Caches/Vitrine/Launch (mark-N.jpg, mark-N.txt with the views on screen only; the last kept marks only), answers with a tap of the Taptic
 // Engine and shows "Mark N" for a moment. The number goes on across launches.
 //
-// Off (the default), no recognizer is added and nothing is logged. The switch takes effect at once; a launch with
+// Off (the default), no recognizer is added and nothing is logged. Switching off deletes every mark's files, so a
+// share holds only marks made since the switch last went on; the numbers go on. The switch takes effect at once; a launch with
 // it on adds the recognizer to every window of the app as it appears, the mod's own included.
 //
 // Threading: main thread only.
 #import <UIKit/UIKit.h>
 
 #define SGKeyBugMark @"spotifyglass.bugmark"
-// The last mark's number. Belongs to the install: left out of backups. Neither key shows in the mod state of
+// The last mark's number (also kept in a file beside the marks, which Reset all leaves). Belongs to the install:
+// left out of backups. Neither key shows in the mod state of
 // screen dumps (Diagnostics.x), so the switch does not make a recorded tree unclean.
 #define SGKeyBugMarkCount @"spotifyglass.bugmark.count"
 
@@ -19,3 +21,7 @@
 void SGBugMarkApply(BOOL on);
 // The files the kept marks left, oldest first.
 NSArray<NSURL *> *SGBugMarkFiles(void);
+// The kept marks in one zip in the temporary folder, vitrine-marks-<yyyyMMdd-HHmmss>.zip, holding a folder of that
+// name with mark-N.jpg and mark-N.txt. `done` gets it on the main thread with the number of files that went in;
+// nil when there is no mark (files 0) or zipping failed. Each call first deletes the zips earlier calls made.
+void SGBugMarkZip(void (^done)(NSURL *zip, NSUInteger files));

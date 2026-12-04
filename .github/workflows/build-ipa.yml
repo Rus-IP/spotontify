@@ -44,6 +44,8 @@ on:
 
 env:
   THEOS: ${{ github.workspace }}/theos
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
 
 jobs:
   build:
@@ -62,6 +64,17 @@ jobs:
           repository: theos/theos
           path: theos
           submodules: recursive
+
+      # Theos builds its Swift support tools (about a minute) unless their build is there already; it checks
+      # the commit and Swift version itself, so a stale cache only costs that rebuild.
+      - name: Swift support cache key
+        id: swiftkey
+        run: echo "key=$(git -C theos/vendor/swift-support rev-parse HEAD)-$(xcrun swift --version 2>/dev/null | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        with:
+          path: theos/vendor/swift-support/.theos_build
+          key: theos-swift-${{ runner.os }}-${{ runner.arch }}-${{ steps.swiftkey.outputs.key }}
 
       - name: Install tools
         run: |
@@ -84,6 +97,12 @@ jobs:
             echo "::error::The input IPA already has Vitrine in it. Use a clean decrypted Spotify IPA."
             exit 1
           fi
+
+      # The flag table takes over two minutes to read out of the IPA and depends only on it and the script.
+      - uses: actions/cache@v4
+        with:
+          path: tweak/Sources/Shared/Flags/SGFlagList.m
+          key: flags-${{ hashFiles('ipa/spotify.ipa', 'scripts/extract-flags.py') }}
 
       - name: Build release IPA
         env:

@@ -61,6 +61,11 @@ UIView *SGRNowPlayingBarGlassPane(void) {
 // again inside one transaction, which never reaches the screen.
 static NSArray *showPlayingOnBar(UIView *host, CGRect crop);
 static void restoreBar(NSArray *saved);
+static void placeTexts(UIView *bar);
+// Until then the bar's pages show the song playing now whatever Spotify's labels hold: closed, the bar is paged on to a
+// song skipped to under the player only a moment after it shows, and the old name was on it for that second (mark 25
+// and the owner's note on issue #7, 4 Dec 2026).
+static CFTimeInterval sg_playingPinnedUntil;
 
 static UIImage *cleanContentImage(BOOL hidden) {
     UIView *glass = sg_cardGlass;
@@ -110,6 +115,14 @@ static UIImage *cleanContentImage(BOOL hidden) {
     }
     [CATransaction commit];
     static NSUInteger logged;
+    if (hidden) {
+        sg_playingPinnedUntil = CACurrentMediaTime() + 1.6;
+        __weak UIView *weakHost = host;
+        dispatch_async(dispatch_get_main_queue(), ^{ if (weakHost) placeTexts(weakHost); });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (weakHost) placeTexts(weakHost);
+        });
+    }
     if (hidden && logged++ < 3) SGLog(@"player morph: close takes the live bar (host hidden=%d alpha=%.2f), %lu page text set to the song now",
                                      hostWasHidden, hostAlpha, (unsigned long)saved.count / 3);
     return image;
@@ -523,6 +536,13 @@ static void placeText(UIView *page) {
         }
     }
 
+    if (CACurrentMediaTime() < sg_playingPinnedUntil) {
+        SGShownTrack *now = SGShownTrackNow();
+        if (now.current && now.title.length && ![title isEqualToString:now.title]) {
+            title = now.title;
+            artists = now.artist ?: @"";
+        }
+    }
     SGRBarText *text = objc_getAssociatedObject(page, &kTextKey);
     BOOL made = !text;
     if (made) {

@@ -41,6 +41,15 @@ on:
         required: false
         default: ""
         type: string
+      ref:
+        description: "Branch to build (blank = the branch dispatched on). Dispatch on main with ref=<branch> so the build shares main's compile cache"
+        required: false
+        default: ""
+        type: string
+
+# Read only: publishing goes through FEATHER_DISPATCH_TOKEN, and the caches through the runner's own token.
+permissions:
+  contents: read
 
 env:
   THEOS: ${{ github.workspace }}/theos
@@ -52,10 +61,13 @@ jobs:
     runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref || github.ref }}
 
-      - uses: levibostian/action-hide-sensitive-inputs@v1
+      # Third-party actions pinned to a commit: a moved tag cannot run new code next to the publish token.
+      - uses: levibostian/action-hide-sensitive-inputs@39cfbde19b3251728d2357dd0648172d1202c1ee # v1
 
-      - uses: maxim-lobanov/setup-xcode@v1
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
         with:
           xcode-version: latest-stable
 
@@ -78,7 +90,7 @@ jobs:
 
       - name: Install tools
         run: |
-          brew install make dpkg ldid
+          brew install make dpkg ldid ccache
           python3 -m pip install --break-system-packages git+https://github.com/asdfzxcvbn/pyzule-rw.git
 
       - name: Download IPA
@@ -104,13 +116,56 @@ jobs:
           path: tweak/Sources/Shared/Flags/SGFlagList.m
           key: flags-${{ hashFiles('ipa/spotify.ipa', 'scripts/extract-flags.py') }}
 
+      # Objects of earlier runs (ccache), so only the sources that changed compile again: the tweak's four hundred files
+      # take most of the build. Theos takes TARGET_CC and TARGET_CXX from the environment. Its clang modules need
+      # ccache's depend mode and the modules sloppiness; the checkout's files are all new, so their times are not
+      # held against them. Depend mode hashes the headers -MMD lists, which leaves out -isystem ones (the audio
+      # library's, tweak/Makefile) and the SDK behind the modules, so those are hashed as extra files. A run
+      # restores the newest cache of the branch it was dispatched on or of main (GitHub's rule): a combined build
+      # dispatched on main with ref=test/combined-... shares main's cache and saves to it, while a run dispatched on
+      # a throwaway test/ or tmp/ branch never saves, as nothing after it could restore it.
+      - name: Set up ccache
+        run: |
+          {
+            echo "CCACHE_DIR=$HOME/.ccache"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_DEPEND=1"
+            echo "CCACHE_SLOPPINESS=modules,include_file_mtime,include_file_ctime,time_macros"
+            echo "CCACHE_MAXSIZE=500M"
+            # Logos is Perl and walks hashes, whose order Perl shuffles on every run, so a file with several hooks
+            # came out different each build and always missed. A fixed seed makes its output the same.
+            echo "PERL_HASH_SEED=0"
+            echo "PERL_PERTURB_KEYS=0"
+            echo "CCACHE_EXTRAFILES=$(find "$GITHUB_WORKSPACE/vendor/audio" -name '*.h' | sort | tr '\n' :)$(xcrun -sdk iphoneos --show-sdk-path)/SDKSettings.json"
+            echo "TARGET_CC=ccache $(xcrun -sdk iphoneos -f clang)"
+            echo "TARGET_CXX=ccache $(xcrun -sdk iphoneos -f clang++)"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: ccache-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Build release IPA
         env:
           BUNDLE_ID: ${{ secrets.VITRINE_BUNDLE_ID }}
-        run: make release
+        run: |
+          ccache -z
+          make release
+          ccache -s
+          # Only what this build used or wrote recently goes back into the cache, so it does not grow for ever.
+          ccache --evict-older-than 7d
 
-      # Nothing is uploaded or published if any binary links one dylib twice: such an IPA does not launch.
-      - name: Check no dylib is linked twice
+      - uses: actions/cache/save@v4
+        if: ${{ !startsWith(github.ref_name, 'test/') && !startsWith(github.ref_name, 'tmp/') }}
+        with:
+          path: ~/.ccache
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
+
+      # Nothing is uploaded or published unless Spotify links the tweak, the Live Activity is in (pipeline.sh only
+      # prints a line when it cannot build it), and no binary links one dylib twice, as such an IPA does not launch.
+      - name: Check the built IPA
         run: |
           set -euo pipefail
           IPA="$(ls out/*.ipa | head -1)"
@@ -118,6 +173,14 @@ jobs:
           rm -rf "$DIR" && mkdir -p "$DIR"
           unzip -q "$IPA" -d "$DIR"
           bad=0
+          if ! otool -L "$DIR"/Payload/*.app/Spotify | grep -q spotifyglass.dylib; then
+            echo "::error::Spotify does not link spotifyglass.dylib: the tweak was not injected"
+            bad=1
+          fi
+          if ! ls -d "$DIR"/Payload/*.app/PlugIns/SpotifyGlassLiveActivity.appex >/dev/null 2>&1; then
+            echo "::error::SpotifyGlassLiveActivity.appex is missing"
+            bad=1
+          fi
           while IFS= read -r -d '' f; do
             file -b "$f" | grep -q Mach-O || continue
             dup="$(otool -L "$f" | awk 'NR>1 {print $1}' | sort | uniq -d)"
@@ -134,6 +197,9 @@ jobs:
           name: vitrine.ipa
           path: out/*.ipa
           if-no-files-found: error
+          # The repo is public, and the IPA carries a decrypted Spotify and the bundle id: publish.yml copies it
+          # within minutes, so a day is enough.
+          retention-days: 1
 
       - name: Publish to Feather repo
         if: ${{ inputs.publish != false && inputs.upload_method != 'filebin' }}
@@ -141,15 +207,15 @@ jobs:
           GH_TOKEN: ${{ secrets.FEATHER_DISPATCH_TOKEN }}
           SOURCE_REPO: ${{ github.repository }}
           SOURCE_RUN_ID: ${{ github.run_id }}
-          SOURCE_BRANCH: ${{ github.ref_name }}
+          SOURCE_BRANCH: ${{ inputs.ref || github.ref_name }}
           INPUT_TRACK: ${{ inputs.track }}
           INPUT_TRACK_TITLE: ${{ inputs.track_title }}
           INPUT_SUBTITLE: ${{ inputs.subtitle }}
           INPUT_NOTES: ${{ inputs.notes }}
         run: |
           if [ -z "${GH_TOKEN:-}" ]; then
-            echo "FEATHER_DISPATCH_TOKEN secret not set; skipping Feather publish."
-            exit 0
+            echo "::error::FEATHER_DISPATCH_TOKEN is not set, so nothing was published. Set it, or dispatch with publish=false."
+            exit 1
           fi
           RAW_VER="$(tr -d '[:space:]' < version.txt 2>/dev/null || true)"
           export VERSION_TAG="${RAW_VER#1.0.0-}"

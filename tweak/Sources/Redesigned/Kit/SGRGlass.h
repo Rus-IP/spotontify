@@ -31,6 +31,9 @@ UIView *SGRGlassGroupPill(UIView *host, NSArray<UIView *> *controls, const void 
 // The same material and menu transition for a caller that lays out its own holder.
 UIView *SGRGlassGroupPillInside(UIView *holder, NSArray<UIView *> *controls, const void *key, CGSize size);
 BOOL SGRGlassGroupMenuOpen(UIView *control);
+// A view of the caller's that goes and comes with `control` when another control of its group opens a menu (a badge on
+// the control, laid out in another view). Kept weakly; safe to call on every pass.
+void SGRGlassGroupFollow(UIView *control, UIView *follower);
 void SGRGlassGroupMenuTransition(UIView *source, BOOL opening, id<UIContextMenuInteractionAnimating> animator, BOOL animated);
 
 // The views from `view` up stop clipping, through the first one `isLast` answers YES for (to the window when it never

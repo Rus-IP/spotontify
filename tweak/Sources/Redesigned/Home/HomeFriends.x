@@ -23,6 +23,7 @@
 #import "Shared/FriendsActivity/FriendsActivityGating.h"
 #import "Shared/Navigation/Links.h"
 #import <objc/message.h>
+#import <substrate.h>
 #import "Home.h"
 
 static BOOL sg_friendsOn;
@@ -330,8 +331,17 @@ static NSAttributedString *nowPlaying(NSString *track) {
     return text;
 }
 
+@class SGRHomeFriendsPopover;
+// In the anchor's view: Home leaving the window (a page pushed over it, from a friend's sheet or a link, or another
+// tab) takes the popover with it. A sheet presented over Home leaves it in the window, so the popover stays under it.
+@interface SGRHomeFriendsWatch : UIView
+@property (nonatomic, weak) SGRHomeFriendsPopover *popover;
+@end
+
 @interface SGRHomeFriendsPopover : UIView
 @property (nonatomic, weak) UIView *anchor;   // the capsule's buttons, which the panel hangs under
+@property (nonatomic, strong) SGRHomeFriendsWatch *watch;
+@property (nonatomic) BOOL closing;
 @property (nonatomic, weak) UIView *face;     // Spotify's avatar: its picture, and its button for the side drawer
 @property (nonatomic, strong) UIView *panel, *glass, *rule;
 @property (nonatomic, strong) UIScrollView *carousel;
@@ -339,6 +349,7 @@ static NSAttributedString *nowPlaying(NSString *track) {
 @property (nonatomic, strong) UIActivityIndicatorView *spinner;
 @property (nonatomic, strong) UIControl *drawerRow;
 - (void)showPanel:(BOOL)shown;
+- (void)dismiss;
 @end
 
 static __weak SGRHomeFriendsPopover *sg_popover;
@@ -425,6 +436,10 @@ static __weak SGRHomeFriendsPopover *sg_popover;
 }
 
 - (void)dismiss {
+    if (self.closing) return;
+    self.closing = YES;
+    self.watch.popover = nil;
+    [self.watch removeFromSuperview];
     if (sg_popover == self) sg_popover = nil;
     [NSNotificationCenter.defaultCenter removeObserver:self];
     self.userInteractionEnabled = NO;
@@ -494,7 +509,11 @@ static __weak SGRHomeFriendsPopover *sg_popover;
     you.detail.text = sharing == 1 ? @"On" : sharing == 0 ? @"Off" : @"";
     you.detail.textColor = [UIColor colorWithWhite:1 alpha:0.6];
     you.accessibilityLabel = sharing < 0 ? @"Your activity" : [NSString stringWithFormat:@"Your activity, %@", you.detail.text];
-    you.tapped = ^{ openURI(@"spotify:listening-activity:settings"); };
+    __weak SGRHomeFriendsPopover *weakSelf = self;
+    you.tapped = ^{
+        [weakSelf dismiss];
+        openURI(@"spotify:listening-activity:settings");
+    };
     you.frame = CGRectMake(x, 0, kItemWidth, itemHeight());
     x += kItemWidth + kItemGap;
 
@@ -560,7 +579,10 @@ static __weak SGRHomeFriendsPopover *sg_popover;
     invite.detail.attributedText = nil;
     invite.detail.text = @"";
     invite.accessibilityLabel = @"Invite friends";
-    invite.tapped = ^{ openURI(@"spotify:chat-add-friends"); };
+    invite.tapped = ^{
+        [weakSelf dismiss];
+        openURI(@"spotify:chat-add-friends");
+    };
     invite.frame = CGRectMake(x, 0, kItemWidth, itemHeight());
     x += kItemWidth + 14;
 
@@ -583,6 +605,13 @@ static __weak SGRHomeFriendsPopover *sg_popover;
 }
 @end
 
+@implementation SGRHomeFriendsWatch
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (!self.window) [self.popover dismiss];
+}
+@end
+
 static void openPopover(UIView *anchor, UIView *face) {
     UIWindow *window = anchor.window;
     if (!window || sg_popover) return;
@@ -590,6 +619,12 @@ static void openPopover(UIView *anchor, UIView *face) {
     popover.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     popover.anchor = anchor;
     popover.face = face;
+    SGRHomeFriendsWatch *watch = [[SGRHomeFriendsWatch alloc] initWithFrame:CGRectZero];
+    watch.userInteractionEnabled = NO;
+    watch.isAccessibilityElement = NO;
+    watch.popover = popover;
+    popover.watch = watch;
+    [anchor addSubview:watch];
     [window addSubview:popover];
     sg_popover = popover;
     // Posted on the main thread only (refreshFriends' completion), so no queue is needed.
@@ -669,6 +704,8 @@ void SGRHomeFriendsLayout(UIView *host, CGRect face, UIView *faceView) {
     badge.hidden = wide <= 0;
     target.accessibilityValue = live.count ? [NSString stringWithFormat:@"%lu listening now", (unsigned long)live.count] : nil;
     [host bringSubviewToFront:badge];
+    // The filter's menu fades the avatar out of the capsule; the faces on it go with it.
+    SGRGlassGroupFollow(faceView, badge);
     refreshFriends(NO);
 }
 

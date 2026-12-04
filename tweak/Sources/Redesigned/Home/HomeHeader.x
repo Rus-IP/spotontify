@@ -167,7 +167,9 @@ static void spin(CALayer *layer, CFTimeInterval period) {
     CGRect bounds = self.bounds;
     if (CGRectIsEmpty(bounds)) return;
     CGFloat radius = bounds.size.height / 2;
-    SGRGlassCapsuleInside(self, &kWrappedGlassKey, bounds.size, NO);
+    // A new shape (the first pass, a Reduce Transparency change) comes on; it stays off while the row is faded.
+    UIView *glass = SGRGlassCapsuleInside(self, &kWrappedGlassKey, bounds.size, NO);
+    if (glass) SGRShowGlass(glass, self.rowAlpha > 0.5);
     [self bringSubviewToFront:self.deco];
     self.deco.frame = bounds;
     self.deco.layer.cornerRadius = radius;
@@ -569,7 +571,8 @@ static SGRHomeFilterButton *pillButton(NSString *symbol, NSString *label) {
 // which shrinks to 0.8 of its size before the pill gives up its place to the title (kWrappedMinWidth).
 static const CGFloat kWrappedHeight = 34, kWrappedGap = 8, kWrappedPad = 12, kWrappedMinWidth = 64;
 static __weak UIView *sg_wrappedChip;
-static BOOL sg_wrappedOn, sg_wrappedChosen;
+// Ours shown; Spotify's shown (ours can be left out for room while it is); and chosen.
+static BOOL sg_wrappedOn, sg_wrappedSpotify, sg_wrappedChosen;
 
 // Spotify's name for the pill: its label's text, else its accessibility label.
 static NSString *wrappedText(UIView *chip) {
@@ -879,6 +882,7 @@ static CGFloat layoutPill(UIView *header, UIStackView *stack, UIView *face, CGFl
     }
     sg_wrappedChip = wrapped ? chip : nil;
     sg_wrappedOn = wrapped;
+    sg_wrappedSpotify = chip && wrappedShown(chip, stack);
     if (button.hidden == wrapped) {
         button.hidden = !wrapped;
         if (wrapped) {
@@ -1907,7 +1911,8 @@ static void checkWrapped(UIView *from) {
     if (from != sg_wrappedChip && ![from isDescendantOfView:stack]) return;
     UIView *chip = wrappedChip(stack);
     BOOL shown = chip && wrappedShown(chip, stack);
-    BOOL agree = shown == sg_wrappedOn && (!shown || (chip == sg_wrappedChip && wrappedChosen(chip) == sg_wrappedChosen));
+    BOOL agree = shown == sg_wrappedSpotify &&
+                 (!shown || !sg_wrappedOn || (chip == sg_wrappedChip && wrappedChosen(chip) == sg_wrappedChosen));
     if (agree) return;
     static NSUInteger logged;
     if (logged < 4) {

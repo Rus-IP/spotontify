@@ -102,7 +102,8 @@ static void relayoutKeepingPlace(UICollectionView *list) {
         if (fabs(moved) < 0.5) return;
         CGPoint offset = list.contentOffset;
         CGFloat lowest = -list.adjustedContentInset.top;
-        offset.y = MAX(lowest, offset.y + moved);
+        CGFloat highest = MAX(lowest, list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.size.height);
+        offset.y = MIN(highest, MAX(lowest, offset.y + moved));
         list.contentOffset = offset;
         static NSUInteger logged;
         if (logged++ < 8) SGLog(@"[diag:home-jump] relayout moved section %ld by %.0f, offset kept, dragging %d decelerating %d",

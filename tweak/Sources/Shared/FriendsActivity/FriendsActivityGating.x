@@ -2,6 +2,7 @@
 // by overriding the server-denied Spotify.Feature.ListeningActivity ProductState gate and required
 // remote-config flags, and drives Spotify's native Home avatar pulse ring from the live
 // /listening-activity/v1/feed stream so it lights up for followed friends as well.
+#import <os/lock.h>
 #import <UIKit/UIKit.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -100,14 +101,26 @@ static NSString *forcedPSValue(NSString *key) {
     return nil;
 }
 
+// Set on Spotify's thread, read on main.
 static NSDictionary *sg_rawProductState;
+static os_unfair_lock sg_rawLock = OS_UNFAIR_LOCK_INIT;
+
+static void keepRawProductState(NSDictionary *dict) {
+    NSDictionary *copy = [dict copy];
+    os_unfair_lock_lock(&sg_rawLock);
+    sg_rawProductState = copy;
+    os_unfair_lock_unlock(&sg_rawLock);
+}
 
 NSString *SGListeningActivityProductStateDump(void) {
+    os_unfair_lock_lock(&sg_rawLock);
     NSDictionary *raw = sg_rawProductState;
+    os_unfair_lock_unlock(&sg_rawLock);
     if (!raw) return nil;
+    NSMutableArray<NSString *> *keys = [NSMutableArray array];
+    for (id key in raw.allKeys) if ([key isKindOfClass:NSString.class]) [keys addObject:key];
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
-    for (id key in [raw.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
-        if (![key isKindOfClass:NSString.class]) continue;
+    for (NSString *key in [keys sortedArrayUsingSelector:@selector(compare:)]) {
         NSString *lower = [key lowercaseString];
         if (![lower containsString:@"listening"] && ![lower containsString:@"activity"] && ![lower containsString:@"social"]) continue;
         NSString *value = [raw[key] description];
@@ -132,7 +145,7 @@ static NSDictionary *applyPSOverridesToDict(NSDictionary *dict) {
 %hook SPTCoreProductState
 
 - (void)setOriginalValues:(NSDictionary *)dict {
-    if ([dict isKindOfClass:NSDictionary.class]) sg_rawProductState = [dict copy];
+    if ([dict isKindOfClass:NSDictionary.class]) keepRawProductState(dict);
     %orig(applyPSOverridesToDict(dict));
 }
 

@@ -46,28 +46,44 @@ static NSInteger sg_sharing = -1, sg_viewOthers = -1;
 static BOOL (*orig_isEnabled)(id, SEL);
 static BOOL (*orig_isViewOthers)(id, SEL);
 // The last answers are kept for the next launch: Spotify asks only once its drawer or Home's header needs them, and a
-// popover opened before that showed You with neither ring nor On (mark 26, 4 Dec 2026).
-static NSString *const kLastSharingKey = @"spotifyglass.redesign.home.friends.sharing";
-static NSString *const kLastViewOthersKey = @"spotifyglass.redesign.home.friends.viewOthers";
-static void keepAnswer(NSInteger *last, NSString *key, BOOL on) {
-    if (*last == on) return;
-    *last = on;
-    [NSUserDefaults.standardUserDefaults setInteger:on ? 1 : 0 forKey:key];
+// popover opened before that showed You with neither ring nor On (mark 26, 4 Dec 2026). In a file of the install's,
+// "sharing viewOthers", not a setting: they are the account's state, so backups and screen dumps leave them out.
+static NSString *answersPath(void) {
+    NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+    return [caches stringByAppendingPathComponent:@"Vitrine/friends-sharing.txt"];
 }
-static NSInteger storedAnswer(NSString *key) {
-    id value = [NSUserDefaults.standardUserDefaults objectForKey:key];
-    return [value isKindOfClass:NSNumber.class] ? ([value integerValue] ? 1 : 0) : -1;
+static NSInteger storedAnswer(BOOL sharing) {
+    static NSArray<NSString *> *parts;
+    if (!parts) parts = [[NSString stringWithContentsOfFile:answersPath() encoding:NSUTF8StringEncoding error:nil] componentsSeparatedByString:@" "] ?: @[];
+    NSUInteger i = sharing ? 0 : 1;
+    if (parts.count < 2 || ![@[@"0", @"1"] containsObject:parts[i]]) return -1;
+    return parts[i].integerValue;
+}
+// Main thread only: Spotify can ask its settings from any thread, so the getters hand their answers here.
+static void keepAnswers(id settings, NSInteger sharing, NSInteger viewOthers) {
+    if (settings) sg_settings = settings;
+    BOOL changed = NO;
+    if (sharing >= 0 && sg_sharing != sharing) { sg_sharing = sharing; changed = YES; }
+    if (viewOthers >= 0 && sg_viewOthers != viewOthers) { sg_viewOthers = viewOthers; changed = YES; }
+    if (!changed || sg_sharing < 0) return;
+    NSString *line = [NSString stringWithFormat:@"%ld %ld", (long)sg_sharing, (long)(sg_viewOthers < 0 ? storedAnswer(NO) : sg_viewOthers)];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        [NSFileManager.defaultManager createDirectoryAtPath:answersPath().stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+        [line writeToFile:answersPath() atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    });
+}
+static void handAnswers(id settings, NSInteger sharing, NSInteger viewOthers) {
+    if (NSThread.isMainThread) keepAnswers(settings, sharing, viewOthers);
+    else dispatch_async(dispatch_get_main_queue(), ^{ keepAnswers(settings, sharing, viewOthers); });
 }
 static BOOL capturedIsEnabled(id self, SEL _cmd) {
-    sg_settings = self;
     BOOL on = orig_isEnabled(self, _cmd);
-    keepAnswer(&sg_sharing, kLastSharingKey, on);
+    handAnswers(self, on, -1);
     return on;
 }
 static BOOL capturedIsViewOthers(id self, SEL _cmd) {
-    sg_settings = self;
     BOOL on = orig_isViewOthers(self, _cmd);
-    keepAnswer(&sg_viewOthers, kLastViewOthersKey, on);
+    handAnswers(self, -1, on);
     return on;
 }
 
@@ -77,7 +93,7 @@ static NSInteger settingState(SEL getter) {
     if (settings && [settings respondsToSelector:getter]) return ((BOOL (*)(id, SEL))objc_msgSend)(settings, getter) ? 1 : 0;
     BOOL sharing = getter == @selector(isListeningActivityEnabled);
     NSInteger last = sharing ? sg_sharing : sg_viewOthers;
-    if (last < 0) last = storedAnswer(sharing ? kLastSharingKey : kLastViewOthersKey);
+    if (last < 0) last = storedAnswer(sharing);
     static BOOL logged;
     if (last < 0 && !logged) {
         logged = YES;
@@ -895,6 +911,11 @@ static void shrinkSheet(UIViewController *controller, CGFloat removed) {
     UISheetPresentationController *sheet = top.presentingViewController ? top.sheetPresentationController : nil;
     UISheetPresentationControllerDetent *base = sheet.detents.firstObject;
     if (!base || [base.identifier isEqualToString:kDetent] || sheet.detents.count != 1) return;
+    // Spotify setting its detents again on every layout would have the two swap each pass: a few times a sheet, no more.
+    static char kAppliedKey;
+    NSInteger applied = [objc_getAssociatedObject(sheet, &kAppliedKey) integerValue];
+    if (applied >= 3) return;
+    objc_setAssociatedObject(sheet, &kAppliedKey, @(applied + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     UISheetPresentationControllerDetent *shorter =
         [UISheetPresentationControllerDetent customDetentWithIdentifier:kDetent
                                                                 resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> context) {

@@ -143,36 +143,100 @@ static UIImage *flagCircle(CGFloat side) {
     return [image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
 }
 
-// "Mark N" in a glass capsule near the top, gone after a moment; it takes no touches. It comes and goes by its
-// glass's effect and its label's alpha, never an alpha on the glass or above it, which UIKit draws wrongly.
+// The badge on screen now, which the button's window lets touches through to (-hitTest:).
+static __weak UIView *sg_badge;
+static UIWindow *markedWindow(UIWindowScene *scene);
+
+// The owner's own words on a mark, optional: kept as mark-N.comment.txt beside its files (so the share and the triage
+// on the Mac carry it) and logged on the mark's own line.
+static void saveComment(NSInteger number, NSString *text) {
+    text = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!text.length) return;
+    SGLog(@"[diag:mark] %ld comment: %@", (long)number, [[text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet] componentsJoinedByString:@" "]);
+    dispatch_async(fileQueue(), ^{
+        [NSFileManager.defaultManager createDirectoryAtPath:markDirectory() withIntermediateDirectories:YES attributes:nil error:nil];
+        [text writeToFile:markPath(number, @"comment.txt") atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    });
+}
+
+// An alert with a text field over the app's topmost controller; Save keeps what was typed.
+static void askComment(UIWindowScene *scene, NSInteger number) {
+    UIViewController *top = markedWindow(scene).rootViewController;
+    while (top.presentedViewController) top = top.presentedViewController;
+    if (!top) return;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"Comment on mark %ld", (long)number]
+                                                                  message:@"What you did and what went wrong. It goes with the mark's files."
+                                                           preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = @"Comment";
+        field.autocapitalizationType = UITextAutocapitalizationTypeSentences;
+    }];
+    __weak UIAlertController *weakAlert = alert;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        saveComment(number, weakAlert.textFields.firstObject.text);
+    }]];
+    alert.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    [top presentViewController:alert animated:YES completion:nil];
+}
+
+static void hideBadge(UIView *badge, UIVisualEffectView *glass, NSArray<UIView *> *content, NSTimeInterval delay) {
+    [UIView animateWithDuration:0.3 delay:delay options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        glass.effect = nil;
+        for (UIView *view in content) view.alpha = 0;
+    } completion:^(BOOL done) { [badge removeFromSuperview]; }];
+}
+
+// "Mark N" and a Comment button in a glass capsule near the top, gone after a few seconds unless Comment is tapped.
+// It comes and goes by its glass's effect and its content's alpha, never an alpha on the glass or above it, which
+// UIKit draws wrongly.
 static void showBadge(UIWindow *window, NSInteger number) {
+    [sg_badge removeFromSuperview];
     UILabel *label = [UILabel new];
     label.text = [NSString stringWithFormat:@"Mark %ld", (long)number];
     label.textColor = UIColor.whiteColor;
     label.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
     [label sizeToFit];
-    CGSize size = CGSizeMake(label.bounds.size.width + 32, 36);
+    UIButtonConfiguration *look = [UIButtonConfiguration plainButtonConfiguration];
+    look.image = [UIImage systemImageNamed:@"text.bubble" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightSemibold]];
+    look.imagePadding = 5;
+    look.contentInsets = NSDirectionalEdgeInsetsZero;
+    look.baseForegroundColor = UIColor.whiteColor;
+    look.attributedTitle = [[NSAttributedString alloc] initWithString:@"Comment"
+                                                           attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold]}];
+    UIButton *comment = [UIButton buttonWithConfiguration:look primaryAction:nil];
+    [comment sizeToFit];
+    CGFloat gap = 14, side = 16, height = 40;
+    CGSize size = CGSizeMake(side + label.bounds.size.width + gap + comment.bounds.size.width + side, height);
     UIView *badge = [[UIView alloc] initWithFrame:CGRectMake((window.bounds.size.width - size.width) / 2,
                                                              window.safeAreaInsets.top + 8, size.width, size.height)];
-    badge.userInteractionEnabled = NO;
     badge.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:nil];
     glass.frame = badge.bounds;
     glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     SGShapeGlass(glass, size.height / 2, YES);
     [badge addSubview:glass];
-    label.center = CGPointMake(size.width / 2, size.height / 2);
+    label.center = CGPointMake(side + label.bounds.size.width / 2, size.height / 2);
+    comment.frame = CGRectMake(side + label.bounds.size.width + gap, 0, comment.bounds.size.width, size.height);
     label.alpha = 0;
+    comment.alpha = 0;
     [glass.contentView addSubview:label];
+    [glass.contentView addSubview:comment];
     [window addSubview:badge];
-    [UIView animateWithDuration:0.2 animations:^{
+    sg_badge = badge;
+    UIWindowScene *scene = window.windowScene;
+    __weak UIView *weakBadge = badge;
+    __weak UIVisualEffectView *weakGlass = glass;
+    [comment addAction:[UIAction actionWithHandler:^(UIAction *action) {
+        hideBadge(weakBadge, weakGlass, @[label, comment], 0);
+        askComment(scene, number);
+    }] forControlEvents:UIControlEventTouchUpInside];
+    [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
         glass.effect = SGGlassEffect();
         label.alpha = 1;
+        comment.alpha = 1;
     } completion:^(BOOL finished) {
-        [UIView animateWithDuration:0.3 delay:1.2 options:0 animations:^{
-            glass.effect = nil;
-            label.alpha = 0;
-        } completion:^(BOOL done) { [badge removeFromSuperview]; }];
+        if (weakBadge.superview) hideBadge(weakBadge, weakGlass, @[label, comment], 3.5);
     }];
 }
 
@@ -435,7 +499,7 @@ static void makeMark(UIWindowScene *scene) {
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit = [super hitTest:point withEvent:event];
-    return [hit isDescendantOfView:self.button] ? hit : nil;
+    return [hit isDescendantOfView:self.button] || (sg_badge && [hit isDescendantOfView:sg_badge]) ? hit : nil;
 }
 
 - (BOOL)canBecomeKeyWindow {

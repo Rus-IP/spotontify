@@ -4,7 +4,8 @@
 // phone can be pointed at in a log of megabytes. Each mark also keeps a screenshot and the screen's view tree in
 // Caches/Vitrine/Launch (mark-N.jpg, mark-N.txt with the views on screen only, mark-N.log with the app's log over the two
 // minutes before it; the last kept marks only), answers with a tap of the Taptic
-// Engine and shows "Mark N" for a moment. The number goes on across launches.
+// Engine and shows "Mark N" for a few seconds with a Comment button: what is typed there is kept as mark-N.comment.txt and
+// logged on the mark's line. The number goes on across launches.
 //
 // The button is a window of its own above the app's, which takes no touch but the button's and is left out of the
 // marks' screenshots and trees. Off (the default), no window is made and nothing is logged. Switching off deletes

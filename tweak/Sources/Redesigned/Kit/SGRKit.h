@@ -16,6 +16,7 @@
 //     SGRStretchHero.h a page header's picture, dissolving into the field and stretching on a pull (album, artist)
 //     SGRRestyle.h   keeping Spotify's views restyled: suppress, digits, lookups, shadows, firing
 //                    controls, taking a list cell's paint off the field, a hard top edge (SGREdgeEffect.x)
+//     SGRSectionCollapse.h  collapsing compositional section spacing and supplementary items when cells drop
 //     SGRBridges.h   player state, now playing artwork, the player's open and close
 //     SGRAlertScreen.h  the system alert and action sheet as Telegram draws them (iOS < 26; SGRAlertHook.x swaps them in)
 //     SGRPass.h      passes over Spotify's controllers and views, repeated as they settle
@@ -38,6 +39,7 @@
 #import "SGRDownload.h"
 #import "SGRHeaderInfo.h"
 #import "SGRStretchHero.h"
+#import "SGRSectionCollapse.h"
 #import "SGRRestyle.h"
 #import "SGRChips.h"
 #import "SGRBridges.h"

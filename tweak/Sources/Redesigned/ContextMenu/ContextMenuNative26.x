@@ -956,16 +956,21 @@ static NSString *pageMenuKey(NSString *kind, NSString *title) {
 }
 
 // The page is in: its rows are looked for every tenth of a second, until kPageWait.
+// The session is held strongly while polling: Spotify often dismisses its context menu sheet before
+// presenting the row's own sheet (e.g. Share on a playlist), leaving only fire:'s kSettle timer to
+// keep the session alive. If kSettle expires before pageIsNoMenu's 0.3 s check, a weak timer drops
+// the session and dismisses the real sheet instead of revealing and learning it. Every exit path
+// invalidates the timer and clears _pagePoll, bounded by kPageWait.
 - (void)pageArrived {
     [_pagePoll invalidate];
     _pageCameAt = CACurrentMediaTime();
-    __weak SGR26MenuSession *weakSelf = self;
+    SGR26MenuSession *session = self;
     CFTimeInterval started = CACurrentMediaTime();
     __weak UIViewController *weakPage = _page;
     _pagePoll = [NSTimer timerWithTimeInterval:kRowsPoll repeats:YES block:^(NSTimer *timer) {
-        SGR26MenuSession *session = weakSelf;
-        if (!session || !session->_page) {
+        if (!session->_page) {
             [timer invalidate];
+            session->_pagePoll = nil;
             // A page sheet still held hidden with no session left to show or close it would stay up unseen: it goes.
             UIViewController *left = weakPage;
             if (left && sg_pageSheet == left) {
@@ -977,12 +982,15 @@ static NSString *pageMenuKey(NSString *kind, NSString *title) {
         }
         if ([session readPage]) {
             [timer invalidate];
+            session->_pagePoll = nil;
             [session pageRead];
         } else if ([session pageIsNoMenu]) {
             [timer invalidate];
+            session->_pagePoll = nil;
             [session pageUnread];
         } else if (CACurrentMediaTime() - started >= kPageWait) {
             [timer invalidate];
+            session->_pagePoll = nil;
             [session pageUnread];
         }
     }];
@@ -1697,7 +1705,8 @@ static void rememberPage(NSString *kind) {
     sg_firing = self;
     _rowPresented = NO;
     _firedRow = row;
-    _firedPlain = [self opensPlainPage:row.title];
+    // Quick rows (Share, Add to Playlist, Add to Queue) never open a submenu list: let Spotify's sheet appear directly.
+    _firedPlain = row.quick != nil || [self opensPlainPage:row.title];
     [self press:row];
     // A row that opens a page has its page read into a menu of its own (takePage); one that leaves the sheet up some other
     // way shows it after kSettle, or kPageWait for a row known to open a page, which Spotify can take longer than kSettle
@@ -1710,10 +1719,14 @@ static void rememberPage(NSString *kind) {
         UIViewController *still = self.presented;
         if (self.revealed || !still.presentingViewController || still.isBeingDismissed || !still.viewIfLoaded.window) return;
         // Spotify put up a sheet of the row's own (Sleep timer's): that is what shows; the card it came from goes,
-        // unseen, never over it.
+        // unseen, never over it (unless that sheet was presented directly on top of the card).
         if (self->_rowPresented) {
-            SGLog(@"system menu: the row picked (%@) put up a sheet of its own, Spotify's hidden card goes unseen", row.title);
-            [still.presentingViewController dismissViewControllerAnimated:NO completion:nil];
+            if (still.presentedViewController) {
+                [self dropSheetWhenPageGone:still.presentedViewController];
+            } else {
+                SGLog(@"system menu: the row picked (%@) put up a sheet of its own, Spotify's hidden card goes unseen", row.title);
+                [still.presentingViewController dismissViewControllerAnimated:NO completion:nil];
+            }
             return;
         }
         UINavigationController *navigation = self.sheet.navigationController;

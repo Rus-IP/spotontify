@@ -161,12 +161,20 @@ static void dropHeadingOf(UICollectionView *list, NSIndexPath *path) {
     NSMutableDictionary *kinds = kindsOf(list);
     NSMutableSet *dropped = droppedOf(list);
     BOOL added = NO;
-    NSIndexPath *heading = before(list, path, 1);
-    if (heading && [kinds[heading] integerValue] == SGRArtistCellHeading && ![dropped containsObject:heading]) {
-        [dropped addObject:heading];
+    NSIndexPath *prev = before(list, path, 1);
+    if (prev && [kinds[prev] integerValue] == SGRArtistCellHeading && ![dropped containsObject:prev]) {
+        [dropped addObject:prev];
+        SGRSectionCollapseSetItem(list, prev, YES);
         added = YES;
         NSIndexPath *spacer = before(list, path, 2);
-        if (spacer && [kinds[spacer] integerValue] == SGRArtistCellSpacer) [dropped addObject:spacer];
+        if (spacer && [kinds[spacer] integerValue] == SGRArtistCellSpacer && ![dropped containsObject:spacer]) {
+            [dropped addObject:spacer];
+            SGRSectionCollapseSetItem(list, spacer, YES);
+        }
+    } else if (prev && [kinds[prev] integerValue] == SGRArtistCellSpacer && ![dropped containsObject:prev]) {
+        [dropped addObject:prev];
+        SGRSectionCollapseSetItem(list, prev, YES);
+        added = YES;
     }
     if (!added) return;
     __weak UICollectionView *weakList = list;
@@ -193,6 +201,7 @@ static void logOnce(NSString *what) {
     }
     UICollectionViewLayoutAttributes *result = %orig;
     NSIndexPath *path = attributes.indexPath;
+    if (page && list && path) SGRSectionCollapseConfigureList(list, NO);
     UIView *content = cell.contentView.subviews.firstObject ?: cell.contentView;
     SGRArtistCell kind = kindOf(content, result.size.height);
     BOOL hide = kind >= SGRArtistCellVideos && hidden[kind];
@@ -206,8 +215,10 @@ static void logOnce(NSString *what) {
     }
     if (!hide && ![droppedOf(list) containsObject:path]) {
         if (objc_getAssociatedObject(cell, &kSettledKey)) unsettle(cell);
+        SGRSectionCollapseSetItem(list, path, NO);
         return result;
     }
+    SGRSectionCollapseSetItem(list, path, YES);
     settle(cell, MAX(1, result.size.height));
     result.size = CGSizeMake(result.size.width, 0);
     return result;

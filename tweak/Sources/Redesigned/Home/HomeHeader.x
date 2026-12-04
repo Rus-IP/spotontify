@@ -854,6 +854,8 @@ static CGFloat layoutPill(UIView *header, UIStackView *stack, UIView *face, CGFl
     if (legacyFridayEvidence() && pillGlass)
         SGRDarkenGlass(pillGlass, &kPillDimKey, kPillHeight / 2, SGRBarDim);
     layoutFriday(glass, pill.size);
+    // The avatar's tap and the faces of friends listening now (HomeFriends.x), in the buttons' own space.
+    SGRHomeFriendsLayout(buttons, face ? CGRectOffset(faceFrame, -CGRectGetMinX(pill), -CGRectGetMinY(pill)) : CGRectZero, face);
 
     SGRHomeWrappedButton *button = buttons.wrapped;
     UIView *chip = wrappedChip(stack);

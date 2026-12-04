@@ -10,6 +10,7 @@
 #import "FriendsActivityGating.h"
 
 NSString *const SGKeyListeningActivity = @"spotifyglass.listeningActivity";
+NSString *const SGFriendsActivityLiveChangedNotification = @"SGFriendsActivityLiveChanged";
 NSString *const SGKeyListeningActivityHomeRing = @"spotifyglass.listeningActivity.homeRing";
 
 static NSString *const kLegacyListeningActivityKey = @"spotifyglass.friends.forceListeningActivityPS";
@@ -429,6 +430,7 @@ void SGFriendsActivityUpdateLiveState(BOOL anyPlaying) {
         sg_feedHasActiveFriend = anyPlaying;
         if (changed) {
             SGLog(@"listening-activity: live feed active=%d", anyPlaying ? 1 : 0);
+            [NSNotificationCenter.defaultCenter postNotificationName:SGFriendsActivityLiveChangedNotification object:nil];
         }
         applyRingStateToAllViews(NO);
     };

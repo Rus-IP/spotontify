@@ -643,7 +643,14 @@ Redesigned:
                   a Wrapped pill of its own on glass before it while Spotify shows its Wrapped filter (drawn after Spotify's
                   Rive pill: its name in bold, no picture, a rim of the campaign's colors running round it at rest, filled
                   with them and the name dark while Wrapped is the chosen filter, the fill blooming once a launch; a tap
-                  firing Spotify's chip, gone when Spotify drops it or the title needs the room), the
+                  firing Spotify's chip, gone when Spotify drops it or the title needs the room), with Friends Activity on
+                  the avatar's tap opening a glass popover under the pill in place of the side drawer (HomeFriends.x): the
+                  drawer's carousel of faces (you first, with your sharing On or Off, opening the sharing settings; each
+                  friend with the track and how long ago, or a green ring and bars while listening now, opening Spotify's own
+                  sheet of that friend; Invite friends last), a line in its place when others' activity is off in Spotify's
+                  settings or the feed failed, and a Profile and settings row that opens the drawer; it stays under a
+                  friend's sheet and closes on a tap outside it. The faces of up to two friends listening now, then +N, sit
+                  overlapped at the avatar's bottom right, the
                   feed's first cards 24pt under the title row, the gap between its sections, on any iOS, on a Friday
                   a thin ring of pinks and purples turning round that pill (at 30 frames a second, still under Reduce Motion,
                   going and coming back with the pill as the title row scrolls), Top picks

@@ -9,6 +9,7 @@
 //     HomeFeed.swift   every section's shelf identity from Spotify's model of the feed, built or not
 //     HomeSettings.m   the Home page of Mod Settings: Top picks, what stays on Home, one switch per shelf
 //     HomeHeader.x     a large title where the filter pills were, the avatar at the trailing edge, no scrim
+//     HomeFriends.x    the avatar's friends popover (the drawer's carousel on glass) and the faces listening now
 //     HomeHeadings.x   the shelves' headings in the Music app's size, drawn over Spotify's
 //     HomeCards.x      the Encore button every card is: shortcut tiles (HomeTiles.m), continuous corners on the
 //                      shelf covers, the DJ card at the card radius without its Beta badge, what the DJ says kept
@@ -30,6 +31,11 @@
 BOOL SGRHomeLook(void);
 // Legacy tab navigation invalidates a pending Home filter menu tap.
 void SGRHomeLegacyResetFilterSelection(void);
+// Friends (HomeFriends.x): over the avatar at `face` (in `host`'s space, the title row capsule's buttons), a tap that
+// opens the friends popover instead of the side drawer, and the faces of friends listening now at its corner. Does
+// nothing unless Friends Activity and the Home look were on at launch (SGRHomeFriendsOn). Safe on every pass.
+BOOL SGRHomeFriendsOn(void);
+void SGRHomeFriendsLayout(UIView *host, CGRect face, UIView *faceView);
 // Top picks (HomeTopPicks.x): the shelf nearest the top drawn large above the shortcuts. On until switched off.
 #define SGRKeyHomeTopPicks @"spotifyglass.redesign.home.topPicks"
 // The shelf Top picks draws, by its identity (SGRHomeShelfIdentity); unset, the first shelf.

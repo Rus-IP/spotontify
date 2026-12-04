@@ -11,6 +11,9 @@ extern NSString *const SGKeyListeningActivityHomeRing;
 BOOL SGFriendsFeedPayloadHasLiveFriend(NSData *data, BOOL *parsed);
 // Updates the live "any friend is listening now" state from either passive or active feed checks.
 void SGFriendsActivityUpdateLiveState(BOOL anyPlaying);
+// Posted on the main thread when that state turns (a friend starts or everyone stops), for views that show who is
+// listening (the redesign's Home badge).
+extern NSString *const SGFriendsActivityLiveChangedNotification;
 
 // Re-evaluates the Home avatar pulse ring immediately after toggling SGKeyListeningActivityHomeRing.
 void SGFriendsActivityNotifyRingSettingChanged(void);

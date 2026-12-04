@@ -1,0 +1,691 @@
+// Friends on Home (issue #12): the avatar in the title row's capsule opens a popover of friends' listening activity
+// instead of the side drawer, so it is one tap away rather than in the drawer's carousel.
+//
+// The badge: the faces of friends listening now overlap at the avatar's bottom right, two at most, then a green +N
+// (Spotify keeps a stack of such faces too, ListeningActivity_ElementsKit.ActiveUsersStackView). The pulse Spotify
+// draws round the avatar spreads past the capsule's glass and is lost on it, so the faces stand in for it.
+//
+// The popover is the drawer's carousel on glass under the capsule (side drawer, 9.1.90, 2026-12-04): you first
+// ("Activity", On or Off, with Spotify's sharing settings behind a tap), then each friend, the ring and green bars for
+// one listening now, the track and how long ago otherwise, the cover at the face's corner, then Invite friends; it
+// scrolls sideways. With others' activity hidden in Spotify's settings, a line says so in their place. A friend's tap
+// opens Spotify's own activity sheet over the popover (spotify:listening-activity:details:), where one plays along,
+// reacts and so on; the popover stays under it and goes only on a tap outside it. Its last row opens the side drawer,
+// which the avatar opened before.
+//
+// The friends come from the live feed Shared/FriendsActivity reads (SGFriendsActivityFetch): fetched as Home shows,
+// again a minute later at most while it stays, and whenever the popover opens. On only with Friends Activity on
+// (SGKeyListeningActivity) and the Home look; read at launch.
+#import "Core/SGCore.h"
+#import "Core/SGGlass.h"
+#import "Redesigned/Kit/SGRKit.h"
+#import "Shared/FriendsActivity/FriendsActivityAPI.h"
+#import "Shared/FriendsActivity/FriendsActivityGating.h"
+#import "Shared/Navigation/Links.h"
+#import <objc/message.h>
+#import "Home.h"
+
+static BOOL sg_friendsOn;
+static NSArray<SGFriendActivityItem *> *sg_friends;
+static NSInteger sg_friendsStatus = -1;  // -1 not fetched yet, else the feed's HTTP status (0 when it never answered)
+static CFTimeInterval sg_friendsFetched;
+static BOOL sg_friendsFetching;
+static const CFTimeInterval kFriendsRefresh = 60;
+static NSString *const SGRHomeFriendsChanged = @"SGRHomeFriendsChanged";
+
+#pragma mark - Spotify's own settings
+
+// Spotify's sharing settings: whether you share your activity and whether you see others'. Spotify asks its settings
+// object both as it builds the drawer and Home's header; the object is kept as it does (captureSettings) and asked again.
+static __weak id sg_settings;
+static BOOL (*orig_isEnabled)(id, SEL);
+static BOOL (*orig_isViewOthers)(id, SEL);
+static BOOL capturedIsEnabled(id self, SEL _cmd) {
+    sg_settings = self;
+    return orig_isEnabled(self, _cmd);
+}
+static BOOL capturedIsViewOthers(id self, SEL _cmd) {
+    sg_settings = self;
+    return orig_isViewOthers(self, _cmd);
+}
+
+// 1 on, 0 off, -1 unknown (the settings object not seen yet, or its getter missing in this version).
+static NSInteger settingState(SEL getter) {
+    id settings = sg_settings;
+    if (!settings || ![settings respondsToSelector:getter]) return -1;
+    return ((BOOL (*)(id, SEL))objc_msgSend)(settings, getter) ? 1 : 0;
+}
+
+// Through Spotify's link dispatcher, as its own links open. Whether it has somewhere to send each kind of URI is
+// logged the first time, since the activity sheet's, the settings' and the invite's are read off the binary
+// (SpotifyURI.ListeningActivityComponents, 9.1.90) and not seen opened.
+static void openURI(NSString *uri) {
+    NSURL *url = [NSURL URLWithString:uri];
+    if (!url) return;
+    static NSMutableSet<NSString *> *logged;
+    if (!logged) logged = [NSMutableSet set];
+    NSString *kind = [uri componentsSeparatedByString:@":"].count > 2
+        ? [[[uri componentsSeparatedByString:@":"] subarrayWithRange:NSMakeRange(0, 3)] componentsJoinedByString:@":"] : uri;
+    if (![logged containsObject:kind]) {
+        [logged addObject:kind];
+        NSString *via = nil;
+        SGLinkRoute route = SGSpotifyURIRoute(url, &via);
+        SGLog(@"redesign home: friends, %@ route %ld via %@", kind, (long)route, via);
+    }
+    if (!SGOpenSpotifyURI(url)) SGLog(@"redesign home: friends, Spotify's links not ready for %@", kind);
+}
+
+#pragma mark - pictures
+
+static NSCache<NSString *, UIImage *> *pictureCache(void) {
+    static NSCache *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cache = [NSCache new];
+        cache.countLimit = 120;
+    });
+    return cache;
+}
+
+// The picture at `url` into `view` when it comes, if the view still wants that one (a reused face asks for another).
+static char kPictureURLKey;
+static void loadPicture(UIImageView *view, NSString *url) {
+    objc_setAssociatedObject(view, &kPictureURLKey, url, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    if (!url.length) {
+        view.image = nil;
+        return;
+    }
+    UIImage *cached = [pictureCache() objectForKey:url];
+    if (cached) {
+        view.image = cached;
+        return;
+    }
+    view.image = nil;
+    NSURL *target = [NSURL URLWithString:url];
+    if (!target) return;
+    __weak UIImageView *weakView = view;
+    [[NSURLSession.sharedSession dataTaskWithURL:target completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        UIImage *image = data.length ? [UIImage imageWithData:data] : nil;
+        if (!image) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [pictureCache() setObject:image forKey:url];
+            UIImageView *strong = weakView;
+            if ([objc_getAssociatedObject(strong, &kPictureURLKey) isEqualToString:url]) strong.image = image;
+        });
+    }] resume];
+}
+
+static UIImage *ownPicture(UIView *face) {
+    __block UIImage *image = nil;
+    SGForEachView(face, ^(UIView *v) {
+        if (!image && [v isKindOfClass:UIImageView.class] && ((UIImageView *)v).image) image = ((UIImageView *)v).image;
+    });
+    return image;
+}
+
+#pragma mark - the feed
+
+static NSArray<SGFriendActivityItem *> *liveFriends(void) {
+    NSMutableArray *live = [NSMutableArray array];
+    for (SGFriendActivityItem *item in sg_friends) {
+        if (item.listeningNow) [live addObject:item];
+    }
+    return live;
+}
+
+static void refreshFriends(BOOL force) {
+    if (!sg_friendsOn || sg_friendsFetching) return;
+    if (!force && sg_friendsFetched > 0 && CACurrentMediaTime() - sg_friendsFetched < kFriendsRefresh) return;
+    sg_friendsFetching = YES;
+    SGFriendsActivityFetch(^(SGFriendsActivityResult *result) {
+        sg_friendsFetching = NO;
+        sg_friendsFetched = CACurrentMediaTime();
+        sg_friendsStatus = result.statusCode;
+        // A failed fetch keeps the friends of the last one that worked.
+        if (result.items || result.statusCode == 200) sg_friends = result.items ?: @[];
+        static NSUInteger logged;
+        if (logged < 6) {
+            logged++;
+            SGLog(@"redesign home: friends %lu (%lu now) status %ld via %@%@", (unsigned long)sg_friends.count,
+                  (unsigned long)liveFriends().count, (long)result.statusCode, result.strategy,
+                  result.errorText.length ? [@", " stringByAppendingString:result.errorText] : @"");
+        }
+        [NSNotificationCenter.defaultCenter postNotificationName:SGRHomeFriendsChanged object:nil];
+    });
+}
+
+#pragma mark - the badge
+
+static const CGFloat kBadgeFace = 18, kBadgeOverlap = 11, kBadgeRim = 1.5;
+// The rim round each face and the +N: the capsule's glass reads near this dark grey over Home's black.
+static UIColor *badgeRimColor(void) {
+    return [UIColor colorWithWhite:0.16 alpha:1];
+}
+
+@interface SGRHomeFriendsBadge : UIView
+@property (nonatomic, strong) NSMutableArray<UIImageView *> *faces;
+@property (nonatomic, strong) UILabel *more;
+@end
+
+@implementation SGRHomeFriendsBadge
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.userInteractionEnabled = NO;
+    self.isAccessibilityElement = NO;
+    _faces = [NSMutableArray array];
+    for (NSUInteger i = 0; i < 2; i++) {
+        UIImageView *face = [UIImageView new];
+        face.contentMode = UIViewContentModeScaleAspectFill;
+        face.clipsToBounds = YES;
+        face.backgroundColor = [UIColor colorWithWhite:0.3 alpha:1];
+        face.layer.cornerRadius = kBadgeFace / 2;
+        face.layer.borderWidth = kBadgeRim;
+        face.layer.borderColor = badgeRimColor().CGColor;
+        [_faces addObject:face];
+        [self addSubview:face];
+    }
+    _more = [UILabel new];
+    _more.font = [UIFont systemFontOfSize:11 weight:UIFontWeightBold];
+    _more.textColor = [UIColor colorWithRed:0.02 green:0.2 blue:0.17 alpha:1];
+    _more.textAlignment = NSTextAlignmentCenter;
+    _more.backgroundColor = [UIColor colorWithRed:0x1E / 255.0 green:0xD7 / 255.0 blue:0x60 / 255.0 alpha:1];
+    _more.clipsToBounds = YES;
+    _more.layer.cornerRadius = kBadgeFace / 2;
+    _more.layer.borderWidth = kBadgeRim;
+    _more.layer.borderColor = badgeRimColor().CGColor;
+    [self addSubview:_more];
+    return self;
+}
+
+// Shows up to two faces and the count past them; returns the width it takes (0 with nobody listening).
+- (CGFloat)showFriends:(NSArray<SGFriendActivityItem *> *)live {
+    NSUInteger shown = MIN(live.count, (NSUInteger)2);
+    CGFloat x = 0;
+    for (NSUInteger i = 0; i < self.faces.count; i++) {
+        UIImageView *face = self.faces[i];
+        face.hidden = i >= shown;
+        if (face.hidden) continue;
+        loadPicture(face, live[i].userImageURL);
+        face.frame = CGRectMake(x, 0, kBadgeFace, kBadgeFace);
+        x += kBadgeFace - kBadgeOverlap;
+    }
+    NSUInteger rest = live.count - shown;
+    self.more.hidden = rest == 0;
+    if (rest) {
+        self.more.text = [NSString stringWithFormat:@"+%lu", (unsigned long)rest];
+        CGFloat wide = MAX(kBadgeFace, ceil([self.more.text sizeWithAttributes:@{NSFontAttributeName : self.more.font}].width) + 8);
+        x -= 3;  // the count overlaps the last face less than the faces overlap each other
+        self.more.frame = CGRectMake(x, 0, wide, kBadgeFace);
+        x += wide;
+    } else if (shown) {
+        x += kBadgeOverlap;
+    }
+    // The second face over the first and the count over both, as Spotify stacks its faces.
+    for (UIImageView *face in self.faces) [self bringSubviewToFront:face];
+    [self bringSubviewToFront:self.more];
+    return shown ? x : 0;
+}
+@end
+
+#pragma mark - the popover
+
+static const CGFloat kPanelRadius = 26, kPanelMargin = 12, kPanelGap = 8;
+static const CGFloat kItemWidth = 80, kItemFace = 62, kItemGap = 12, kItemTop = 18, kItemBottom = 22;
+static const CGFloat kRowHeight = 48;
+
+@interface SGRHomeFriendsItem : UIControl
+@property (nonatomic, strong) UIImageView *face, *cover;
+@property (nonatomic, strong) UIView *ring;
+@property (nonatomic, strong) UILabel *name, *detail;
+@property (nonatomic, copy) void (^tapped)(void);
+@end
+
+@implementation SGRHomeFriendsItem
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.isAccessibilityElement = YES;
+    self.accessibilityTraits = UIAccessibilityTraitButton;
+    _ring = [UIView new];
+    _ring.userInteractionEnabled = NO;
+    _ring.layer.borderWidth = 2.5;
+    _ring.layer.cornerRadius = (kItemFace + 10) / 2;
+    [self addSubview:_ring];
+    _face = [UIImageView new];
+    _face.contentMode = UIViewContentModeScaleAspectFill;
+    _face.clipsToBounds = YES;
+    _face.layer.cornerRadius = kItemFace / 2;
+    _face.backgroundColor = [UIColor colorWithWhite:0.22 alpha:1];
+    _face.tintColor = UIColor.whiteColor;
+    [self addSubview:_face];
+    _cover = [UIImageView new];
+    _cover.contentMode = UIViewContentModeScaleAspectFill;
+    _cover.clipsToBounds = YES;
+    _cover.layer.cornerRadius = 6;
+    _cover.layer.borderWidth = 2;
+    _cover.layer.borderColor = [UIColor colorWithWhite:0.12 alpha:1].CGColor;
+    _cover.backgroundColor = [UIColor colorWithWhite:0.3 alpha:1];
+    [self addSubview:_cover];
+    _name = [UILabel new];
+    _name.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    _name.textColor = UIColor.whiteColor;
+    _name.textAlignment = NSTextAlignmentCenter;
+    _name.lineBreakMode = NSLineBreakByTruncatingTail;
+    [self addSubview:_name];
+    _detail = [UILabel new];
+    _detail.font = [UIFont systemFontOfSize:12];
+    _detail.textAlignment = NSTextAlignmentCenter;
+    _detail.lineBreakMode = NSLineBreakByTruncatingTail;
+    [self addSubview:_detail];
+    [self addTarget:self action:@selector(fire) forControlEvents:UIControlEventTouchUpInside];
+    return self;
+}
+
+- (void)fire {
+    if (self.tapped) self.tapped();
+}
+
+- (BOOL)accessibilityActivate {
+    [self fire];
+    return YES;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width;
+    CGRect face = CGRectMake(round((w - kItemFace) / 2), 5, kItemFace, kItemFace);
+    self.face.frame = face;
+    self.ring.frame = CGRectInset(face, -5, -5);
+    self.cover.frame = CGRectMake(CGRectGetMaxX(face) - 22, CGRectGetMaxY(face) - 24, 28, 28);
+    self.name.frame = CGRectMake(0, CGRectGetMaxY(face) + 13, w, 17);
+    self.detail.frame = CGRectMake(0, CGRectGetMaxY(self.name.frame) + 1, w, 15);
+}
+
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    [UIView animateWithDuration:0.15 animations:^{ self.alpha = highlighted ? 0.6 : 1; }];
+}
+@end
+
+static CGFloat itemHeight(void) {
+    return 5 + kItemFace + 13 + 17 + 1 + 15;
+}
+
+static UIColor *spotifyGreen(void) {
+    return [UIColor colorWithRed:0x1E / 255.0 green:0xD7 / 255.0 blue:0x60 / 255.0 alpha:1];
+}
+
+// "▮▮ Track" in green for one listening now.
+static NSAttributedString *nowPlaying(NSString *track) {
+    NSMutableAttributedString *text = [NSMutableAttributedString new];
+    UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:10 weight:UIImageSymbolWeightBold];
+    UIImage *bars = [[UIImage systemImageNamed:@"chart.bar.fill" withConfiguration:config] imageWithTintColor:spotifyGreen()
+                                                                                                renderingMode:UIImageRenderingModeAlwaysOriginal];
+    if (bars) {
+        NSTextAttachment *attachment = [NSTextAttachment textAttachmentWithImage:bars];
+        [text appendAttributedString:[NSAttributedString attributedStringWithAttachment:attachment]];
+        [text appendAttributedString:[[NSAttributedString alloc] initWithString:@" "]];
+    }
+    [text appendAttributedString:[[NSAttributedString alloc] initWithString:track ?: @""]];
+    [text addAttribute:NSForegroundColorAttributeName value:spotifyGreen() range:NSMakeRange(0, text.length)];
+    return text;
+}
+
+@interface SGRHomeFriendsPopover : UIView
+@property (nonatomic, weak) UIView *anchor;   // the capsule's buttons, which the panel hangs under
+@property (nonatomic, weak) UIView *face;     // Spotify's avatar: its picture, and its button for the side drawer
+@property (nonatomic, strong) UIView *panel, *glass, *rule;
+@property (nonatomic, strong) UIScrollView *carousel;
+@property (nonatomic, strong) UILabel *hint;
+@property (nonatomic, strong) UIActivityIndicatorView *spinner;
+@property (nonatomic, strong) UIControl *drawerRow;
+- (void)showPanel:(BOOL)shown;
+@end
+
+static __weak SGRHomeFriendsPopover *sg_popover;
+
+@implementation SGRHomeFriendsPopover
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    self.accessibilityViewIsModal = YES;
+    UITapGestureRecognizer *outside = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tappedOutside:)];
+    outside.cancelsTouchesInView = NO;
+    [self addGestureRecognizer:outside];
+
+    _panel = [UIView new];
+    _panel.layer.cornerRadius = kPanelRadius;
+    _panel.layer.cornerCurve = kCACornerCurveContinuous;
+    [self addSubview:_panel];
+    static char kPanelGlassKey;
+    _glass = SGGlassFor(_panel, &kPanelGlassKey);
+    _glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    _glass.userInteractionEnabled = NO;
+
+    _carousel = [UIScrollView new];
+    _carousel.showsHorizontalScrollIndicator = NO;
+    _carousel.alwaysBounceHorizontal = YES;
+    _carousel.clipsToBounds = NO;
+    [_panel addSubview:_carousel];
+
+    _hint = [UILabel new];
+    _hint.font = [UIFont systemFontOfSize:13];
+    _hint.textColor = [UIColor colorWithWhite:1 alpha:0.6];
+    _hint.numberOfLines = 3;
+    _hint.hidden = YES;
+    [_carousel addSubview:_hint];
+    _spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+    _spinner.color = UIColor.whiteColor;
+    _spinner.hidesWhenStopped = YES;
+    [_carousel addSubview:_spinner];
+
+    _rule = [UIView new];
+    _rule.backgroundColor = [UIColor colorWithWhite:1 alpha:0.12];
+    [_panel addSubview:_rule];
+
+    _drawerRow = [UIControl new];
+    _drawerRow.isAccessibilityElement = YES;
+    _drawerRow.accessibilityTraits = UIAccessibilityTraitButton;
+    _drawerRow.accessibilityLabel = @"Profile and settings";
+    UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"person.crop.circle"]];
+    icon.tintColor = UIColor.whiteColor;
+    icon.tag = 1;
+    [_drawerRow addSubview:icon];
+    UILabel *title = [UILabel new];
+    title.text = @"Profile and settings";
+    title.font = [UIFont systemFontOfSize:15];
+    title.textColor = UIColor.whiteColor;
+    title.tag = 2;
+    [_drawerRow addSubview:title];
+    UIImageView *chevron = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right"]];
+    chevron.tintColor = [UIColor colorWithWhite:1 alpha:0.4];
+    chevron.tag = 3;
+    [_drawerRow addSubview:chevron];
+    [_drawerRow addTarget:self action:@selector(openDrawer) forControlEvents:UIControlEventTouchUpInside];
+    [_panel addSubview:_drawerRow];
+    return self;
+}
+
+// Taps inside the panel are the panel's; a tap anywhere else closes it. Spotify's sheets stand above this view, so a
+// tap on one never reaches it, and the popover stays under a friend's sheet until that is put away.
+- (void)tappedOutside:(UITapGestureRecognizer *)tap {
+    if (CGRectContainsPoint(self.panel.frame, [tap locationInView:self])) return;
+    [self dismiss];
+}
+
+- (BOOL)accessibilityPerformEscape {
+    [self dismiss];
+    return YES;
+}
+
+// The panel comes and goes by its glass's effect and its contents' alpha, never an alpha on the glass or above it
+// (SGRShowGlass): UIKit draws the material wrongly under a fading alpha.
+- (void)showPanel:(BOOL)shown {
+    SGRShowGlass(self.glass, shown);
+    for (UIView *content in @[ self.carousel, self.rule, self.drawerRow ]) content.alpha = shown ? 1 : 0;
+}
+
+- (void)dismiss {
+    if (sg_popover == self) sg_popover = nil;
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    self.userInteractionEnabled = NO;
+    [UIView animateWithDuration:0.18 animations:^{
+        [self showPanel:NO];
+        self.panel.transform = CGAffineTransformMakeScale(0.96, 0.96);
+    } completion:^(BOOL done) {
+        [self removeFromSuperview];
+    }];
+}
+
+- (void)openDrawer {
+    UIView *face = self.face;
+    [self dismiss];
+    if (!face) return;
+    __block UIControl *button = [face isKindOfClass:UIControl.class] ? (UIControl *)face : nil;
+    if (!button) SGForEachView(face, ^(UIView *v) {
+        if (!button && [v isKindOfClass:UIControl.class]) button = (UIControl *)v;
+    });
+    SGRActivate(button ?: face);
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    UIView *anchor = self.anchor;
+    CGRect capsule = anchor ? [anchor convertRect:anchor.bounds toView:self] : CGRectMake(0, 100, self.bounds.size.width, 44);
+    CGFloat width = self.bounds.size.width - kPanelMargin * 2;
+    CGFloat height = kItemTop + itemHeight() + kItemBottom + kRowHeight;
+    self.panel.bounds = CGRectMake(0, 0, width, height);
+    self.panel.center = CGPointMake(kPanelMargin + width / 2, CGRectGetMaxY(capsule) + kPanelGap + height / 2);
+    self.glass.frame = self.panel.bounds;
+    SGShapeGlass(self.glass, kPanelRadius, NO);
+    self.carousel.frame = CGRectMake(0, kItemTop, width, itemHeight());
+    self.rule.frame = CGRectMake(16, height - kRowHeight, width - 32, 1 / UIScreen.mainScreen.scale);
+    self.drawerRow.frame = CGRectMake(0, height - kRowHeight, width, kRowHeight);
+    [self.drawerRow viewWithTag:1].frame = CGRectMake(18, (kRowHeight - 22) / 2, 22, 22);
+    [self.drawerRow viewWithTag:2].frame = CGRectMake(52, 0, width - 52 - 40, kRowHeight);
+    [self.drawerRow viewWithTag:3].frame = CGRectMake(width - 30, (kRowHeight - 14) / 2, 9, 14);
+    [self fill];
+}
+
+- (SGRHomeFriendsItem *)itemAt:(NSUInteger)index {
+    NSUInteger found = 0;
+    for (UIView *sub in self.carousel.subviews) {
+        if (![sub isKindOfClass:SGRHomeFriendsItem.class]) continue;
+        if (found++ == index) return (SGRHomeFriendsItem *)sub;
+    }
+    SGRHomeFriendsItem *item = [SGRHomeFriendsItem new];
+    [self.carousel addSubview:item];
+    return item;
+}
+
+// The carousel as the drawer has it, from what the feed and Spotify's settings say now.
+- (void)fill {
+    NSUInteger index = 0;
+    CGFloat x = 14;
+    NSInteger sharing = settingState(@selector(isListeningActivityEnabled));
+    SGRHomeFriendsItem *you = [self itemAt:index++];
+    you.face.image = ownPicture(self.face);
+    objc_setAssociatedObject(you.face, &kPictureURLKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    you.face.alpha = sharing == 0 ? 0.5 : 1;
+    you.ring.hidden = sharing == 0;
+    you.ring.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.4].CGColor;
+    you.cover.hidden = YES;
+    you.name.text = @"Activity";
+    you.detail.attributedText = nil;
+    you.detail.text = sharing == 1 ? @"On" : sharing == 0 ? @"Off" : @"";
+    you.detail.textColor = [UIColor colorWithWhite:1 alpha:0.6];
+    you.accessibilityLabel = sharing < 0 ? @"Your activity" : [NSString stringWithFormat:@"Your activity, %@", you.detail.text];
+    you.tapped = ^{ openURI(@"spotify:listening-activity:settings"); };
+    you.frame = CGRectMake(x, 0, kItemWidth, itemHeight());
+    x += kItemWidth + kItemGap;
+
+    BOOL othersHidden = settingState(@selector(isViewOthersListeningActivityEnabled)) == 0;
+    BOOL waiting = sg_friendsStatus < 0 || (sg_friendsFetching && !sg_friends);
+    if (othersHidden || (!waiting && !sg_friends.count && sg_friendsStatus != 200)) {
+        self.hint.hidden = NO;
+        self.hint.text = othersHidden ? @"Friends' activity is off. Turn it on in sharing settings."
+                                      : @"Couldn't load your friends' activity.";
+        self.hint.frame = CGRectMake(x, 10, 200, kItemFace);
+        x += 200 + kItemGap;
+    } else {
+        self.hint.hidden = YES;
+    }
+    if (waiting && !othersHidden) {
+        self.spinner.center = CGPointMake(x + 20, 5 + kItemFace / 2);
+        [self.spinner startAnimating];
+        x += 40 + kItemGap;
+    } else {
+        [self.spinner stopAnimating];
+    }
+
+    if (!othersHidden) {
+        for (SGFriendActivityItem *friend in sg_friends) {
+            SGRHomeFriendsItem *item = [self itemAt:index++];
+            loadPicture(item.face, friend.userImageURL);
+            item.face.alpha = 1;
+            BOOL now = friend.listeningNow;
+            item.ring.hidden = !now;
+            item.ring.layer.borderColor = spotifyGreen().CGColor;
+            item.cover.hidden = !friend.trackImageURL.length;
+            loadPicture(item.cover, friend.trackImageURL);
+            item.name.text = friend.userName;
+            NSString *track = friend.trackName ?: @"";
+            if (now) {
+                item.detail.attributedText = nowPlaying(track);
+            } else {
+                NSString *ago = [friend relativeTimeText];
+                item.detail.attributedText = nil;
+                item.detail.text = ago.length ? [NSString stringWithFormat:@"%@ · %@", track, ago] : track;
+                item.detail.textColor = [UIColor colorWithWhite:1 alpha:0.6];
+            }
+            item.accessibilityLabel = [NSString stringWithFormat:@"%@, %@%@", friend.userName, now ? @"listening now, " : @"", track];
+            NSString *user = [friend.userURI hasPrefix:@"spotify:user:"] ? [friend.userURI substringFromIndex:13] : friend.userURI;
+            item.tapped = ^{
+                SGLog(@"redesign home: friends, the activity sheet of %@", user);
+                openURI([@"spotify:listening-activity:details:" stringByAppendingString:user ?: @""]);
+            };
+            item.frame = CGRectMake(x, 0, kItemWidth, itemHeight());
+            x += kItemWidth + kItemGap;
+        }
+    }
+
+    SGRHomeFriendsItem *invite = [self itemAt:index++];
+    objc_setAssociatedObject(invite.face, &kPictureURLKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    UIImageSymbolConfiguration *plus = [UIImageSymbolConfiguration configurationWithPointSize:24 weight:UIImageSymbolWeightRegular];
+    invite.face.image = [UIImage systemImageNamed:@"plus" withConfiguration:plus];
+    invite.face.contentMode = UIViewContentModeCenter;
+    invite.face.alpha = 1;
+    invite.ring.hidden = YES;
+    invite.cover.hidden = YES;
+    invite.name.text = @"Invite friends";
+    invite.detail.attributedText = nil;
+    invite.detail.text = @"";
+    invite.accessibilityLabel = @"Invite friends";
+    invite.tapped = ^{ openURI(@"spotify:chat-add-friends"); };
+    invite.frame = CGRectMake(x, 0, kItemWidth, itemHeight());
+    x += kItemWidth + 14;
+
+    // A face that was the invite before keeps none of its centering.
+    for (UIView *sub in self.carousel.subviews) {
+        if (![sub isKindOfClass:SGRHomeFriendsItem.class]) continue;
+        SGRHomeFriendsItem *item = (SGRHomeFriendsItem *)sub;
+        if (item != invite) item.face.contentMode = UIViewContentModeScaleAspectFill;
+    }
+    // Items past the last one in use go.
+    NSUInteger seen = 0;
+    for (UIView *sub in [self.carousel.subviews copy]) {
+        if ([sub isKindOfClass:SGRHomeFriendsItem.class] && seen++ >= index) [sub removeFromSuperview];
+    }
+    self.carousel.contentSize = CGSizeMake(x, itemHeight());
+}
+
+- (void)friendsChanged {
+    [self setNeedsLayout];
+}
+@end
+
+static void openPopover(UIView *anchor, UIView *face) {
+    UIWindow *window = anchor.window;
+    if (!window || sg_popover) return;
+    SGRHomeFriendsPopover *popover = [[SGRHomeFriendsPopover alloc] initWithFrame:window.bounds];
+    popover.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    popover.anchor = anchor;
+    popover.face = face;
+    [window addSubview:popover];
+    sg_popover = popover;
+    // Posted on the main thread only (refreshFriends' completion), so no queue is needed.
+    [NSNotificationCenter.defaultCenter addObserver:popover selector:@selector(friendsChanged) name:SGRHomeFriendsChanged object:nil];
+    [popover layoutIfNeeded];
+    [popover showPanel:NO];
+    popover.panel.transform = CGAffineTransformMakeScale(0.94, 0.94);
+    [UIView animateWithDuration:0.3 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0 options:0 animations:^{
+        [popover showPanel:YES];
+        popover.panel.transform = CGAffineTransformIdentity;
+    } completion:nil];
+    UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, popover.carousel);
+    refreshFriends(YES);
+}
+
+#pragma mark - on the avatar
+
+// Over Spotify's avatar, so its tap opens the popover instead of the side drawer (the drawer is the popover's last row).
+@interface SGRHomeFriendsTarget : UIControl
+@property (nonatomic, weak) UIView *face;
+@end
+@implementation SGRHomeFriendsTarget
+- (BOOL)accessibilityActivate {
+    [self sendActionsForControlEvents:UIControlEventTouchUpInside];
+    return YES;
+}
+@end
+
+static char kTargetKey, kBadgeKey;
+// Where the last pass put the avatar, so new friends move the badge without waiting for the header's next pass.
+static __weak UIView *sg_friendsHost, *sg_friendsFace;
+static CGRect sg_friendsFaceRect;
+
+BOOL SGRHomeFriendsOn(void) {
+    return sg_friendsOn;
+}
+
+void SGRHomeFriendsLayout(UIView *host, CGRect face, UIView *faceView) {
+    if (!sg_friendsOn || !host) return;
+    SGRHomeFriendsTarget *target = objc_getAssociatedObject(host, &kTargetKey);
+    SGRHomeFriendsBadge *badge = objc_getAssociatedObject(host, &kBadgeKey);
+    if (!target) {
+        target = [SGRHomeFriendsTarget new];
+        target.isAccessibilityElement = YES;
+        target.accessibilityTraits = UIAccessibilityTraitButton;
+        target.accessibilityLabel = @"Friends' activity";
+        __weak SGRHomeFriendsTarget *weakTarget = target;
+        [target addAction:[UIAction actionWithHandler:^(UIAction *a) {
+            SGRHomeFriendsTarget *strong = weakTarget;
+            if (strong) openPopover(strong.superview, strong.face);
+        }] forControlEvents:UIControlEventTouchUpInside];
+        objc_setAssociatedObject(host, &kTargetKey, target, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        badge = [SGRHomeFriendsBadge new];
+        objc_setAssociatedObject(host, &kBadgeKey, badge, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        // Posted on the main thread only (refreshFriends' completion).
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            [NSNotificationCenter.defaultCenter addObserverForName:SGRHomeFriendsChanged object:nil queue:nil usingBlock:^(NSNotification *n) {
+                UIView *lastHost = sg_friendsHost;
+                if (lastHost.window) SGRHomeFriendsLayout(lastHost, sg_friendsFaceRect, sg_friendsFace);
+            }];
+        });
+    }
+    if (target.superview != host) [host addSubview:target];
+    if (badge.superview != host) [host addSubview:badge];
+    sg_friendsHost = host;
+    sg_friendsFace = faceView;
+    sg_friendsFaceRect = face;
+    target.face = faceView;
+    target.hidden = !faceView;
+    badge.hidden = !faceView;
+    if (!faceView) return;
+    target.frame = CGRectInset(face, -6, -5);
+    NSArray *live = settingState(@selector(isViewOthersListeningActivityEnabled)) == 0 ? @[] : liveFriends();
+    CGFloat wide = [badge showFriends:live];
+    badge.frame = CGRectMake(CGRectGetMaxX(face) + 9 - wide, CGRectGetMaxY(face) + 6 - kBadgeFace, MAX(wide, 1), kBadgeFace);
+    badge.hidden = wide <= 0;
+    target.accessibilityValue = live.count ? [NSString stringWithFormat:@"%lu listening now", (unsigned long)live.count] : nil;
+    [host bringSubviewToFront:badge];
+    refreshFriends(NO);
+}
+
+%ctor {
+    if (!SGRedesignedUI() || !SGRHomeLook() || !SGFlag(SGKeyListeningActivity, NO)) return;
+    sg_friendsOn = YES;
+    Class settings = objc_getClass("_TtC30ListeningActivity_SettingsImpl29ListeningActivitySettingsImpl");
+    SEL enabled = @selector(isListeningActivityEnabled), others = @selector(isViewOthersListeningActivityEnabled);
+    if (settings && class_getInstanceMethod(settings, enabled))
+        MSHookMessageEx(settings, enabled, (IMP)capturedIsEnabled, (IMP *)&orig_isEnabled);
+    if (settings && class_getInstanceMethod(settings, others))
+        MSHookMessageEx(settings, others, (IMP)capturedIsViewOthers, (IMP *)&orig_isViewOthers);
+    SGLog(@"redesign home: friends popover on, Spotify's settings %@ (sharing %d, others %d)", settings ? @"found" : @"missing",
+          settings && class_getInstanceMethod(settings, enabled), settings && class_getInstanceMethod(settings, others));
+    // The feed's own live state moves the badge too: a passive read of the feed Spotify makes (FriendsActivityGating.x).
+    [NSNotificationCenter.defaultCenter addObserverForName:SGFriendsActivityLiveChangedNotification object:nil queue:nil
+                                                usingBlock:^(NSNotification *n) {
+        dispatch_async(dispatch_get_main_queue(), ^{ refreshFriends(YES); });
+    }];
+}

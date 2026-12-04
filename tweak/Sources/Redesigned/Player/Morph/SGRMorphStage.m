@@ -578,9 +578,9 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     _barContentView.userInteractionEnabled = NO;
     UIImage *cleanBarImage = nil;
     #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
-    if (presenting) {
-        cleanBarImage = SGRNowPlayingBarCleanContentImage();
-    }
+    // The close renders the bar afresh too: Spotify's barSnapshot was taken when the player opened, so after a
+    // skip in the player it showed the old song until the real bar came back (issue #7).
+    cleanBarImage = presenting ? SGRNowPlayingBarCleanContentImage() : SGRNowPlayingBarLiveContentImage();
     #endif
     if (cleanBarImage) {
         if (barSnapshot) {

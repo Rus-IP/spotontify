@@ -27,6 +27,9 @@ UIView *SGRNowPlayingBarGlassPane(void);
 // Renders only the crisp mini-player text and buttons (hiding glass pane and artwork) on a clear canvas
 // so expanding the sheet never drags a frozen snapshot of the bar's glass backdrop upward.
 UIImage *SGRNowPlayingBarCleanContentImage(void);
+// The same while Spotify keeps the bar hidden under the player, for the close: the bar as it is now, with the
+// song that plays now, where Spotify's stand-in still has the one the player opened on.
+UIImage *SGRNowPlayingBarLiveContentImage(void);
 // The round artwork on that card in `host`'s coordinates; CGRectNull when none was found.
 CGRect SGRNowPlayingArtworkFrameIn(UIView *host);
 // Lays the bar out again at once, into the minimized tab bar's slot or back above the bar

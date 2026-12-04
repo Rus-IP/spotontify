@@ -54,10 +54,15 @@ UIView *SGRNowPlayingBarGlassPane(void) {
     return sg_cardGlass.window ? sg_cardGlass : nil;
 }
 
-UIImage *SGRNowPlayingBarCleanContentImage(void) {
+// `hidden`: the bar may be hidden or faded out, as Spotify leaves it while the player is up. The close takes it
+// then, since Spotify's own stand-in of the bar (npbSnapshotView) still shows the song the player opened on
+// (issue #7). The bar's labels follow the song while it is hidden, so it is shown for the render and hidden
+// again inside one transaction, which never reaches the screen.
+static UIImage *cleanContentImage(BOOL hidden) {
     UIView *glass = sg_cardGlass;
     UIView *host = glass.superview;
-    if (!glass || !host || !glass.window || host.alpha < 0.05) return nil;
+    if (!glass || !host || !glass.window) return nil;
+    if (!hidden && host.alpha < 0.05) return nil;
     CGRect crop = glass.frame;
     if (CGRectIsEmpty(crop) || crop.size.width < 1.0 || crop.size.height < 1.0) return nil;
 
@@ -72,6 +77,14 @@ UIImage *SGRNowPlayingBarCleanContentImage(void) {
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    // Only the host's own state reaches the render: renderInContext: draws its layer tree whatever its ancestors are.
+    BOOL hostWasHidden = host.hidden;
+    CGFloat hostAlpha = host.alpha;
+    if (hidden) {
+        host.hidden = NO;
+        host.alpha = 1.0;
+        [host layoutIfNeeded];
+    }
     glass.hidden = YES;
     if (artwork) artwork.hidden = YES;
 
@@ -82,8 +95,22 @@ UIImage *SGRNowPlayingBarCleanContentImage(void) {
 
     glass.hidden = glassWasHidden;
     if (artwork) artwork.hidden = artWasHidden;
+    if (hidden) {
+        host.alpha = hostAlpha;
+        host.hidden = hostWasHidden;
+    }
     [CATransaction commit];
+    static NSUInteger logged;
+    if (hidden && logged++ < 3) SGLog(@"player morph: close takes the live bar (host hidden=%d alpha=%.2f)", hostWasHidden, hostAlpha);
     return image;
+}
+
+UIImage *SGRNowPlayingBarCleanContentImage(void) {
+    return cleanContentImage(NO);
+}
+
+UIImage *SGRNowPlayingBarLiveContentImage(void) {
+    return cleanContentImage(YES);
 }
 
 CGRect SGRNowPlayingCardFrameIn(UIView *host, CGFloat *radius) {

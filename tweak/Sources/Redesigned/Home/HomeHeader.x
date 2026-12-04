@@ -567,10 +567,10 @@ static SGRHomeFilterButton *pillButton(NSString *symbol, NSString *label) {
     return button;
 }
 
-// The Wrapped pill: 34pt tall, standing 8pt before the capsule and level with it; 12pt of glass each side of its name,
-// which shrinks to 0.8 of its size before the pill gives up its place to the title (kWrappedMinWidth).
-// As tall as the capsule beside it (kPillHeight).
-static const CGFloat kWrappedHeight = 44, kWrappedGap = 8, kWrappedPad = 16, kWrappedMinWidth = 72;
+// The Wrapped pill: as tall as the capsule beside it (kPillHeight, 44pt), standing 8pt before it and level with it;
+// 16pt of glass each side of its name, which shrinks to 0.8 of its size before the pill gives up its place to the
+// title (kWrappedMinWidth: "Wrapped" in 15pt bold at 0.8 and the two pads).
+static const CGFloat kWrappedHeight = 44, kWrappedGap = 8, kWrappedPad = 16, kWrappedMinWidth = 88;
 static __weak UIView *sg_wrappedChip;
 // Ours shown; Spotify's shown (ours can be left out for room while it is); and chosen.
 static BOOL sg_wrappedOn, sg_wrappedSpotify, sg_wrappedChosen;
@@ -750,7 +750,9 @@ static void turnRing(CALayer *ring, BOOL on) {
     turn.duration = period ? period.doubleValue : kFridayTurn;
     turn.repeatCount = HUGE_VALF;
     turn.removedOnCompletion = NO;
-    turn.preferredFrameRateRange = CAFrameRateRangeMake(10, 30, 30);
+    // The Friday turn of 6 s needs no more than 30 frames a second; the friends' faster segment takes 60.
+    float fast = turn.duration < 4 ? 60 : 30;
+    turn.preferredFrameRateRange = CAFrameRateRangeMake(10, fast, fast);
     [colors addAnimation:turn forKey:@"turn"];
 }
 
@@ -761,10 +763,16 @@ static BOOL showFridayRing(void) {
     return refreshFridayAccentDay() && sg_fridayAccent != nil;
 }
 
+// The pill's ring shows for friends listening now or for New Music Friday: the one test layoutFriday and
+// followScroll both ask.
+static BOOL showPillRing(void) {
+    return SGRHomeFriendsListening() > 0 || showFridayRing();
+}
+
 static void layoutFriday(UIView *holder, CGSize size) {
     CALayer *ring = objc_getAssociatedObject(holder, &kFridayKey);
     BOOL friends = SGRHomeFriendsListening() > 0;
-    BOOL friday = (friends || showFridayRing()) && size.width > 1;
+    BOOL friday = showPillRing() && size.width > 1;
     if (!friday) {
         [ring.sublayers.firstObject removeAnimationForKey:@"turn"];
         ring.hidden = YES;
@@ -1454,7 +1462,7 @@ static void followScroll(UIScrollView *scroll) {
     BOOL menuOpen = SGRGlassGroupMenuOpen(buttons.filter);
     if (!menuOpen) riseGlass(glass, glassFading ? CGAffineTransformMakeTranslation(0, -scrolled) : up, alpha);
     CALayer *ring = objc_getAssociatedObject(glass, &kFridayKey);
-    if (ring && !ring.hidden && !showFridayRing()) {
+    if (ring && !ring.hidden && !showPillRing()) {
         ring.hidden = YES;
         turnRing(ring, NO);
     }

@@ -741,17 +741,20 @@ static void tightenJam(UIView *root) {
     __block UIView *spacer = nil, *button = nil;
     SGForEachView(jam, ^(UIView *v) {
         if (!spacer && v.class == UIView.class && !v.subviews.count && v.bounds.size.height > 40) spacer = v;
-        if (!button && [v isKindOfClass:UIControl.class]) button = v;
     });
     if (!spacer) return;
-    CGFloat want = button ? MAX(31, ceil(button.bounds.size.height)) : 31;
+    // Join Jam: a control beside the spacer, never one that holds it (the row itself), whose height would only grow it.
+    SGForEachView(jam, ^(UIView *v) {
+        if (!button && [v isKindOfClass:UIControl.class] && ![spacer isDescendantOfView:v]) button = v;
+    });
+    CGFloat want = MIN(40, button ? MAX(31, ceil(button.bounds.size.height)) : 31);
     NSMutableArray<NSLayoutConstraint *> *mine = [NSMutableArray array];
     for (UIView *holder = spacer; holder && holder != jam.superview; holder = holder.superview) {
         for (NSLayoutConstraint *c in holder.constraints) {
             BOOL height = (c.firstItem == spacer && c.firstAttribute == NSLayoutAttributeHeight && !c.secondItem) ||
                           (c.secondItem == spacer && c.secondAttribute == NSLayoutAttributeHeight && !c.firstItem);
             if (c.firstItem == spacer || c.secondItem == spacer) [mine addObject:c];
-            if (height && c.constant > 40) c.constant = want;
+            if (height && c.constant > 40 && want < c.constant) c.constant = want;
         }
     }
     static BOOL logged;

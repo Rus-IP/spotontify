@@ -181,8 +181,10 @@ static void askComment(UIWindowScene *scene, NSInteger number) {
     [top presentViewController:alert animated:YES completion:nil];
 }
 
-static void hideBadge(UIView *badge, UIVisualEffectView *glass, NSArray<UIView *> *content, NSTimeInterval delay) {
-    [UIView animateWithDuration:0.3 delay:delay options:UIViewAnimationOptionAllowUserInteraction animations:^{
+static void hideBadge(UIView *badge, UIVisualEffectView *glass, NSArray<UIView *> *content) {
+    if (!badge.superview || !badge.userInteractionEnabled) return;
+    badge.userInteractionEnabled = NO;
+    [UIView animateWithDuration:0.3 animations:^{
         glass.effect = nil;
         for (UIView *view in content) view.alpha = 0;
     } completion:^(BOOL done) { [badge removeFromSuperview]; }];
@@ -228,17 +230,25 @@ static void showBadge(UIWindow *window, NSInteger number) {
     UIWindowScene *scene = window.windowScene;
     __weak UIView *weakBadge = badge;
     __weak UIVisualEffectView *weakGlass = glass;
+    __weak UILabel *weakLabel = label;
+    __weak UIButton *weakComment = comment;
     [comment addAction:[UIAction actionWithHandler:^(UIAction *action) {
-        hideBadge(weakBadge, weakGlass, @[label, comment], 0);
+        SGLog(@"[diag:mark] %ld comment asked", (long)number);
+        hideBadge(weakBadge, weakGlass, @[weakLabel ?: [UIView new], weakComment ?: [UIView new]]);
         askComment(scene, number);
     }] forControlEvents:UIControlEventTouchUpInside];
     [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
         glass.effect = SGGlassEffect();
         label.alpha = 1;
         comment.alpha = 1;
-    } completion:^(BOOL finished) {
-        if (weakBadge.superview) hideBadge(weakBadge, weakGlass, @[label, comment], 3.5);
-    }];
+    } completion:nil];
+    // Gone a few seconds on, by a timer and not a delayed animation: a delayed animation sets the end values at once,
+    // so the button was at alpha 0 to touches while still drawn, and its taps went through to nothing (4 Dec 2026).
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UILabel *label = weakLabel;
+        UIButton *comment = weakComment;
+        if (label && comment) hideBadge(weakBadge, weakGlass, @[label, comment]);
+    });
 }
 
 // The window a mark names in the log: the scene's key window, or its topmost visible one of the app's.

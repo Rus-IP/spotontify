@@ -28,6 +28,7 @@
 #import "Shared/AutoMix/AutoMix.h"
 #import "Shared/LiveActivity/LiveActivity.h"
 #import "Shared/ListeningStats/ListeningStats.h"
+#import "Shared/FriendsActivity/FriendsActivity.h"
 #import "Shared/HeadGestures/HeadGestures.h"
 #import "Shared/Player/PlayerSettings.h"
 #import "Shared/Sing/Sing.h"
@@ -116,6 +117,7 @@ static UIViewController *modSettingsPage(void) {
     [features addObjectsFromArray:@[
         pageRow(@"AirPods gestures", @"airpods", UIColor.systemCyanColor, ^UIViewController *{ return SGHeadGesturesSettingsPage(); }),
         pageRow(@"Listening stats", @"chart.bar.fill", UIColor.systemBlueColor, ^UIViewController *{ return SGListeningStatsPage(); }),
+        pageRow(@"Friends Activity", @"person.2.fill", UIColor.systemTealColor, ^UIViewController *{ return SGFriendsActivityPage(); }),
     ]];
     [sections addObject:SGSection(nil, features)];
 
@@ -148,6 +150,9 @@ static UIViewController *modSettingsPage(void) {
         } else if ([row.title isEqualToString:@"All flags"]) {
             row.searchChildren = NO;
             row.searchAliases = @[@"Flag overrides", @"Remote config"];
+        } else if ([row.title isEqualToString:@"Friends Activity"]) {
+            row.searchChildren = NO;
+            row.searchAliases = @[@"Buddy list", @"Listening activity", @"Friends"];
         } else if ([row.title isEqualToString:@"Player"] && SGRedesignedUIStored()) {
             row.searchAliases = @[@"Background", @"Fluid", @"Animated", @"Visualizer", @"Still", @"Colors"];
         }

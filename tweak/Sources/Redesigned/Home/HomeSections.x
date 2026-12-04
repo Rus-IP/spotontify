@@ -74,6 +74,43 @@ static UICollectionViewCompositionalLayoutSectionProvider withoutDroppedInsets(U
 %end
 
 // Marks or clears the list section `index` as dropped, and has the layout ask for it again when that changes.
+// A whole relayout of the page (for the dropped sections' insets) sizes every section above the screen again from
+// its estimate, which moved the feed under the finger by hundreds of points (marks 20 and 27, 4 Dec 2026, each right
+// after "dropped a section"). Once per turn of the run loop, after the list's own sizing pass: the first item on screen
+// keeps its place on screen, the offset moving by what the relayout moved it.
+static void relayoutKeepingPlace(UICollectionView *list) {
+    static char kPendingKey;
+    if (!list || objc_getAssociatedObject(list, &kPendingKey)) return;
+    objc_setAssociatedObject(list, &kPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UICollectionView *weakList = list;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UICollectionView *list = weakList;
+        if (!list) return;
+        objc_setAssociatedObject(list, &kPendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        NSIndexPath *anchor = nil;
+        CGFloat before = 0, top = list.contentOffset.y + list.adjustedContentInset.top;
+        for (NSIndexPath *path in list.indexPathsForVisibleItems) {
+            CGRect frame = [list layoutAttributesForItemAtIndexPath:path].frame;
+            if (CGRectGetMaxY(frame) <= top) continue;
+            if (!anchor || frame.origin.y < before) { anchor = path; before = frame.origin.y; }
+        }
+        [list.collectionViewLayout invalidateLayout];
+        if (!anchor) return;
+        [list layoutIfNeeded];
+        if (anchor.section >= list.numberOfSections || anchor.item >= [list numberOfItemsInSection:anchor.section]) return;
+        CGFloat moved = [list layoutAttributesForItemAtIndexPath:anchor].frame.origin.y - before;
+        if (fabs(moved) < 0.5) return;
+        CGPoint offset = list.contentOffset;
+        CGFloat lowest = -list.adjustedContentInset.top;
+        CGFloat highest = MAX(lowest, list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.size.height);
+        offset.y = MIN(highest, MAX(lowest, offset.y + moved));
+        list.contentOffset = offset;
+        static NSUInteger logged;
+        if (logged++ < 8) SGLog(@"[diag:home-jump] relayout moved section %ld by %.0f, offset kept, dragging %d decelerating %d",
+                                (long)anchor.section, moved, list.isDragging, list.isDecelerating);
+    });
+}
+
 static void markDropped(UICollectionViewCell *cell, NSInteger index, BOOL dropped) {
     UIView *v = cell.superview;
     while (v && ![v isKindOfClass:UICollectionView.class]) v = v.superview;
@@ -87,9 +124,7 @@ static void markDropped(UICollectionViewCell *cell, NSInteger index, BOOL droppe
     }
     if (dropped) [set addIndex:(NSUInteger)index];
     else [set removeIndex:(NSUInteger)index];
-    // Not from inside the list's own sizing pass.
-    __weak UICollectionViewLayout *weakLayout = layout;
-    dispatch_async(dispatch_get_main_queue(), ^{ [weakLayout invalidateLayout]; });
+    relayoutKeepingPlace((UICollectionView *)v);
 }
 
 static BOOL classNames(Class cls, NSString *marker, NSMutableDictionary<NSString *, NSMutableDictionary *> *cache) {

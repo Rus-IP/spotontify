@@ -180,6 +180,18 @@ UIView *SGRGlassGroupPillInside(UIView *holder, NSArray<UIView *> *controls, con
     return pane;
 }
 
+static char kGroupFollowersKey;
+
+void SGRGlassGroupFollow(UIView *control, UIView *follower) {
+    if (!control || !follower) return;
+    NSHashTable<UIView *> *followers = objc_getAssociatedObject(control, &kGroupFollowersKey);
+    if (!followers) {
+        followers = [NSHashTable weakObjectsHashTable];
+        objc_setAssociatedObject(control, &kGroupFollowersKey, followers, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (![followers containsObject:follower]) [followers addObject:follower];
+}
+
 BOOL SGRGlassGroupMenuOpen(UIView *control) {
     return glassGroupForSource(control).source != nil;
 }
@@ -204,8 +216,11 @@ void SGRGlassGroupMenuTransition(UIView *source, BOOL opening, id<UIContextMenuI
         group.source = source;
         group.peerAlphas = [NSMapTable weakToStrongObjectsMapTable];
         for (UIView *control in group.controls) {
-            if (control != source && control.alpha > 0 && !control.hidden)
-                [group.peerAlphas setObject:@(control.alpha) forKey:control];
+            if (control == source) continue;
+            if (control.alpha > 0 && !control.hidden) [group.peerAlphas setObject:@(control.alpha) forKey:control];
+            for (UIView *follower in (NSHashTable<UIView *> *)objc_getAssociatedObject(control, &kGroupFollowersKey)) {
+                if (follower.alpha > 0 && !follower.hidden) [group.peerAlphas setObject:@(follower.alpha) forKey:follower];
+            }
         }
     } else {
         group.source = nil;

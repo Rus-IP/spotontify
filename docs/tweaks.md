@@ -639,7 +639,30 @@ Redesigned:
                   Music app's size,
                   continuous corners on the covers, and, under the Home look switch (the Home page's first row; off, none of
                   its hooks install and Home is as before it): at the trailing edge a glass pill of the filter (a menu that
-                  drives Spotify's own chips, with the device picker and the top shelf's Show all) and the avatar, on a Friday
+                  drives Spotify's own chips, with the device picker and the top shelf's Show all) and the avatar, with
+                  a Wrapped pill of its own on glass before it while Spotify shows its Wrapped filter (drawn after Spotify's
+                  Rive pill: its name in bold, no picture, a rim of the campaign's colors running round it at rest, filled
+                  with them and the name dark while Wrapped is the chosen filter, the fill blooming once a launch; a tap
+                  firing Spotify's chip, gone when Spotify drops it or the title needs the room), with Friends Activity on
+                  the avatar's tap opening a glass popover under the pill in place of the side drawer (HomeFriends.x): the
+                  drawer's carousel of faces (you first as Spotify draws you: sharing on, a green ring, a green On and the cover of the track Spotify has now; off, a dim face and Off; opening the sharing settings; each
+                  friend with the track and how long ago, or a green ring and bars while listening now, opening Spotify's own
+                  sheet of that friend; Invite friends last), a line in its place when others' activity is off in Spotify's
+                  settings or the feed failed, and a Profile and settings row that opens the drawer; it stays under a
+                  friend's sheet and closes on a tap outside it or when Home leaves the window. The faces of up to two
+                  friends listening now, then +N, sit overlapped at the avatar's bottom right, and while any friend is
+                  listening a 2pt green comet (a long tail, a near white head, a glow) runs round the pill's outline in place of Spotify's pulse round the avatar
+                  (winning over the Friday ring); in Spotify's sheet of a friend, Jam's row is brought down to its button's
+                  height where a constraint of the spacer allows it ([diag:friendsheet] logs what sets it), and its chat
+                  (the reply field, Go to chat, the reactions, the invite by message) stays off: Spotify's chat does not
+                  work here, so Shared/FriendsActivity/FriendsActivityGating.x forces its flags off over any override while
+                  Friends Activity is on, and the reactions row and Go to chat, which those flags leave, are put out of
+                  sight and reach by alpha (their room stays), the
+                  feed's first cards 24pt under the title row, the gap between its sections, on any iOS, iOS 26's top edge
+                  blur over the feed only once it has scrolled (at rest the top is the page's own color; with the title
+                  kept as well, reaching 20pt below the header's row), the title row and the pill shown only once the
+                  header has a size (at launch it comes 0x0), the page's color put back when something takes it off the
+                  page, on a Friday
                   a thin ring of pinks and purples turning round that pill (at 30 frames a second, still under Reduce Motion,
                   going and coming back with the pill as the title row scrolls), Top picks
                   (the first shelf, or the one Cards from names, found in Spotify's feed model before its cells are

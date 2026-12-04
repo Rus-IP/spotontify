@@ -16,11 +16,7 @@ static const int64_t kListeningNowThresholdMs = 15 * 60 * 1000;
 @implementation SGFriendActivityItem
 
 - (BOOL)listeningNow {
-    if (self.hasIsPlaying) return self.isPlaying;
-    if (self.timestampMs <= 0) return NO;
-    int64_t nowMs = (int64_t)([[NSDate date] timeIntervalSince1970] * 1000.0);
-    int64_t ageMs = nowMs - self.timestampMs;
-    return ageMs >= -60000 && ageMs <= kListeningNowThresholdMs;
+    return SGFriendsActivityIsLive(self.hasIsPlaying, self.isPlaying, self.timestampMs);
 }
 
 - (NSString *)relativeTimeText {
@@ -202,7 +198,23 @@ static void sortActivityItems(NSMutableArray<SGFriendActivityItem *> *items) {
 
 #pragma mark - Response Parsers
 
-static BOOL feedJSONHasActiveListener(NSDictionary *json) {
+BOOL SGFriendsActivityIsLive(BOOL hasIsPlaying, BOOL isPlaying, int64_t timestampMs) {
+    if (hasIsPlaying && isPlaying) return YES;
+    if (hasIsPlaying) return NO;
+    if (timestampMs <= 0) return NO;
+    int64_t nowMs = (int64_t)([[NSDate date] timeIntervalSince1970] * 1000.0);
+    int64_t ageMs = nowMs - timestampMs;
+    return ageMs >= -60000 && ageMs <= kListeningNowThresholdMs;
+}
+
+static BOOL feedActivityJSONIsLive(NSDictionary *activity) {
+    if (!activity) return NO;
+    id playingVal = activity[@"isPlaying"] ?: activity[@"is_playing"];
+    BOOL has = [playingVal isKindOfClass:NSNumber.class];
+    return SGFriendsActivityIsLive(has, has && [(NSNumber *)playingVal boolValue], parseTimestampMs(activity[@"timestamp"]));
+}
+
+BOOL SGFriendsFeedJSONHasLiveFriend(NSDictionary *json) {
     NSArray *rawEntities = asArray(json[@"entities"]);
     for (id entry in rawEntities) {
         NSDictionary *wrapper = asDict(entry);
@@ -211,20 +223,10 @@ static BOOL feedJSONHasActiveListener(NSDictionary *json) {
             ?: asDict(wrapper[@"followEntity"])
             ?: asDict(wrapper[@"user_entity"])
             ?: asDict(wrapper[@"follow_entity"]);
-        if (entity) {
-            NSDictionary *activity = asDict(entity[@"activity"]);
-            id playingVal = activity[@"isPlaying"] ?: activity[@"is_playing"];
-            if ([playingVal isKindOfClass:NSNumber.class] && [(NSNumber *)playingVal boolValue]) return YES;
-        }
+        if (entity && feedActivityJSONIsLive(asDict(entity[@"activity"]))) return YES;
         NSDictionary *group = asDict(wrapper[@"groupEntity"]) ?: asDict(wrapper[@"group_entity"]);
-        if (group) {
-            NSArray *members = asArray(group[@"members"]);
-            for (id m in members) {
-                NSDictionary *member = asDict(m);
-                NSDictionary *activity = asDict(member[@"activity"]);
-                id playingVal = activity[@"isPlaying"] ?: activity[@"is_playing"];
-                if ([playingVal isKindOfClass:NSNumber.class] && [(NSNumber *)playingVal boolValue]) return YES;
-            }
+        for (id m in asArray(group[@"members"])) {
+            if (feedActivityJSONIsLive(asDict(asDict(m)[@"activity"]))) return YES;
         }
     }
     return NO;
@@ -713,7 +715,7 @@ static NSDictionary<NSString *, NSString *> *buildHeaders(NSDictionary<NSString 
             SGLog(@"friends-activity: %@", line);
 
             if (status == 200 && step.isListeningActivity && dict) {
-                SGFriendsActivityUpdateLiveState(feedJSONHasActiveListener(dict));
+                SGFriendsActivityUpdateLiveState(SGFriendsFeedJSONHasLiveFriend(dict));
             }
 
             if (status == 200 && items.count > 0) {
@@ -822,10 +824,13 @@ void SGFriendsActivityCheckLivePlaying(void (^completion)(BOOL ok, BOOL anyPlayi
             BOOL ok = (!error && http.statusCode == 200 && data.length > 0 && data.length <= 2 * 1024 * 1024);
             BOOL anyPlaying = NO;
             if (ok) {
-                NSDictionary *dict = asDict([NSJSONSerialization JSONObjectWithData:data options:0 error:nil]);
-                if (dict) anyPlaying = feedJSONHasActiveListener(dict);
-                else ok = NO;
+                // JSON is asked for, but a protobuf answer decodes as well.
+                BOOL parsed = NO;
+                anyPlaying = SGFriendsFeedPayloadHasLiveFriend(data, &parsed);
+                ok = parsed;
             }
+            SGLog(@"listening-activity: poll status=%ld bytes=%lu parsed=%d live=%d", (long)http.statusCode,
+                  (unsigned long)data.length, ok ? 1 : 0, anyPlaying ? 1 : 0);
             dispatch_async(dispatch_get_main_queue(), ^{
                 finish(ok, anyPlaying);
             });

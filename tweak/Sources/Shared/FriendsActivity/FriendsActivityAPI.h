@@ -32,6 +32,12 @@
 // SGSpclientHeaders and resolves user/track/context metadata. Main queue callback.
 void SGFriendsActivityFetch(void (^completion)(SGFriendsActivityResult *result));
 
+// Whether a feed activity counts as listening now: its is_playing when the feed sends one, else a timestamp
+// from the last 15 minutes (the feed leaves is_playing out, so a friend playing now can come without it).
+BOOL SGFriendsActivityIsLive(BOOL hasIsPlaying, BOOL isPlaying, int64_t timestampMs);
+// Whether a decoded JSON /listening-activity/v1/feed body has a friend listening now.
+BOOL SGFriendsFeedJSONHasLiveFriend(NSDictionary *json);
+
 // Lightweight check against POST /listening-activity/v1/feed without metadata enrichment.
 // Reports on the main queue whether the request succeeded and whether any friend is playing now.
 void SGFriendsActivityCheckLivePlaying(void (^completion)(BOOL ok, BOOL anyPlaying));

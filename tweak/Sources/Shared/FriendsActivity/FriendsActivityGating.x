@@ -168,22 +168,54 @@ static BOOL pbSkipField(const uint8_t *buf, size_t len, size_t *pos, uint32_t wi
     }
 }
 
-static BOOL pbFeedActivityIsPlaying(const uint8_t *buf, size_t len) {
+// google.protobuf.Timestamp { int64 seconds = 1; int32 nanos = 2; }, in ms.
+static int64_t pbTimestampMs(const uint8_t *buf, size_t len) {
     size_t pos = 0;
+    uint64_t seconds = 0, nanos = 0;
     while (pos < len) {
         uint64_t tag = 0;
-        if (!pbReadVarint(buf, len, &pos, &tag)) return NO;
+        if (!pbReadVarint(buf, len, &pos, &tag)) return 0;
+        uint32_t field = (uint32_t)(tag >> 3);
+        uint32_t wire = (uint32_t)(tag & 7U);
+        if (field == 1 && wire == 0) {
+            if (!pbReadVarint(buf, len, &pos, &seconds)) return 0;
+        } else if (field == 2 && wire == 0) {
+            if (!pbReadVarint(buf, len, &pos, &nanos)) return 0;
+        } else if (!pbSkipField(buf, len, &pos, wire)) {
+            return 0;
+        }
+    }
+    return seconds > 0 ? (int64_t)seconds * 1000LL + (int64_t)(nanos / 1000000ULL) : 0;
+}
+
+// FeedActivity: proto3 leaves is_playing out when false, so a missing one falls back to the timestamp.
+static BOOL pbFeedActivityIsPlaying(const uint8_t *buf, size_t len) {
+    size_t pos = 0;
+    BOOL playing = NO;
+    int64_t timestampMs = 0;
+    while (pos < len) {
+        uint64_t tag = 0;
+        if (!pbReadVarint(buf, len, &pos, &tag)) break;
         uint32_t field = (uint32_t)(tag >> 3);
         uint32_t wire = (uint32_t)(tag & 7U);
         if (field == 3 && wire == 0) {
-            uint64_t playing = 0;
-            if (!pbReadVarint(buf, len, &pos, &playing)) return NO;
-            if (playing != 0) return YES;
+            uint64_t v = 0;
+            if (!pbReadVarint(buf, len, &pos, &v)) break;
+            if (v != 0) playing = YES;
+        } else if (field == 4 && wire == 2) {
+            uint64_t subLen = 0;
+            if (!pbReadVarint(buf, len, &pos, &subLen) || subLen > len - pos) break;
+            timestampMs = pbTimestampMs(buf + pos, (size_t)subLen);
+            pos += (size_t)subLen;
+        } else if (field == 4 && wire == 0) {
+            uint64_t raw = 0;
+            if (!pbReadVarint(buf, len, &pos, &raw)) break;
+            timestampMs = (raw > 0 && raw < 100000000000ULL) ? (int64_t)raw * 1000LL : (int64_t)raw;
         } else if (!pbSkipField(buf, len, &pos, wire)) {
-            return NO;
+            break;
         }
     }
-    return NO;
+    return SGFriendsActivityIsLive(playing, playing, timestampMs);
 }
 
 static BOOL pbEntityWithActivityIsPlaying(const uint8_t *buf, size_t len) {
@@ -248,46 +280,18 @@ static BOOL pbFeedWrapperIsPlaying(const uint8_t *buf, size_t len) {
     return NO;
 }
 
-static BOOL feedPayloadHasActiveListener(NSData *data, BOOL *parsed) {
+BOOL SGFriendsFeedPayloadHasLiveFriend(NSData *data, BOOL *parsed) {
     if (parsed) *parsed = NO;
     if (!data.length) return NO;
     const uint8_t *bytes = (const uint8_t *)data.bytes;
     size_t len = data.length;
 
-    // JSON fallback if a request received application/json.
+    // JSON when a request asked for application/json.
     if (bytes[0] == '{') {
         id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
         if (![obj isKindOfClass:NSDictionary.class]) return NO;
         if (parsed) *parsed = YES;
-        NSArray *entities = [(NSDictionary *)obj objectForKey:@"entities"];
-        if (![entities isKindOfClass:NSArray.class]) return NO;
-        for (id entry in entities) {
-            if (![entry isKindOfClass:NSDictionary.class]) continue;
-            NSDictionary *w = (NSDictionary *)entry;
-            NSDictionary *e = w[@"userEntity"] ?: w[@"followEntity"] ?: w[@"user_entity"] ?: w[@"follow_entity"];
-            if ([e isKindOfClass:NSDictionary.class]) {
-                NSDictionary *a = e[@"activity"];
-                if ([a isKindOfClass:NSDictionary.class]) {
-                    id p = a[@"isPlaying"] ?: a[@"is_playing"];
-                    if ([p isKindOfClass:NSNumber.class] && [(NSNumber *)p boolValue]) return YES;
-                }
-            }
-            NSDictionary *g = w[@"groupEntity"] ?: w[@"group_entity"];
-            if ([g isKindOfClass:NSDictionary.class]) {
-                NSArray *members = g[@"members"];
-                if ([members isKindOfClass:NSArray.class]) {
-                    for (id m in members) {
-                        if (![m isKindOfClass:NSDictionary.class]) continue;
-                        NSDictionary *a = [(NSDictionary *)m objectForKey:@"activity"];
-                        if ([a isKindOfClass:NSDictionary.class]) {
-                            id p = a[@"isPlaying"] ?: a[@"is_playing"];
-                            if ([p isKindOfClass:NSNumber.class] && [(NSNumber *)p boolValue]) return YES;
-                        }
-                    }
-                }
-            }
-        }
-        return NO;
+        return SGFriendsFeedJSONHasLiveFriend((NSDictionary *)obj);
     }
 
     // Protobuf GetFeedResponse: repeated FeedEntityWrapper entities = 1.
@@ -480,7 +484,9 @@ didCompleteWithError:(NSError *)error {
         objc_setAssociatedObject(task, &kFeedBodyKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (!error && buf.length > 0) {
             BOOL parsed = NO;
-            BOOL anyPlaying = feedPayloadHasActiveListener(buf, &parsed);
+            BOOL anyPlaying = SGFriendsFeedPayloadHasLiveFriend(buf, &parsed);
+            SGLog(@"listening-activity: Spotify feed bytes=%lu parsed=%d live=%d", (unsigned long)buf.length,
+                  parsed ? 1 : 0, anyPlaying ? 1 : 0);
             if (parsed) SGFriendsActivityUpdateLiveState(anyPlaying);
         }
     }

@@ -701,7 +701,9 @@ static void place(UIView *view, CGRect frame) {
 // Spotify's pulse round the avatar, faster, and it wins over the Friday colors.
 static char kFridayKey, kRingTurnKey;
 static const CGFloat kFridayRing = 1.5;
-static const CFTimeInterval kFridayTurn = 6, kFriendsTurn = 2.8;
+static const CFTimeInterval kFridayTurn = 6, kFriendsTurn = 2.2;
+// The friends' segment, a comet: 2pt (variant B, chosen 4 Dec 2026), a glow round it (the mask's shadow).
+static const CGFloat kFriendsRing = 2, kFriendsGlow = 3;
 
 static BOOL sg_glassShown = YES;
 static UIColor *sg_pageTint;
@@ -831,11 +833,13 @@ static void layoutFriday(UIView *holder, CGSize size) {
         colors.locations = nil;
     }
     if (![previous isEqual:palette] && friends) {
-        // Spotify's green: a bright head with a fading tail, then a gap, turning round the outline.
+        // Spotify's green as a comet: a long tail over half the outline, brightening to a near white head, then a gap.
         UIColor *green = [UIColor colorWithRed:0x1E / 255.0 green:0xD7 / 255.0 blue:0x60 / 255.0 alpha:1];
-        colors.colors = @[(id)[green colorWithAlphaComponent:0].CGColor, (id)[green colorWithAlphaComponent:0].CGColor,
-                          (id)[green colorWithAlphaComponent:0.35].CGColor, (id)green.CGColor, (id)[green colorWithAlphaComponent:0].CGColor];
-        colors.locations = @[@0, @0.6, @0.82, @0.97, @1];
+        UIColor *mint = [UIColor colorWithRed:0x7C / 255.0 green:1 blue:0xA8 / 255.0 alpha:1];
+        UIColor *clear = [green colorWithAlphaComponent:0];
+        colors.colors = @[(id)clear.CGColor, (id)clear.CGColor, (id)[green colorWithAlphaComponent:0.4].CGColor,
+                          (id)green.CGColor, (id)mint.CGColor, (id)UIColor.whiteColor.CGColor, (id)clear.CGColor];
+        colors.locations = @[@0, @0.45, @0.72, @0.88, @0.96, @0.98, @1];
         objc_setAssociatedObject(ring, &kFridayPaletteKey, palette, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } else if (![previous isEqual:palette] && !base) {
         UIColor *pink = [UIColor colorWithRed:1 green:0.36 blue:0.72 alpha:1], *violet = [UIColor colorWithRed:0.62 green:0.36 blue:1 alpha:1];
@@ -867,6 +871,19 @@ static void layoutFriday(UIView *holder, CGSize size) {
         [CATransaction commit];
     }
     CGRect bounds = (CGRect){CGPointZero, size};
+    CAShapeLayer *mask = (CAShapeLayer *)ring.mask;
+    CGFloat width = friends ? kFriendsRing : kFridayRing;
+    if (mask.lineWidth != width) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        mask.lineWidth = width;
+        // The glow is the mask's shadow, outside the stroke: the gradient shows through it, brightest at the head.
+        mask.shadowOpacity = friends ? 0.8 : 0;
+        mask.shadowRadius = kFriendsGlow;
+        mask.shadowOffset = CGSizeZero;
+        ring.frame = CGRectZero;
+        [CATransaction commit];
+    }
     if (!CGRectEqualToRect(ring.frame, bounds)) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
@@ -877,7 +894,7 @@ static void layoutFriday(UIView *holder, CGSize size) {
         colors.position = CGPointMake(size.width / 2, size.height / 2);
         CAShapeLayer *outline = (CAShapeLayer *)ring.mask;
         outline.frame = bounds;
-        CGRect line = CGRectInset(bounds, kFridayRing / 2, kFridayRing / 2);
+        CGRect line = CGRectInset(bounds, width / 2, width / 2);
         outline.path = [UIBezierPath bezierPathWithRoundedRect:line cornerRadius:line.size.height / 2].CGPath;
         [CATransaction commit];
     }

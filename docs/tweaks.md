@@ -651,7 +651,7 @@ Redesigned:
                   settings or the feed failed, and a Profile and settings row that opens the drawer; it stays under a
                   friend's sheet and closes on a tap outside it or when Home leaves the window. The faces of up to two
                   friends listening now, then +N, sit overlapped at the avatar's bottom right, and while any friend is
-                  listening a green segment runs round the pill's outline in place of Spotify's pulse round the avatar
+                  listening a 2pt green comet (a long tail, a near white head, a glow) runs round the pill's outline in place of Spotify's pulse round the avatar
                   (winning over the Friday ring); in Spotify's sheet of a friend, Jam's row is brought down to its button's
                   height where a constraint of the spacer allows it ([diag:friendsheet] logs what sets it), and its chat
                   (the reply field, Go to chat, the reactions, the invite by message) stays off: Spotify's chat does not

@@ -29,16 +29,22 @@ static NSInteger itemCount(UICollectionView *cv) {
     return total;
 }
 
-// The binaries on the stack above the hook (frame 0 is this function, 1 logList, 2 the hook), by image name.
+// The binaries on the stack above the hook, by image name. The mod's own frames at the top (this function, logList and
+// the hook, however many of them the compiler inlined) are passed over by name, not by count; one of the mod's further
+// up is kept, since that is the mod asking.
+static NSString *caller(void) __attribute__((noinline));
 static NSString *caller(void) {
     NSArray<NSString *> *frames = NSThread.callStackSymbols;
     NSMutableArray<NSString *> *images = [NSMutableArray array];
-    for (NSUInteger i = 3; i < frames.count && images.count < 5; i++) {
+    BOOL pastOwn = NO;
+    for (NSUInteger i = 1; i < frames.count && images.count < 5; i++) {
         NSArray<NSString *> *parts = [frames[i] componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
         NSMutableArray<NSString *> *words = [NSMutableArray array];
         for (NSString *p in parts) if (p.length) [words addObject:p];
         if (words.count < 2) continue;
         NSString *image = words[1];
+        if (!pastOwn && [image hasPrefix:@"spotifyglass"]) continue;
+        pastOwn = YES;
         if (![images.lastObject isEqualToString:image]) [images addObject:image];
     }
     return [images componentsJoinedByString:@" < "];
@@ -66,7 +72,8 @@ static void logList(UICollectionView *cv, NSString *what, NSInteger before) {
     if (self.window && isLibraryList(self)) sg_libList = self;
 }
 // Whatever the path (a Swift diffable data source never sends the calls below), a change in what the list holds
-// or shows lands in its layout pass: logged when the items the list knows of or the cells on screen change.
+// or shows lands in its layout pass: logged when the items the list knows of change, or the cells on screen by more
+// than scrolling moves them (a row or two), so plain scrolling doesn't spend the line budget.
 - (void)layoutSubviews {
     %orig;
     if (self != sg_libList || !libraryWatching()) return;
@@ -75,7 +82,9 @@ static void logList(UICollectionView *cv, NSString *what, NSInteger before) {
     NSInteger items = 0;
     for (NSInteger s = 0; s < self.numberOfSections; s++) items += [self numberOfItemsInSection:s];
     NSUInteger cells = self.visibleCells.count;
-    if (items == lastItems && cells == lastCells) return;
+    BOOL cellsJumped = lastCells == NSUIntegerMax || (NSInteger)cells - (NSInteger)lastCells > 2 || (NSInteger)lastCells - (NSInteger)cells > 2;
+    // Against the last line logged, not the last pass: a fall that comes over a few passes still shows.
+    if (items == lastItems && !cellsJumped) return;
     sg_libLines++;
     SGLog(@"[diag:library-reload] layout: items %ld -> %ld, cells on screen %lu -> %lu, offset %.0f", (long)lastItems,
           (long)items, (unsigned long)(lastCells == NSUIntegerMax ? 0 : lastCells), (unsigned long)cells, self.contentOffset.y);

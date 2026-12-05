@@ -1669,10 +1669,14 @@ static void logEdgeViews(UIScrollView *feed, NSInteger variant) {
         if (depth < 4) for (CALayer *sub in layer.sublayers) weakDescribe(sub, depth + 1);
     };
     weakDescribe = describe;
+    // A ScrollEdge view inside one already described had its layers walked with it: named, not walked again.
+    NSHashTable<UIView *> *walked = [NSHashTable weakObjectsHashTable];
     SGForEachView(feed, ^(UIView *v) {
         NSString *name = NSStringFromClass(v.class);
         if (![name containsString:@"ScrollEdge"] || parts.count > 40) return;
         [parts addObject:[NSString stringWithFormat:@"%@ %@ alpha %.2f hidden %d", name, NSStringFromCGRect(SGFrameIn(v, window)), v.alpha, v.hidden]];
+        for (UIView *up = v.superview; up; up = up.superview) if ([walked containsObject:up]) return;
+        [walked addObject:v];
         describe(v.layer, 1);
     });
     UIViewController *owner = nil;
@@ -1687,12 +1691,9 @@ static void logEdgeViews(UIScrollView *feed, NSInteger variant) {
     if (@available(iOS 26.0, *)) edgeHidden = feed.topEdgeEffect.hidden;
     SGLog(@"[diag:home-top-blur] band test %ld: header %@, container %@, offset %.1f, edge hidden %d", (long)variant,
           NSStringFromCGRect(header), NSStringFromCGRect(below), feed.contentOffset.y + feed.adjustedContentInset.top, edgeHidden);
-    // In lines of a few parts: the system log cuts a long line.
-    for (NSUInteger i = 0; i < parts.count; i += 4) {
-        NSArray<NSString *> *chunk = [parts subarrayWithRange:NSMakeRange(i, MIN((NSUInteger)4, parts.count - i))];
-        SGLog(@"[diag:home-top-blur] band test %ld layers %lu: %@", (long)variant, (unsigned long)i / 4,
-              [chunk componentsJoinedByString:@" | "]);
-    }
+    // Split under the system log's size cap: a layer with gradient stops runs to a few hundred characters.
+    SGLogLong([NSString stringWithFormat:@"[diag:home-top-blur] band test %ld layers", (long)variant],
+              [parts componentsJoinedByString:@"\n"]);
 }
 
 static void shapeEdge(UIScrollView *feed) {

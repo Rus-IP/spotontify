@@ -77,9 +77,14 @@ static void shareBugMarks(void) {
     });
 }
 
-// The Bug mark page on screen, for Share and Reset to come and go: it sits in a navigation controller, which the top
-// presented controller never is (review, 5 Dec 2026).
-static __weak SGModPage *sg_bugMarkPage;
+// The Bug mark pages alive, for Share and Reset to come and go on each: a page sits in a navigation controller, which
+// the top presented controller never is, and one can be open in Mod Settings while the flag's sheet shows another, the
+// one under it getting no appearance call when the sheet goes (review, 5 Dec 2026).
+static NSHashTable<SGModPage *> *sg_bugMarkPages;
+
+static void refreshBugMarkPages(void) {
+    for (SGModPage *page in sg_bugMarkPages.allObjects) [page refreshVisibility];
+}
 
 static void confirmResetBugMarks(void) {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Reset bug marks?"
@@ -87,7 +92,7 @@ static void confirmResetBugMarks(void) {
                                                            preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         // Share and Reset go once there is nothing left to share or delete.
-        SGBugMarkReset(^(NSUInteger files) { [sg_bugMarkPage refreshVisibility]; });
+        SGBugMarkReset(^(NSUInteger files) { refreshBugMarkPages(); });
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [SGTopController() presentViewController:alert animated:YES completion:nil];
@@ -101,7 +106,7 @@ static UIViewController *bugMarkPage(void) {
     mark.changed = ^(BOOL on) {
         SGBugMarkApply(on);
         // Off deletes the marks' files on the marks' file queue; Share and Reset go once that is done.
-        if (!on) SGBugMarkAfterFileWork(^{ [sg_bugMarkPage refreshVisibility]; });
+        if (!on) SGBugMarkAfterFileWork(^{ refreshBugMarkPages(); });
     };
     SGModRow *share = withSymbol(SGActionRow(@"Share bug marks", @"One zip of the screenshots, view trees and logs of the marks made since Bug mark went on (the last 20). Song names can show.",
                                              ^{ shareBugMarks(); }), @"photo.on.rectangle");
@@ -113,7 +118,8 @@ static UIViewController *bugMarkPage(void) {
     reset.color = SGRed();
     reset.visible = ^BOOL { return SGBugMarkHasMarks(); };
     SGModPage *page = [[SGModPage alloc] initWithTitle:@"Bug mark" intro:nil sections:@[SGSection(nil, @[mark, share, reset])] footer:nil];
-    sg_bugMarkPage = page;
+    if (!sg_bugMarkPages) sg_bugMarkPages = [NSHashTable weakObjectsHashTable];
+    [sg_bugMarkPages addObject:page];
     return page;
 }
 
@@ -122,7 +128,9 @@ static UIViewController *bugMarkPage(void) {
 void SGBugMarkShowSettings(void) {
     UIViewController *top = SGTopController();
     if (!top) return;
-    if ([top isKindOfClass:UINavigationController.class] && [((UINavigationController *)top).viewControllers.firstObject isEqual:sg_bugMarkPage]) return;
+    // Not over an alert (the mark's comment, a reset's question), and not a second page while one is on screen.
+    if ([top isKindOfClass:UIAlertController.class]) return;
+    for (SGModPage *shown in sg_bugMarkPages.allObjects) if (shown.viewIfLoaded.window) return;
     UIViewController *page = bugMarkPage();
     __weak UIViewController *weakPage = page;
     page.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone

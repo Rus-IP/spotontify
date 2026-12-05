@@ -276,8 +276,24 @@ static void logContext(SPTPlayerState *state, NSString *context, NSDictionary *m
 
 // The strip's link: the page the track plays from and its name, or neither when it plays from no page (a search,
 // the queue) or the page has no name to show.
+// Where the track comes from among the player's tracks: the page's own list, a hand queue ("queue") or autoplay
+// after the page's last track ("autoplay", or autoplay.is_autoplay in its metadata); read as SleepTimer.m reads it.
+static NSString *providerOf(SPTPlayerTrack *track) {
+    NSString *provider = [track respondsToSelector:@selector(provider)] ? track.provider : nil;
+    if ([track.metadata[@"autoplay.is_autoplay"] isEqual:@"true"]) return @"autoplay";
+    return [provider isKindOfClass:NSString.class] ? provider : nil;
+}
+
 static void contextOf(SPTPlayerState *state, SPTPlayerTrack *track, NSString **uri, NSString **name) {
     NSString *context = SGURIString(state.contextURI);
+    // A track autoplay picked once the album ran out, or one queued by hand, is not the page's: the player still
+    // names the album as the context (B3, mark 3 of 5 Dec 20:47: "Recommended songs play, the link is still the
+    // album"), so the strip links to nothing then, as it does for a track played from no page.
+    NSString *provider = providerOf(track);
+    if ([provider isEqualToString:@"autoplay"] || [provider isEqualToString:@"queue"]) {
+        logContext(state, [context stringByAppendingFormat:@" (%@)", provider], nil, nil);
+        return;
+    }
     NSDictionary *meta = [state respondsToSelector:@selector(contextMetadata)] ? state.contextMetadata : nil;
     id described = meta[@"context_description"];
     NSString *title = [described isKindOfClass:NSString.class] ? described : nil;
@@ -559,8 +575,8 @@ static void tick(void) API_AVAILABLE(ios(17.0)) {
         contextOf(state, track, &contextURI, &contextName);
         // What the strip shows, logged when it moves, so the log says how long a tap or a new track took to reach it.
         static NSString *told;
-        NSString *now = [NSString stringWithFormat:@"repeat %ld, liked %@, %@ (%@) from context %@", (long)repeatMode,
-                         liked ? liked.stringValue : @"unknown", contextName ?: @"no link", contextURI ?: @"-", SGURIString(state.contextURI)];
+        NSString *now = [NSString stringWithFormat:@"repeat %ld, liked %@, %@ (%@) from context %@, provider %@", (long)repeatMode,
+                         liked ? liked.stringValue : @"unknown", contextName ?: @"no link", contextURI ?: @"-", SGURIString(state.contextURI), providerOf(track) ?: @"-"];
         if (![now isEqualToString:told]) {
             told = now;
             SGLog(@"live activity: strip shows %@", now);

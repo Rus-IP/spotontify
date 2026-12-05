@@ -368,6 +368,7 @@ static id ivarNamed(id object, const char *name) {
 }
 
 static void backCompactSnapshots(id transition) {
+    if (!SGBelowiOS26()) return;
     backWithGlass(ivarNamed(transition, "npbSnapshotView"), ivarNamed(transition, "npbView"), @"bar", NO);
     backWithGlass(ivarNamed(transition, "tabBarSnapshotView"), ivarNamed(transition, "tabBarView"), @"tab bar", YES);
 }

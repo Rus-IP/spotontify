@@ -28,6 +28,10 @@
 #import "Redesigned/NowPlayingBar/NowPlayingBar.h"
 #import "Player.h"
 #import "Core/SGLegacyGlass.h"
+#import "Redesigned/Player/Morph/SGRMorphSpec.h"
+#import "Redesigned/Player/Morph/SGRMorphStage.h"
+#import "Redesigned/Player/Morph/SGRMorphAnimator.h"
+#import <objc/runtime.h>
 
 extern BOOL SGRLegacyTabBarMinimized(void);
 
@@ -559,7 +563,33 @@ static id ivarOf(id object, const char *name) {
     return ivar ? object_getIvar(object, ivar) : nil;
 }
 
+static BOOL hasObjectIvarOf(id object, const char *name) {
+    if (!object || !name) return NO;
+    Class cls = object_getClass(object);
+    Ivar ivar = class_getInstanceVariable(cls, name);
+    if (!ivar) return NO;
+    ptrdiff_t offset = ivar_getOffset(ivar);
+    if (offset < 0 || (size_t)offset + sizeof(id) > class_getInstanceSize(cls)) return NO;
+    const char *type = ivar_getTypeEncoding(ivar);
+    return !type || !*type || type[0] == '@';
+}
+
+static BOOL setStrongIvarOf(id object, const char *name, id value) {
+    if (!object || !name) return NO;
+    Class cls = object_getClass(object);
+    Ivar ivar = class_getInstanceVariable(cls, name);
+    if (!ivar) return NO;
+    ptrdiff_t offset = ivar_getOffset(ivar);
+    if (offset < 0 || (size_t)offset + sizeof(id) > class_getInstanceSize(cls)) return NO;
+    const char *type = ivar_getTypeEncoding(ivar);
+    if (type && *type && type[0] != '@') return NO;
+    __strong id *slot = (__strong id *)(void *)((char *)(__bridge void *)object + offset);
+    *slot = value;
+    return YES;
+}
+
 static char kFollowerKey;
+static char kMorphAnimatorKey;
 
 // A CGRect a Swift object keeps, read at its ivar's offset; CGRectNull without that ivar, or when it cannot be a CGRect
 // (an Objective-C type other than one, or too little room in the object), and the class's ivars are then logged once.
@@ -621,14 +651,196 @@ static void followTransition(id transition, id<UIViewControllerContextTransition
     if (logged++ < 3) SGLog(@"player morph: follows CompactOverlayTransition (%@)", to.isBeingPresented ? @"open" : @"close");
 }
 
+static void prepareForCompactReuse(id transition, id<UIViewControllerContextTransitioning> context) {
+    SGRMorphAnimator *prev = objc_getAssociatedObject(transition, &kMorphAnimatorKey);
+    if (prev && !prev.finalized && prev.transitionContext != context) {
+        [prev invalidateForReuse];
+        objc_setAssociatedObject(transition, &kMorphAnimatorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+static void restoreAbortTakeover(UIView *blocking, UIViewPropertyAnimator *origAnimator) {
+    if (blocking) {
+        blocking.hidden = NO;
+        blocking.alpha = 1.0;
+    }
+    if (origAnimator.state == UIViewAnimatingStateStopped) {
+        [origAnimator finishAnimationAtPosition:UIViewAnimatingPositionEnd];
+    }
+}
+
+static void takeOverCompactTransition(id transition, id<UIViewControllerContextTransitioning> context, BOOL interactive) {
+    if (SGRReduceMotion() || !context) return;
+    UIView *container = context.containerView;
+    if (!container || container.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassRegular) return;
+    if (!hasObjectIvarOf(transition, "animator") || !hasObjectIvarOf(transition, "overlayView")) return;
+
+    id rawOrig = ivarOf(transition, "animator");
+    SGRMorphAnimator *prev = objc_getAssociatedObject(transition, &kMorphAnimatorKey);
+    if (prev && !prev.finalized && rawOrig == prev) return;
+
+    SGRNowPlayingBarPlumpReset();
+    CGRect card = SGRNowPlayingCardFrameIn(container, NULL);
+    if (CGRectIsNull(card) || CGRectIsEmpty(card)) return;
+
+    if (prev) {
+        [prev invalidateForReuse];
+        objc_setAssociatedObject(transition, &kMorphAnimatorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    UIViewController *to = [context viewControllerForKey:UITransitionContextToViewControllerKey];
+    BOOL presenting = to.isBeingPresented;
+    UIView *overlay = ivarOf(transition, "overlayView")
+        ?: (presenting ? [context viewForKey:UITransitionContextToViewKey]
+                       : [context viewForKey:UITransitionContextFromViewKey]);
+    if (!overlay || overlay.superview != container) return;
+
+    UIView *barSnapshot = ivarOf(transition, "npbSnapshotView");
+    UIView *barSource = ivarOf(transition, "npbView");
+    UIView *tabStandIn = ivarOf(transition, "tabBarSnapshotView");
+    UIView *blocking = ivarOf(transition, "blockingContentView");
+
+    UIViewPropertyAnimator *origAnimator = ([rawOrig isKindOfClass:UIViewPropertyAnimator.class] &&
+                                            ![rawOrig isKindOfClass:SGRMorphAnimator.class])
+        ? (UIViewPropertyAnimator *)rawOrig
+        : nil;
+    if (origAnimator.state == UIViewAnimatingStateActive) {
+        [origAnimator stopAnimation:NO];
+    }
+
+    [overlay.layer removeAllAnimations];
+    [barSnapshot.layer removeAllAnimations];
+    [tabStandIn.layer removeAllAnimations];
+    [blocking.layer removeAllAnimations];
+
+    overlay.transform = CGAffineTransformIdentity;
+    if (barSnapshot) {
+        barSnapshot.alpha = 1.0;
+        barSnapshot.hidden = NO;
+        barSnapshot.transform = CGAffineTransformIdentity;
+    }
+    if (tabStandIn) {
+        tabStandIn.alpha = 0.0;
+        tabStandIn.hidden = YES;
+        SGRTabBarStandInDropped(tabStandIn);
+    }
+    if (blocking) {
+        blocking.alpha = 0.0;
+        blocking.hidden = YES;
+    }
+
+    SGRMorphStage *stage = [[SGRMorphStage alloc] initWithContainer:container
+                                                            overlay:overlay
+                                                        barSnapshot:barSnapshot
+                                                          barSource:barSource
+                                                         presenting:presenting];
+    if (!stage) {
+        restoreAbortTakeover(blocking, origAnimator);
+        return;
+    }
+
+    SGRMorphAnimator *morphAnimator = [[SGRMorphAnimator alloc] initWithStage:stage
+                                                                   presenting:presenting
+                                                             originalAnimator:origAnimator
+                                                            transitionContext:context];
+    if (!setStrongIvarOf(transition, "animator", morphAnimator)) {
+        [stage tearDownCompleted:NO presenting:presenting];
+        restoreAbortTakeover(blocking, origAnimator);
+        return;
+    }
+    objc_setAssociatedObject(transition, &kMorphAnimatorKey, morphAnimator, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    if (interactive) {
+        if (presenting) {
+            [morphAnimator startAutoOpenInteractive];
+        } else {
+            [morphAnimator pauseAnimation];
+        }
+    } else {
+        [morphAnimator startAnimation];
+    }
+
+    SGLog(@"[diag:morph] takeover pres=%d inter=%d autoOpen=%d ovFrame=%@ ovAlpha=%.2f",
+          presenting, interactive, (presenting && interactive), NSStringFromCGRect(overlay.frame), overlay.alpha);
+
+    static NSUInteger logged;
+    if (logged++ < 3) {
+        SGLog(@"player morph: took over CompactOverlayTransition (%@, %@)",
+              presenting ? @"open" : @"close",
+              interactive ? @"interactive" : @"tap");
+    }
+}
+
+static void diagDumpCompactTransitionOnce(id transition) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Class cls = object_getClass(transition);
+        unsigned int ivarCount = 0;
+        Ivar *ivars = class_copyIvarList(cls, &ivarCount);
+        NSMutableArray<NSString *> *ivarNames = [NSMutableArray array];
+        for (unsigned int i = 0; i < ivarCount; i++) {
+            [ivarNames addObject:[NSString stringWithFormat:@"%s(%s)", ivar_getName(ivars[i]), ivar_getTypeEncoding(ivars[i]) ?: "?"]];
+        }
+        free(ivars);
+        unsigned int methCount = 0;
+        Method *meths = class_copyMethodList(cls, &methCount);
+        NSMutableArray<NSString *> *methNames = [NSMutableArray array];
+        for (unsigned int i = 0; i < methCount; i++) {
+            [methNames addObject:NSStringFromSelector(method_getName(meths[i]))];
+        }
+        free(meths);
+        SGLog(@"[diag:morph] CompactOverlayTransition ivars=[%@] methods=[%@]",
+              [ivarNames componentsJoinedByString:@", "], [methNames componentsJoinedByString:@", "]);
+    });
+}
+
+static UIView *diagOverlayFromContext(id transition, id<UIViewControllerContextTransitioning> context, BOOL *outPresenting) {
+    UIViewController *to = [context viewControllerForKey:UITransitionContextToViewControllerKey];
+    BOOL presenting = to.isBeingPresented;
+    if (outPresenting) *outPresenting = presenting;
+    return ivarOf(transition, "overlayView")
+        ?: (presenting ? [context viewForKey:UITransitionContextToViewKey]
+                       : [context viewForKey:UITransitionContextFromViewKey]);
+}
+
 %hook _TtC19MainUI_TabBarUIImpl24CompactOverlayTransition
 - (void)animateTransition:(id<UIViewControllerContextTransitioning>)context {
+    BOOL diagPres = NO;
+    UIView *diagOv = nil;
+    if (!SGBelowiOS26()) {
+        diagDumpCompactTransitionOnce(self);
+        diagOv = diagOverlayFromContext(self, context, &diagPres);
+        SGRMorphDiagLogPhase([NSString stringWithFormat:@"animate PRE-orig pres=%d", diagPres], diagOv);
+        prepareForCompactReuse(self, context);
+        SGRNowPlayingBarPlumpReset();
+    }
     %orig;
-    followTransition(self, context);
+    if (!SGBelowiOS26()) {
+        SGRMorphDiagLogPhase([NSString stringWithFormat:@"animate POST-orig pres=%d", diagPres],
+                             diagOverlayFromContext(self, context, NULL) ?: diagOv);
+        takeOverCompactTransition(self, context, NO);
+    } else {
+        followTransition(self, context);
+    }
 }
 - (void)startInteractiveTransition:(id<UIViewControllerContextTransitioning>)context {
+    BOOL diagPres = NO;
+    UIView *diagOv = nil;
+    if (!SGBelowiOS26()) {
+        diagDumpCompactTransitionOnce(self);
+        diagOv = diagOverlayFromContext(self, context, &diagPres);
+        SGRMorphDiagLogPhase([NSString stringWithFormat:@"startInter PRE-orig pres=%d", diagPres], diagOv);
+        prepareForCompactReuse(self, context);
+        SGRNowPlayingBarPlumpReset();
+    }
     %orig;
-    followTransition(self, context);
+    if (!SGBelowiOS26()) {
+        SGRMorphDiagLogPhase([NSString stringWithFormat:@"startInter POST-orig pres=%d", diagPres],
+                             diagOverlayFromContext(self, context, NULL) ?: diagOv);
+        takeOverCompactTransition(self, context, YES);
+    } else {
+        followTransition(self, context);
+    }
 }
 %end
 

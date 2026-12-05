@@ -36,4 +36,6 @@ extern NSNotificationName const SGRFluidSettingsDidChangeNotification;
 // The part of the layer on screen, in its own coordinates: the copies turn about points in it and the
 // shade darkens its bottom, whatever the layer bleeds past it. The whole layer while empty.
 @property (nonatomic) CGRect visibleRect;
+// Synchronously copies blurred contents, opacity, transform, and elapsed turn state from `source`, holding motion still.
+- (void)copyVisualStateFrom:(SGRFluidLayer *)source;
 @end

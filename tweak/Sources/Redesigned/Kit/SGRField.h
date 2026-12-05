@@ -36,6 +36,8 @@
 @property (nonatomic) CGFloat backdropHeight;
 // SGRNeutralField until a color arrives.
 @property (nonatomic, readonly) UIColor *fieldColor;
+// YES once the colors read from an artwork are in (a provisional color is not); copied by copyVisualStateFrom:.
+@property (nonatomic, readonly, getter=isArtworkRead) BOOL artworkRead;
 
 // The color from the artwork's main color rather than its bottom edge (SGRPaletteRequest's mainColor): a
 // playlist, album or artist page, whose cover dissolves into the field. The player keeps the edge, where its
@@ -59,6 +61,8 @@
 // veil on top; nothing once the page has been shown, so a page coming back is never held again.
 - (void)holdPage:(UIView *)page;
 - (void)showPage;
+// Synchronously copies the rendered layers and visual state from `source`, holding motion still.
+- (void)copyVisualStateFrom:(SGRArtworkField *)source;
 @end
 
 // How long a page waits for its artwork before it is shown anyway. The Music app shows something at once

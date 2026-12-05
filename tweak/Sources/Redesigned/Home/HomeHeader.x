@@ -1486,9 +1486,13 @@ static void gateTopEdge(UIScrollView *feed) {
             static NSUInteger logged;
             if (logged++ < 6) SGLog(@"[diag:home-top-blur] top edge %@ at %.1f", on ? @"on" : @"off", scrolled);
         }
-        static BOOL edgeLogged;
-        if (on && !edgeLogged) {
-            edgeLogged = YES;
+        // Again whenever the band's line has moved since it was last told: a launch showed 117 and a later one the line
+        // at 97 with nothing said (A7, 5 Dec, mark 7).
+        static CGFloat edgeTop = -1;
+        static NSUInteger edgeLogs;
+        if (on && fabs(feed.safeAreaInsets.top - edgeTop) > 0.5 && edgeLogs < 6) {
+            edgeTop = feed.safeAreaInsets.top;
+            edgeLogs++;
             logEdge(feed);
         }
     }
@@ -1624,15 +1628,15 @@ static BOOL keepTitle(void) {
     return state == 1;
 }
 
-// [diag:home-top-blur] Where the band ends, once, the first time it shows: UIKit draws the hard edge to the feed's
+// [diag:home-top-blur] Where the band ends, when it shows and whenever that has moved since: UIKit draws the hard edge to the feed's
 // safe-area top (marks 72-73: blur layers 428x97 and the hairline at 96.67 with a safe area of 97), so the line reads
 // the safe area, the inset and the page's extra safe area that put the band 20pt under the pills (bandRoom).
 static void logEdge(UIScrollView *feed) {
     UIViewController *owner = nil;
     for (UIResponder *r = feed.nextResponder; r && !owner; r = r.nextResponder)
         if ([r isKindOfClass:UIViewController.class]) owner = (UIViewController *)r;
-    SGLog(@"[diag:home-top-blur] band ends at %.1f: feed safe %@ inset %@ adjusted %@, page %@ additional safe %@",
-          feed.safeAreaInsets.top, NSStringFromUIEdgeInsets(feed.safeAreaInsets), NSStringFromUIEdgeInsets(feed.contentInset),
+    SGLog(@"[diag:home-top-blur] band ends at %.1f (title kept %d): feed safe %@ inset %@ adjusted %@, page %@ additional safe %@",
+          feed.safeAreaInsets.top, keepTitle(), NSStringFromUIEdgeInsets(feed.safeAreaInsets), NSStringFromUIEdgeInsets(feed.contentInset),
           NSStringFromUIEdgeInsets(feed.adjustedContentInset), owner ? NSStringFromClass(owner.class) : @"none",
           owner ? NSStringFromUIEdgeInsets(owner.additionalSafeAreaInsets) : @"-");
 }

@@ -869,7 +869,7 @@ void SGSetLiveActivityEnabled(BOOL on) {
             for (NSString *name in @[UIApplicationDidEnterBackgroundNotification, UIApplicationWillEnterForegroundNotification,
                                      UIApplicationDidBecomeActiveNotification]) {
                 [center addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
-                    logLife([note.name stringByReplacingOccurrencesOfString:@"UIApplication" withString:@""], SGKaraokePlayer().state.isPaused);
+                    logLife([note.name stringByReplacingOccurrencesOfString:@"UIApplication" withString:@""], ((id<SPTPlayer>)SGKaraokePlayer()).state.isPaused);
                 }];
             }
         });

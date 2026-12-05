@@ -368,6 +368,10 @@ static NSString *listPrint(UIScrollView *list) {
     });
 }
 
+- (BOOL)holding {
+    return _veil != nil;
+}
+
 - (void)drawSkeletonFor:(NSString *)key draw:(void (^)(SGRSkeleton *skeleton))draw {
     if (!draw || !_veil || (_skeleton.drawn && [key isEqualToString:_skeletonKey])) return;
     if (!_skeleton) {

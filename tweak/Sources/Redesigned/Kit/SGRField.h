@@ -70,6 +70,8 @@
 // changed since the last drawing; `draw` gets it at the veil's size, in the page's coordinates. Called from the
 // page's own pass.
 - (void)drawSkeletonFor:(NSString *)key draw:(void (^)(SGRSkeleton *skeleton))draw;
+// Whether a page is held now, so a page's pass does no skeleton work once it has been shown.
+@property (nonatomic, readonly) BOOL holding;
 @end
 
 // How long a page waits for its artwork before it is shown anyway. The Music app shows something at once

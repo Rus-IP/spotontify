@@ -142,6 +142,7 @@ void SGRAlbumHoldPage(UIView *page, UIView *header) {
 static const CGFloat kSkeletonRow = 56, kRowLow = 40, kRowHigh = 90;
 
 void SGRAlbumDrawSkeleton(UIView *page, UIView *header, SGRHeaderInfo *info, CGFloat pictureBottom) {
+    if (!fieldOn(page).holding) return;
     if (!info.window || info.bounds.size.width < 1 || [info contentHeightForWidth:info.bounds.size.width] <= 0) return;
     CGFloat rowTop = CGRectGetMaxY([header convertRect:header.bounds toView:page]), rowHeight = kSkeletonRow;
     CGFloat firstRow = CGFLOAT_MAX;

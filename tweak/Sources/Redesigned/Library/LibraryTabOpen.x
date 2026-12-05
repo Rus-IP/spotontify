@@ -32,6 +32,8 @@ static __weak UICollectionView *sg_held;
 static CFTimeInterval sg_heldAt, sg_skeletonAt;
 static NSInteger sg_firstCount;
 static UIView *sg_skeleton;
+// Moves on with every hold and reveal, so a reveal scheduled for one hold never acts on, or blocks, another.
+static NSUInteger sg_holdTurn;
 
 void SGRLibraryTabOpening(NSString *uri) {
     if (![uri isEqualToString:@"spotify:playlists"] && ![uri isEqualToString:@"spotify:playlists:by-you"]) return;
@@ -46,6 +48,7 @@ static NSInteger itemsIn(UICollectionView *list) {
 }
 
 static void reveal(NSString *why) {
+    sg_holdTurn++;
     UICollectionView *list = sg_held;
     sg_held = nil;
     UIView *skeleton = sg_skeleton;
@@ -74,13 +77,12 @@ static void revealWhenAllowed(NSString *why) {
         reveal(why);
         return;
     }
-    static BOOL waiting;
-    if (waiting) return;
-    waiting = YES;
-    __weak UICollectionView *list = sg_held;
+    static NSUInteger scheduledFor = NSUIntegerMax;
+    if (scheduledFor == sg_holdTurn) return;
+    scheduledFor = sg_holdTurn;
+    NSUInteger turn = sg_holdTurn;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        waiting = NO;
-        if (sg_held && sg_held == list) reveal(why);
+        if (sg_held && sg_holdTurn == turn) reveal(why);
     });
 }
 
@@ -92,17 +94,26 @@ static UIView *bar(CGRect frame, UIColor *color) {
     return view;
 }
 
-// The rows the held list would show, in its own geometry: taken from a row it holds (the whole library's, out of
-// sight), else Spotify's 80pt. A list of cards (the grid) gets none: the rows would not be its shape.
+// The rows the held list would show, in its own geometry: the height most of the cells it holds have (the whole
+// library's, out of sight; the sort row above them is one cell of another height), else Spotify's 80pt. A list of
+// cards (the grid) gets none: the rows would not be its shape.
 static void showSkeleton(void) {
     UICollectionView *list = sg_held;
     if (!list.window || sg_skeleton) return;
     CGFloat rowHeight = 80;
-    UICollectionViewCell *sample = list.visibleCells.firstObject;
-    if (sample) {
-        rowHeight = sample.bounds.size.height;
-        if (rowHeight < 70 || rowHeight > 90 || sample.bounds.size.width < list.bounds.size.width * 0.8) {
-            SGLog(@"redesign library: no skeleton for cells of %@", NSStringFromCGSize(sample.bounds.size));
+    NSCountedSet<NSNumber *> *heights = [NSCountedSet set];
+    NSUInteger wide = 0;
+    for (UICollectionViewCell *cell in list.visibleCells) {
+        [heights addObject:@(round(cell.bounds.size.height))];
+        if (cell.bounds.size.width >= list.bounds.size.width * 0.8) wide++;
+    }
+    NSNumber *most = nil;
+    for (NSNumber *height in heights) if (!most || [heights countForObject:height] > [heights countForObject:most]) most = height;
+    if (most) {
+        rowHeight = most.doubleValue;
+        if (rowHeight < 70 || rowHeight > 90 || wide * 2 < list.visibleCells.count) {
+            SGLog(@"redesign library: no skeleton for cells mostly %.0f tall, %lu of %lu full width", rowHeight,
+                  (unsigned long)wide, (unsigned long)list.visibleCells.count);
             return;
         }
     }
@@ -148,17 +159,19 @@ static void showSkeleton(void) {
 
 static void hold(UICollectionView *list) {
     if (sg_held) reveal(@"another list held");
+    sg_holdTurn++;
+    NSUInteger turn = sg_holdTurn;
     sg_tappedAt = -1;
     sg_held = list;
     sg_heldAt = CACurrentMediaTime();
     sg_firstCount = -1;
     list.alpha = 0;
-    __weak UICollectionView *weakList = list;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kSkeletonAfter * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (sg_held && sg_held == weakList) showSkeleton();
+        if (sg_held && sg_holdTurn == turn) showSkeleton();
     });
+    // Also where the list came already filtered, or the filter keeps every item: the count never moves.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kSafetyNet * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (sg_held && sg_held == weakList) reveal([NSString stringWithFormat:@"by the safety net, the set never changed from %ld", (long)sg_firstCount]);
+        if (sg_held && sg_holdTurn == turn) reveal([NSString stringWithFormat:@"by the safety net, the set never changed from %ld", (long)sg_firstCount]);
     });
 }
 
@@ -177,9 +190,10 @@ static void hold(UICollectionView *list) {
     %orig;
     if (self != sg_held) return;
     NSInteger items = itemsIn(self);
-    if (items <= 0) return;
+    // The first set is the first with anything in it (the list starts empty); after it, a filter that leaves nothing
+    // is a change like any other.
     if (sg_firstCount < 0) {
-        sg_firstCount = items;
+        if (items > 0) sg_firstCount = items;
         return;
     }
     if (items != sg_firstCount) revealWhenAllowed([NSString stringWithFormat:@"the set went %ld -> %ld", (long)sg_firstCount, (long)items]);

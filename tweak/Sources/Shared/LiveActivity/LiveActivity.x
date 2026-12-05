@@ -226,14 +226,21 @@ static NSNumber *likedState(SPTPlayerTrack *track) API_AVAILABLE(ios(17.0)) {
 static id askObject(id object, NSString *name) {
     SEL selector = NSSelectorFromString(name);
     if (!object || ![object respondsToSelector:selector]) return nil;
+    // Only a method that returns an object: a scalar read as one would be retained as garbage.
+    Method method = class_getInstanceMethod([object class], selector);
+    char type[8] = {0};
+    if (!method) return nil;
+    method_getReturnType(method, type, sizeof type);
+    if (type[0] != '@') return nil;
     return ((id (*)(id, SEL))objc_msgSend)(object, selector);
 }
 
 static void logContext(SPTPlayerState *state, NSString *context, NSDictionary *meta, NSString *title) {
     static NSString *logged;
     static NSUInteger count;
-    if ([logged isEqualToString:context] || count >= 12) return;
-    logged = [context copy];
+    NSString *key = context ?: @"";
+    if ([logged isEqualToString:key] || count >= 12) return;
+    logged = [key copy];
     count++;
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
     for (id key in meta) {

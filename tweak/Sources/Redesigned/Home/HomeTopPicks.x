@@ -440,6 +440,13 @@ static void dropLarge(UICollectionView *shelf) {
         }
         sg_topFeed = nil;
     }
+    // [diag:home-top] Each shelf's answer, a few times a launch: which one above the top so far became it, and why one did not.
+    static NSUInteger answers;
+    if (answers < 12 && index < sg_topIndex) {
+        answers++;
+        SGLog(@"[diag:home-top] shelf at %ld \"%@\" (%@): %@", (long)index, identity ?: @"?", onScreen ? @"heading" : @"model",
+              candidate ? @"the top now" : SGRHomeShelfHidden(identity) ? @"switched off" : [NSString stringWithFormat:@"not Cards from \"%@\"", from]);
+    }
     if (candidate && index < sg_topIndex) sg_topIndex = index;
     else if (!candidate && index == sg_topIndex) topLost((UICollectionView *)list);
     BOOL large = index == sg_topIndex, was = objc_getAssociatedObject(layout, &kLargeKey) != nil;

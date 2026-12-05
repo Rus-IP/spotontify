@@ -1089,6 +1089,9 @@ static void sampleFridayAccent(UIImage *image, NSUInteger priority) {
 
 void SGRHomeSetPageTint(UIColor *color) {
     if (color == sg_pageTint || [color isEqual:sg_pageTint]) return;
+    // [diag:home-top] The page's color set or gone, a few times a launch (A1, 5 Dec: Home came up black).
+    static NSUInteger told;
+    if (told++ < 10) SGLog(@"[diag:home-top] page color %@, tint view %@", color ? @"set" : @"gone", sg_tintView ? @"on the page" : @"none yet");
     sg_pageTint = color;
     if (sg_tintView) paintTint(sg_tintView, YES);
     if (legacyFridayEvidence() && !sg_fridayAccent) repaintFridayRing();

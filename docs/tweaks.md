@@ -943,7 +943,10 @@ that goes on across launches, keeps a screenshot, the visible views and the app'
 process, as tab-separated system log lines the log triage reads) as `mark-N.jpg`, `mark-N.txt` and `mark-N.log` in
 `Caches/Vitrine/Launch` (the last 20 marks), taps the Taptic Engine and shows "Mark N" for a moment. The screenshot is
 drawn in the screen's own format (an opaque standard-range one came out black on a P3 screen), and the button's window
-is left out of it and of the tree. The
+is left out of it and of the tree. The system's log store does not always reach the mark (some marks read nothing, some
+only lines minutes old), so while Bug mark is on the mod keeps its own last lines in memory (`SGLogKeepRecent`,
+`Core/SGLog.h`) and the log gets those after the store's newest; its last line, also logged, is
+`[diag:mark] log read: …` with what the store gave, the window, and how many lines came from memory. The
 tree is the views on screen only, a line each. The "Mark N" toast stays a few seconds with a Comment button: what is typed is kept as `mark-N.comment.txt` and logged as `[diag:mark] N comment: …`, and the triage on the Mac writes it into the log folder's `index.md`. Share bug marks sends one zip, `vitrine-marks-<date-time>.zip`, holding
 a folder of that name with the files. Switching Bug mark off deletes them, and so does Reset bug marks (red, below Share, with a confirmation), which also deletes the zips shares left; the numbers go on. The log triage on the Mac cuts the shared log at these lines. Off, no window is made.
 

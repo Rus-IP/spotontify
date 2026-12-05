@@ -268,22 +268,31 @@ static UIWindow *markedWindow(UIWindowScene *scene) {
 // "level<TAB>HH:mm:ss.SSS<TAB>Spotify(sender)<TAB>text". The mod's own lines keep their [spotifyglass] tag, so the
 // triage finds the mark's line in it and cuts around it. The system lets an app read only its own launch. Slow:
 // never on the main thread.
+//
+// The store does not always reach the mark: of the marks of 4 and 5 Dec 2026, 21, 24, 28, 29 and 39 read nothing at
+// all, 22's newest line was 5 minutes before it, 23's 13, and 36's older than the mark before it. So the mod's own
+// lines kept in memory while Bug mark is on (Core/SGLog.h) follow the store's newest, and the last line says what was
+// read; a mark's log always holds the mod's lines up to the mark and its own line.
 static NSString *markLog(NSDate *until, NSTimeInterval seconds, NSUInteger limit) {
-    NSError *error = nil;
-    OSLogStore *store = [OSLogStore storeWithScope:OSLogStoreCurrentProcessIdentifier error:&error];
-    if (!store) return [NSString stringWithFormat:@"(no log: %@)\n", error.localizedDescription ?: @"no store"];
-    OSLogPosition *from = [store positionWithDate:[until dateByAddingTimeInterval:-seconds]];
-    // FLEX builds dump the screen's views into the log, page after page; the mark keeps its own tree.
-    NSPredicate *lines = [NSPredicate predicateWithFormat:@"NOT composedMessage BEGINSWITH '[spotifyglass] screen dump'"];
+    NSDate *since = [until dateByAddingTimeInterval:-seconds];
     NSDateFormatter *clock = [NSDateFormatter new];
     clock.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
     clock.dateFormat = @"HH:mm:ss.SSS";
     NSString *process = NSProcessInfo.processInfo.processName;
+    NSString *(^line)(NSString *, NSDate *, NSString *, NSString *) = ^(NSString *level, NSDate *date, NSString *sender, NSString *text) {
+        text = [[text stringByReplacingOccurrencesOfString:@"\n" withString:@" "] stringByReplacingOccurrencesOfString:@"\t" withString:@" "];
+        return [NSString stringWithFormat:@"%@\t%@\t%@(%@)\t%@", level, [clock stringFromDate:date], process, sender ?: @"?", text];
+    };
     NSMutableArray<NSString *> *out = [NSMutableArray array];
     NSUInteger read = 0;
     NSDate *first = nil, *last = nil;
+    NSError *error = nil;
+    OSLogStore *store = [OSLogStore storeWithScope:OSLogStoreCurrentProcessIdentifier error:&error];
+    // FLEX builds dump the screen's views into the log, page after page; the mark keeps its own tree.
+    NSPredicate *lines = [NSPredicate predicateWithFormat:@"NOT composedMessage BEGINSWITH '[spotifyglass] screen dump'"];
+    OSLogEnumerator *entries = store ? [store entriesEnumeratorWithOptions:0 position:[store positionWithDate:since] predicate:lines error:&error] : nil;
     // Two minutes of a busy launch are tens of thousands of entries: each one's temporaries go with it.
-    for (OSLogEntry *entry in [store entriesEnumeratorWithOptions:0 position:from predicate:lines error:&error]) @autoreleasepool {
+    for (OSLogEntry *entry in entries) @autoreleasepool {
         if (![entry isKindOfClass:OSLogEntryLog.class]) continue;
         OSLogEntryLog *log = (OSLogEntryLog *)entry;
         read++;
@@ -291,20 +300,29 @@ static NSString *markLog(NSDate *until, NSTimeInterval seconds, NSUInteger limit
         last = log.date;
         NSString *level = log.level == OSLogEntryLogLevelError ? @"error" : log.level == OSLogEntryLogLevelFault ? @"fault"
                         : log.level == OSLogEntryLogLevelInfo ? @"info" : log.level == OSLogEntryLogLevelDebug ? @"debug" : @"default";
-        NSString *text = [[log.composedMessage stringByReplacingOccurrencesOfString:@"\n" withString:@" "]
-            stringByReplacingOccurrencesOfString:@"\t" withString:@" "];
-        [out addObject:[NSString stringWithFormat:@"%@\t%@\t%@(%@)\t%@", level, [clock stringFromDate:log.date], process,
-                                                  log.sender ?: @"?", text]];
+        [out addObject:line(level, log.date, log.sender, log.composedMessage ?: @"")];
         if (out.count > limit * 2) [out removeObjectsInRange:NSMakeRange(0, out.count - limit)];
     }
     if (out.count > limit) [out removeObjectsInRange:NSMakeRange(0, out.count - limit)];
-    // Marks of 4 Dec 2026 came with a log of one entry (21), or of the 4 s after launch for a mark made long after
-    // (23): what the store gave is logged, for the next mark's log and the device's, to see which it is.
-    SGLog(@"[diag:mark] log read: %lu entries from %@ to %@, for %@ back from %@, kept %lu%@", (unsigned long)read,
-          first ? [clock stringFromDate:first] : @"-", last ? [clock stringFromDate:last] : @"-",
-          [clock stringFromDate:[until dateByAddingTimeInterval:-seconds]], [clock stringFromDate:until],
-          (unsigned long)out.count, error ? [@", error " stringByAppendingString:error.localizedDescription] : @"");
-    if (!out.count) return [NSString stringWithFormat:@"(log empty: %@)\n", error.localizedDescription ?: @"no lines"];
+    NSUInteger kept = out.count;
+    // The mod's own lines the store did not reach: after its newest, or the whole window when it gave none in it.
+    NSDate *after = last && [last compare:since] == NSOrderedDescending ? last : since;
+    NSUInteger own = 0;
+    for (NSDictionary *remembered in SGLogRecent(0)) {
+        NSDate *date = [NSDate dateWithTimeIntervalSince1970:[remembered[@"t"] doubleValue]];
+        NSString *text = remembered[@"text"];
+        if ([date compare:after] != NSOrderedDescending || [text hasPrefix:@"screen dump"]) continue;
+        [out addObject:line(@"default", date, @"spotifyglass.dylib", [@"[spotifyglass] " stringByAppendingString:text])];
+        own++;
+    }
+    // Logged in every outcome, and written as the log's last line, so an empty or short store read explains itself.
+    NSString *summary = [NSString stringWithFormat:@"[diag:mark] log read: %lu entries from %@ to %@, for %@ back from %@, kept %lu, "
+                                                   @"%lu of the mod's own lines after %@ added from memory%@%@",
+        (unsigned long)read, first ? [clock stringFromDate:first] : @"-", last ? [clock stringFromDate:last] : @"-",
+        [clock stringFromDate:since], [clock stringFromDate:until], (unsigned long)kept, (unsigned long)own, [clock stringFromDate:after],
+        store ? @"" : @", no store", error ? [@", error " stringByAppendingString:error.localizedDescription] : @""];
+    SGLog(@"%@", summary);
+    [out addObject:line(@"default", NSDate.date, @"spotifyglass.dylib", [@"[spotifyglass] " stringByAppendingString:summary])];
     return [[out componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"];
 }
 
@@ -608,6 +626,8 @@ void SGBugMarkZip(void (^done)(NSURL *zip, NSUInteger files)) {
 }
 
 void SGBugMarkApply(BOOL on) {
+    // The mod's lines from now on, for the marks' logs (markLog); off, the kept lines go.
+    SGLogKeepRecent(on);
     if (!on) forgetMarks();
     if (on == (sg_windowObserver != nil)) return;
     if (on) {

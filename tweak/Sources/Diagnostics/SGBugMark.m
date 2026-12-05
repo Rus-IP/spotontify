@@ -281,8 +281,8 @@ static UIWindow *markedWindow(UIWindowScene *scene) {
     return top;
 }
 
-// This process's log over the `seconds` before `until`, every line of the app's (Spotify's, UIKit's, the mod's), the
-// newest `limit`, as tab-separated system log lines the log triage on the Mac reads as it reads a Console export:
+// This process's log over the `seconds` before `until`: every line of the mod's, and of the app's others (Spotify's,
+// UIKit's) the newest `limit`, as tab-separated system log lines the log triage on the Mac reads as it reads a Console export:
 // "level<TAB>HH:mm:ss.SSS<TAB>Spotify(sender)<TAB>text". The mod's own lines keep their [spotifyglass] tag, so the
 // triage finds the mark's line in it and cuts around it. The system lets an app read only its own launch. Slow:
 // never on the main thread.
@@ -301,7 +301,12 @@ static NSString *markLog(NSDate *until, NSTimeInterval seconds, NSUInteger limit
         text = [[text stringByReplacingOccurrencesOfString:@"\n" withString:@" "] stringByReplacingOccurrencesOfString:@"\t" withString:@" "];
         return [NSString stringWithFormat:@"%@\t%@\t%@(%@)\t%@", level, [clock stringFromDate:date], process, sender ?: @"?", text];
     };
+    // The app's other lines, the newest `limit` with their dates, and every line of the mod's: a busy launch is 16 000
+    // entries in half a minute, so the newest 6000 began after the mod had told how Home came up (A1, A7, 5 Dec).
     NSMutableArray<NSString *> *out = [NSMutableArray array];
+    NSMutableArray<NSDate *> *outDates = [NSMutableArray array];
+    NSMutableArray<NSString *> *mine = [NSMutableArray array];
+    NSMutableArray<NSDate *> *mineDates = [NSMutableArray array];
     NSUInteger read = 0;
     NSDate *first = nil, *last = nil;
     NSError *error = nil;
@@ -318,11 +323,34 @@ static NSString *markLog(NSDate *until, NSTimeInterval seconds, NSUInteger limit
         last = log.date;
         NSString *level = log.level == OSLogEntryLogLevelError ? @"error" : log.level == OSLogEntryLogLevelFault ? @"fault"
                         : log.level == OSLogEntryLogLevelInfo ? @"info" : log.level == OSLogEntryLogLevelDebug ? @"debug" : @"default";
-        [out addObject:line(level, log.date, log.sender, log.composedMessage ?: @"")];
-        if (out.count > limit * 2) [out removeObjectsInRange:NSMakeRange(0, out.count - limit)];
+        NSString *text = log.composedMessage ?: @"";
+        if ([text hasPrefix:@"[spotifyglass] "]) {
+            [mine addObject:line(level, log.date, log.sender, text)];
+            [mineDates addObject:log.date];
+            continue;
+        }
+        [out addObject:line(level, log.date, log.sender, text)];
+        [outDates addObject:log.date];
+        if (out.count > limit * 2) {
+            [out removeObjectsInRange:NSMakeRange(0, out.count - limit)];
+            [outDates removeObjectsInRange:NSMakeRange(0, outDates.count - limit)];
+        }
     }
-    if (out.count > limit) [out removeObjectsInRange:NSMakeRange(0, out.count - limit)];
+    if (out.count > limit) {
+        [out removeObjectsInRange:NSMakeRange(0, out.count - limit)];
+        [outDates removeObjectsInRange:NSMakeRange(0, outDates.count - limit)];
+    }
     NSUInteger kept = out.count;
+    // The mod's lines go back among the others in time order (both are in order already).
+    if (mine.count) {
+        NSMutableArray<NSString *> *merged = [NSMutableArray arrayWithCapacity:out.count + mine.count];
+        NSUInteger i = 0, j = 0;
+        while (i < out.count || j < mine.count) {
+            BOOL takeMine = j < mine.count && (i >= out.count || [mineDates[j] compare:outDates[i]] != NSOrderedDescending);
+            [merged addObject:takeMine ? mine[j++] : out[i++]];
+        }
+        out = merged;
+    }
     // The mod's own lines the store did not reach: after its newest, or the whole window when it gave none in it.
     NSDate *after = last && [last compare:since] == NSOrderedDescending ? last : since;
     NSUInteger own = 0;
@@ -334,10 +362,10 @@ static NSString *markLog(NSDate *until, NSTimeInterval seconds, NSUInteger limit
         own++;
     }
     // Logged in every outcome, and written as the log's last line, so an empty or short store read explains itself.
-    NSString *summary = [NSString stringWithFormat:@"[diag:mark] log read: %lu entries from %@ to %@, for %@ back from %@, kept %lu, "
+    NSString *summary = [NSString stringWithFormat:@"[diag:mark] log read: %lu entries from %@ to %@, for %@ back from %@, kept %lu and the mod's %lu, "
                                                    @"%lu of the mod's own lines after %@ added from memory%@%@",
         (unsigned long)read, first ? [clock stringFromDate:first] : @"-", last ? [clock stringFromDate:last] : @"-",
-        [clock stringFromDate:since], [clock stringFromDate:until], (unsigned long)kept, (unsigned long)own, [clock stringFromDate:after],
+        [clock stringFromDate:since], [clock stringFromDate:until], (unsigned long)kept, (unsigned long)mine.count, (unsigned long)own, [clock stringFromDate:after],
         store ? @"" : @", no store", error ? [@", error " stringByAppendingString:error.localizedDescription] : @""];
     SGLog(@"%@", summary);
     [out addObject:line(@"default", NSDate.date, @"spotifyglass.dylib", [@"[spotifyglass] " stringByAppendingString:summary])];

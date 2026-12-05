@@ -77,9 +77,9 @@ static void shareBugMarks(void) {
     });
 }
 
-// The Mod page on screen, for Share and Reset to come and go: it sits in a navigation controller, which the top
+// The Bug mark page on screen, for Share and Reset to come and go: it sits in a navigation controller, which the top
 // presented controller never is (review, 5 Dec 2026).
-static __weak SGModPage *sg_aboutPage;
+static __weak SGModPage *sg_bugMarkPage;
 
 static void confirmResetBugMarks(void) {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Reset bug marks?"
@@ -87,20 +87,21 @@ static void confirmResetBugMarks(void) {
                                                            preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         // Share and Reset go once there is nothing left to share or delete.
-        SGBugMarkReset(^(NSUInteger files) { [sg_aboutPage refreshVisibility]; });
+        SGBugMarkReset(^(NSUInteger files) { [sg_bugMarkPage refreshVisibility]; });
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [SGTopController() presentViewController:alert animated:YES completion:nil];
 }
 
 // Bug mark (Diagnostics/SGBugMark.h): a numbered line in the log from a double tap on a floating flag button, to find a bug by in the
-// logs shared above. Off until switched on, and on or off at once.
-static SGModSection *bugMarkSection(void) {
-    SGModRow *mark = withSymbol(SGOptionRow(@"Bug mark", @"A flag button floats over Spotify; drag it anywhere, double-tap it to put a numbered mark in the log, with a screenshot and the screen's views", SGKeyBugMark), @"flag");
+// logs shared above. Off until switched on, and on or off at once. A page of its own (owner, 5 Dec 2026): its three rows
+// in sight without scrolling, from About or from a long press on the flag.
+static UIViewController *bugMarkPage(void) {
+    SGModRow *mark = withSymbol(SGOptionRow(@"Bug mark", @"A flag button floats over Spotify; drag it anywhere, double-tap it to put a numbered mark in the log, with a screenshot and the screen's views. Hold it to come back here.", SGKeyBugMark), @"flag");
     mark.changed = ^(BOOL on) {
         SGBugMarkApply(on);
         // Off deletes the marks' files on the marks' file queue; Share and Reset go once that is done.
-        if (!on) SGBugMarkAfterFileWork(^{ [sg_aboutPage refreshVisibility]; });
+        if (!on) SGBugMarkAfterFileWork(^{ [sg_bugMarkPage refreshVisibility]; });
     };
     SGModRow *share = withSymbol(SGActionRow(@"Share bug marks", @"One zip of the screenshots, view trees and logs of the marks made since Bug mark went on (the last 20). Song names can show.",
                                              ^{ shareBugMarks(); }), @"photo.on.rectangle");
@@ -111,7 +112,24 @@ static SGModSection *bugMarkSection(void) {
                                              ^{ confirmResetBugMarks(); }), @"trash");
     reset.color = SGRed();
     reset.visible = ^BOOL { return SGBugMarkHasMarks(); };
-    return SGSection(nil, @[mark, share, reset]);
+    SGModPage *page = [[SGModPage alloc] initWithTitle:@"Bug mark" intro:nil sections:@[SGSection(nil, @[mark, share, reset])] footer:nil];
+    sg_bugMarkPage = page;
+    return page;
+}
+
+// From a long press on the flag (Diagnostics/SGBugMark.m): the page in a sheet of its own over whatever is on screen,
+// the Mod Settings stack left as it was.
+void SGBugMarkShowSettings(void) {
+    UIViewController *top = SGTopController();
+    if (!top) return;
+    if ([top isKindOfClass:UINavigationController.class] && [((UINavigationController *)top).viewControllers.firstObject isEqual:sg_bugMarkPage]) return;
+    UIViewController *page = bugMarkPage();
+    __weak UIViewController *weakPage = page;
+    page.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+        primaryAction:[UIAction actionWithHandler:^(UIAction *action) { [weakPage dismissViewControllerAnimated:YES completion:nil]; }]];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:page];
+    SGPresentDark(nav);
+    [top presentViewController:nav animated:YES completion:nil];
 }
 
 // Which build this is, whether GitHub has a newer release, and where to reach the mod: without these
@@ -144,7 +162,7 @@ UIViewController *SGAboutPage(void) {
         SGStatRow(@"Spotify", ^NSString *{ return spotify; }), nil];
     SGModRow *signedUntil = SGSigningExpiryRow();
     if (signedUntil) [build addObject:signedUntil];
-    SGModPage *page = [[SGModPage alloc] initWithTitle:@"Mod" intro:nil sections:@[
+    return [[SGModPage alloc] initWithTitle:@"Mod" intro:nil sections:@[
         SGSection(nil, build),
         SGSection(nil, links),
         SGSection(nil, @[
@@ -153,9 +171,7 @@ UIViewController *SGAboutPage(void) {
             withSymbol(SGActionRow(@"Share diagnostics", @"For a bug report: versions, ad counts, this launch's log and Spotify's config. Song names can show.",
                                    ^{ SGShareDiagnostics(); }), @"stethoscope"),
         ]),
-        bugMarkSection(),
+        SGSection(nil, @[withSymbol(SGPageRow(@"Bug mark", ^UIViewController *{ return bugMarkPage(); }), @"flag")]),
         SGSection(nil, @[clearKeys, reset]),
     ] footer:nil];
-    sg_aboutPage = page;
-    return page;
 }

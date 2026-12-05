@@ -947,8 +947,8 @@ is left out of it and of the tree. The system's log store does not always reach 
 only lines minutes old), so while Bug mark is on the mod keeps its own last lines in memory (`SGLogKeepRecent`,
 `Core/SGLog.h`) and the log gets those after the store's newest; its last line, also logged, is
 `[diag:mark] log read: …` with what the store gave, the window, and how many lines came from memory. The
-tree is the views on screen only, a line each. The "Mark N" toast stays a few seconds with a Comment button: what is typed is kept as `mark-N.comment.txt` and logged as `[diag:mark] N comment: …`, and the triage on the Mac writes it into the log folder's `index.md`. Share bug marks sends one zip, `vitrine-marks-<date-time>.zip`, holding
-a folder of that name with the files. Switching Bug mark off deletes them, and so does Reset bug marks (red, below Share, with a confirmation), which also deletes the zips shares left; the numbers go on. The log triage on the Mac cuts the shared log at these lines. Off, no window is made.
+tree is the views on screen only, a line each. Holding the flag opens the Bug mark page (switch, Share, Reset) in a sheet; the same page is Mod > Bug mark. The "Mark N" toast sits at the foot of the screen for a few seconds, with Comment as a second toast beside it: what is typed is kept as `mark-N.comment.txt` and logged as `[diag:mark] N comment: …`, and the triage on the Mac writes it into the log folder's `index.md`. Share bug marks sends one zip, `vitrine-marks-<date-time>.zip`, holding
+a folder of that name with the files. Switching Bug mark off deletes them, and so does Reset bug marks (red, below Share, with a confirmation), which also deletes the zips shares left and starts the numbers again at 1; Share and Reset show only while a mark is kept. The log triage on the Mac cuts the shared log at these lines. Off, no window is made.
 
 A build with FLEX in it (`make build`, `make install FLEX=1`) runs `Diagnostics/`: the tree server, the hang
 sampler, and the phone driver, which lets an agent on the Mac work the app without anyone touching the phone.

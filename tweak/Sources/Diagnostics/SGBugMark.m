@@ -420,6 +420,10 @@ static void makeMark(UIWindowScene *scene) {
     [self addGestureRecognizer:twice];
     UIPanGestureRecognizer *drag = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(dragged:)];
     [self addGestureRecognizer:drag];
+    // Held still: the Bug mark page (owner, 5 Dec 2026). A drag that starts first takes the touch, so a hold never moves it.
+    UILongPressGestureRecognizer *hold = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(held:)];
+    hold.minimumPressDuration = 0.5;
+    [self addGestureRecognizer:hold];
 
     self.isAccessibilityElement = YES;
     self.accessibilityLabel = @"Bug mark";
@@ -451,6 +455,14 @@ static void makeMark(UIWindowScene *scene) {
                          animations:^{ self.transform = CGAffineTransformIdentity; } completion:nil];
     }];
     makeMark(self.window.windowScene);
+}
+
+- (void)held:(UILongPressGestureRecognizer *)hold {
+    if (hold.state != UIGestureRecognizerStateBegan) return;
+    [self wake];
+    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
+    SGLog(@"[diag:mark] flag held: Bug mark page");
+    SGBugMarkShowSettings();
 }
 
 - (void)tappedTwice:(UITapGestureRecognizer *)tap {

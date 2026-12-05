@@ -1,6 +1,7 @@
 #import "Core/SGCore.h"
 #import "Settings/SGPageStyle.h"
 #import "About.h"
+#import "Diagnostics/SGBugMark.h"
 #import "App/Onboarding/Onboarding.h"
 #import "Shared/AutoMix/AutoMix.h"
 #import "Shared/Lossless/LosslessQuality.h"
@@ -53,6 +54,92 @@ static SGModRow *withSymbol(SGModRow *row, NSString *symbol) {
     return row;
 }
 
+static void shareBugMarks(void) {
+    // One zip at a time: a second tap would present a sheet over the first.
+    static BOOL zipping;
+    if (zipping) return;
+    zipping = YES;
+    SGBugMarkZip(^(NSURL *zip, NSUInteger files) {
+        zipping = NO;
+        UIViewController *top = SGTopController();
+        if (!zip) {
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:files ? @"Couldn't make the zip" : @"No marks yet"
+                                                                          message:files ? @"Try again in a moment."
+                                                                                        : @"Double-tap the flag button floating over Spotify to make one."
+                                                                   preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+            [top presentViewController:alert animated:YES completion:nil];
+            return;
+        }
+        UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[zip] applicationActivities:nil];
+        sheet.popoverPresentationController.sourceView = top.view;
+        [top presentViewController:sheet animated:YES completion:nil];
+    });
+}
+
+// The Bug mark pages alive, for Share and Reset to come and go on each: a page sits in a navigation controller, which
+// the top presented controller never is, and one can be open in Mod Settings while the flag's sheet shows another, the
+// one under it getting no appearance call when the sheet goes (review, 5 Dec 2026).
+static NSHashTable<SGModPage *> *sg_bugMarkPages;
+
+static void refreshBugMarkPages(void) {
+    for (SGModPage *page in sg_bugMarkPages.allObjects) [page refreshVisibility];
+}
+
+static void confirmResetBugMarks(void) {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Reset bug marks?"
+                                                                  message:@"Every mark's screenshot, view tree and log is deleted from this iPhone, with the zips made to share them. The next mark is number 1."
+                                                           preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        // Share and Reset go once there is nothing left to share or delete.
+        SGBugMarkReset(^(NSUInteger files) { refreshBugMarkPages(); });
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [SGTopController() presentViewController:alert animated:YES completion:nil];
+}
+
+// Bug mark (Diagnostics/SGBugMark.h): a numbered line in the log from a double tap on a floating flag button, to find a bug by in the
+// logs shared above. Off until switched on, and on or off at once. A page of its own (owner, 5 Dec 2026): its three rows
+// in sight without scrolling, from About or from a long press on the flag.
+static UIViewController *bugMarkPage(void) {
+    SGModRow *mark = withSymbol(SGOptionRow(@"Bug mark", @"A flag button floats over Spotify; drag it anywhere, double-tap it to put a numbered mark in the log, with a screenshot and the screen's views. Hold it to come back here.", SGKeyBugMark), @"flag");
+    mark.changed = ^(BOOL on) {
+        SGBugMarkApply(on);
+        // Off deletes the marks' files on the marks' file queue; Share and Reset go once that is done.
+        if (!on) SGBugMarkAfterFileWork(^{ refreshBugMarkPages(); });
+    };
+    SGModRow *share = withSymbol(SGActionRow(@"Share bug marks", @"One zip of the screenshots, view trees and logs of the marks made since Bug mark went on (the last 20). Song names can show.",
+                                             ^{ shareBugMarks(); }), @"photo.on.rectangle");
+    share.waitsOn = SGKeyBugMark;
+    // With no mark kept there is nothing to share or delete (owner, 5 Dec 2026).
+    share.visible = ^BOOL { return SGBugMarkHasMarks(); };
+    SGModRow *reset = withSymbol(SGActionRow(@"Reset bug marks", @"Deletes the marks' screenshots, view trees and logs, and the zips made to share them",
+                                             ^{ confirmResetBugMarks(); }), @"trash");
+    reset.color = SGRed();
+    reset.visible = ^BOOL { return SGBugMarkHasMarks(); };
+    SGModPage *page = [[SGModPage alloc] initWithTitle:@"Bug mark" intro:nil sections:@[SGSection(nil, @[mark, share, reset])] footer:nil];
+    if (!sg_bugMarkPages) sg_bugMarkPages = [NSHashTable weakObjectsHashTable];
+    [sg_bugMarkPages addObject:page];
+    return page;
+}
+
+// From a long press on the flag (Diagnostics/SGBugMark.m): the page in a sheet of its own over whatever is on screen,
+// the Mod Settings stack left as it was.
+void SGBugMarkShowSettings(void) {
+    UIViewController *top = SGTopController();
+    if (!top) return;
+    // Not over an alert (the mark's comment, a reset's question), and not a second page while one is on screen.
+    if ([top isKindOfClass:UIAlertController.class]) return;
+    for (SGModPage *shown in sg_bugMarkPages.allObjects) if (shown.viewIfLoaded.window) return;
+    UIViewController *page = bugMarkPage();
+    __weak UIViewController *weakPage = page;
+    page.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+        primaryAction:[UIAction actionWithHandler:^(UIAction *action) { [weakPage dismissViewControllerAnimated:YES completion:nil]; }]];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:page];
+    SGPresentDark(nav);
+    [top presentViewController:nav animated:YES completion:nil];
+}
+
 // Which build this is, whether GitHub has a newer release, and where to reach the mod: without these
 // rows a build that is already installed has no way of telling its user that anything moved on.
 UIViewController *SGAboutPage(void) {
@@ -92,6 +179,7 @@ UIViewController *SGAboutPage(void) {
             withSymbol(SGActionRow(@"Share diagnostics", @"For a bug report: versions, ad counts, this launch's log and Spotify's config. Song names can show.",
                                    ^{ SGShareDiagnostics(); }), @"stethoscope"),
         ]),
+        SGSection(nil, @[withSymbol(SGPageRow(@"Bug mark", ^UIViewController *{ return bugMarkPage(); }), @"flag")]),
         SGSection(nil, @[clearKeys, reset]),
     ] footer:nil];
 }

@@ -1241,7 +1241,7 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
 static void showBusy(UITableViewCell *cell, BOOL busy, NSNumber *fraction) {
     UIProgressView *bar = (UIProgressView *)[cell.contentView viewWithTag:kBusyBarTag];
     if (busy) {
-        UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorViewStyle:UIActivityIndicatorViewStyleMedium];
+        UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
         [spinner startAnimating];
         cell.accessoryView = spinner;
     }

@@ -25,6 +25,7 @@
 API_AVAILABLE(ios(17.0))
 @interface SGLiveActivityBridge : NSObject
 @property (class, nonatomic, readonly) BOOL isShowing;
+@property (class, nonatomic, readonly) NSString *lifeDescription;
 @property (class, nonatomic, readonly) NSDate *startedAt;
 @property (class, nonatomic, readonly) BOOL canStart;
 + (void)showWithView:(NSInteger)view paused:(BOOL)paused line:(NSString *)line nextLine:(NSString *)nextLine
@@ -453,7 +454,7 @@ static void logLife(NSString *what, BOOL paused) API_AVAILABLE(ios(17.0)) {
     if (!SGHidden(@"spotifyglass.bugmark")) return;
     SGLog(@"[diag:la-life] %@: app %@, %@, card %@, background time %@", what,
           appStateName(UIApplication.sharedApplication.applicationState), paused ? @"paused" : @"playing",
-          SGLiveActivityBridge.isShowing ? @"showing" : @"none", backgroundTime());
+          SGLiveActivityBridge.lifeDescription, backgroundTime());
 }
 
 // Every tick watches the pause; in the background the tick is also written down, at most every 5 s.
@@ -490,7 +491,7 @@ static void readLastLife(void) API_AVAILABLE(ios(17.0)) {
           @"this launch: app %@, card %@", [format stringFromDate:at], -at.timeIntervalSinceNow,
           [last[@"paused"] boolValue] ? @"paused" : @"playing", [last[@"showing"] boolValue] ? @"showing" : @"none", last[@"app"],
           last[@"left"], appStateName(UIApplication.sharedApplication.applicationState),
-          SGLiveActivityBridge.isShowing ? @"showing" : @"none");
+          SGLiveActivityBridge.lifeDescription);
 }
 
 static void tick(void) API_AVAILABLE(ios(17.0)) {

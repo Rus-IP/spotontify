@@ -33,6 +33,34 @@ public final class SGLiveActivityBridge: NSObject {
 
     @objc public static var isShowing: Bool { !showing.isEmpty }
 
+    // [diag:la-life] What ActivityKit says of each card, for a card it calls showing that the lock screen does not show
+    // (A6, 5 Dec): its state, how long ago it was asked for and when its last state goes or went stale.
+    @objc public static var lifeDescription: String {
+        func describe<A>(_ activity: Activity<A>) -> String {
+            let state: String
+            switch activity.activityState {
+            case .active: state = "active"
+            case .stale: state = "stale"
+            case .ended: state = "ended"
+            case .dismissed: state = "dismissed"
+            @unknown default: state = "unknown"
+            }
+            var text = state
+            if ending.withLock({ $0.contains(activity.id) }) { text += " ending" }
+            if let stored = UserDefaults.standard.dictionary(forKey: startedKey), stored["id"] as? String == activity.id,
+               let at = stored["at"] as? Date {
+                text += String(format: ", asked %.0f s ago", -at.timeIntervalSinceNow)
+            }
+            if let stale = activity.content.staleDate {
+                let left = stale.timeIntervalSinceNow
+                text += left > 0 ? String(format: ", stale in %.0f s", left) : String(format: ", stale for %.0f s", -left)
+            }
+            return text
+        }
+        let all = Activity<SGLyricsAttributes>.activities.map(describe) + Activity<SGLyricsWatchAttributes>.activities.map(describe)
+        return all.isEmpty ? "none" : "[" + all.joined(separator: "; ") + "]"
+    }
+
     // When the one showing was asked for, kept across launches so one kept from a launch in the background is aged
     // too. Nil when unknown.
     private static let startedKey = "spotifyglass.liveActivity.startedAt"

@@ -281,6 +281,7 @@ static void logContext(SPTPlayerState *state, NSString *context, NSDictionary *m
 static NSString *providerOf(SPTPlayerTrack *track) {
     NSString *provider = [track respondsToSelector:@selector(provider)] ? track.provider : nil;
     if ([track.metadata[@"autoplay.is_autoplay"] isEqual:@"true"]) return @"autoplay";
+    if ([track.metadata[@"is_queued"] isEqual:@"true"]) return @"queue";
     return [provider isKindOfClass:NSString.class] ? provider : nil;
 }
 

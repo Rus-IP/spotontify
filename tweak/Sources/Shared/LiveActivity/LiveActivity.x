@@ -150,7 +150,8 @@ static void send(NSString *shown, NSArray *fields, void (^show)(void)) API_AVAIL
     NSDate *started = showing ? SGLiveActivityBridge.startedAt : nil;
     NSTimeInterval age = started ? -started.timeIntervalSinceNow : 0;
     // In front, only when a fresh one can start: activities turned off since would leave none.
-    if (showing && (background ? age > kEndAfter : (!started || age > kRenewAfter) && SGLiveActivityBridge.canStart)) {
+    // In front while it waits for a play, an old one is not renewed: none would replace it until then.
+    if (showing && (background ? age > kEndAfter : !sg_waitForPlay && (!started || age > kRenewAfter) && SGLiveActivityBridge.canStart)) {
         SGLog(@"live activity: %.0f min old, %@", age / 60, background ? @"ended before iOS freezes it" : @"started again");
         [SGLiveActivityBridge end];
         sg_lastStart = nil;
@@ -484,7 +485,8 @@ static void tick(void) API_AVAILABLE(ios(17.0)) {
 
     NSInteger view = SGInt(SGKeyLiveActivityView, SGLiveActivityLyrics);
     BOOL paused = state.isPaused;
-    if (!paused) sg_waitForPlay = NO;
+    // Playing, not merely not paused: a session restored stopped or still loading is neither.
+    if (state.isPlaying && !paused) sg_waitForPlay = NO;
     noteTick(paused);
     // Only the lyrics follow the song line by line; the other views' bar runs by itself from its dates.
     NSTimeInterval every = paused || view != SGLiveActivityLyrics ? kPausedTick : kTick;

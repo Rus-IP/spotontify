@@ -22,6 +22,7 @@
 #import "Navbar.h"
 #import "Shared/Navigation/Links.h"
 #import "Shared/Navigation/TabIcons.h"
+#import "Redesigned/Library/Library.h"
 #import <objc/message.h>
 
 static const CGFloat kIconSize = 24;
@@ -151,6 +152,8 @@ static UIView *iconView(NSDictionary *entry) {
     SGLinkRoute route = SGSpotifyURIRoute(url, &via);
     SGLog(@"navbar: open %@ -> %@", url.absoluteString ?: self.uri,
           route == SGLinkRouteOpens ? via : route == SGLinkRouteNone ? @"no handler" : @"unknown");
+    // A filtered library's list comes in once it holds the filtered set (Library/LibraryTabOpen.x).
+    SGRLibraryTabOpening(url.absoluteString);
     if (!SGOpenSpotifyURI(url)) SGLog(@"navbar: cannot open %@, dispatcher %@", self.uri, SGLinkDispatcher());
 }
 

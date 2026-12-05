@@ -370,6 +370,19 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
 }
 
 #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+// A still copy of the player's field for the morph's backdrop, the size of the screen: what the player shows behind it
+// as it lands, held still as the player's own field is while it opens or closes.
+static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
+    SGRArtworkField *copy = [[SGRArtworkField alloc] initWithFrame:CGRectMake(0.0, 0.0,
+                                                                             containerBounds.size.width,
+                                                                             containerBounds.size.height)];
+    copy.autoresizingMask = UIViewAutoresizingNone;
+    copy.userInteractionEnabled = NO;
+    copy.bleed = UIEdgeInsetsZero;
+    copy.motionHeld = YES;
+    return copy;
+}
+
 @interface SGRMorphHeaderProxy : NSObject
 @property (nonatomic, weak) UIView *sourceButton;
 @property (nonatomic) CGFloat savedButtonAlpha;
@@ -399,6 +412,9 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     BOOL _hasBarArtwork;
     BOOL _hidRealCover;
     CGRect _coverAtInit; // the end rect as the stage was built, before any retarget
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    __weak SGRArtworkField *_adoptedField;
+    #endif
 }
 
 - (nullable instancetype)initWithContainer:(UIView *)container
@@ -584,6 +600,7 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
             backdropProxy.autoresizingMask = UIViewAutoresizingNone;
             backdropProxy.userInteractionEnabled = NO;
             [_backdropFillView addSubview:backdropProxy];
+            _backdropSourceName = @"snapshot";
         }
     }
     if (!backdropProxy) {
@@ -591,20 +608,15 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
                                liveField.fieldColor != nil &&
                                !CGColorEqualToColor(liveField.fieldColor.CGColor, SGRNeutralField().CGColor));
         if (liveFieldReady) {
-            SGRArtworkField *proxyField = [[SGRArtworkField alloc] initWithFrame:CGRectMake(0.0,
-                                                                                           0.0,
-                                                                                           containerBounds.size.width,
-                                                                                           containerBounds.size.height)];
-            proxyField.autoresizingMask = UIViewAutoresizingNone;
-            proxyField.userInteractionEnabled = NO;
-            proxyField.bleed = UIEdgeInsetsZero;
-            proxyField.motionHeld = YES;
+            SGRArtworkField *proxyField = SGRMorphMakeFieldCopy(containerBounds);
             [_backdropFillView addSubview:proxyField];
             [proxyField copyVisualStateFrom:liveField];
             if (!container.window && proxyField.backdropHeight <= 0.0) {
                 proxyField.backdropHeight = containerBounds.size.height;
             }
+            _backdropSourceName = @"field";
         } else {
+            _backdropSourceName = @"estimate";
             // Cold open (or liveField still neutral while async SGRPalette runs): paint a smooth
             // synchronous artwork-colored backdrop immediately on frame 0 so the sheet never flashes black.
             UIImage *instantImg = SGRMorphMakeInstantBackdropImage(artwork);
@@ -1066,6 +1078,47 @@ static UIImage *SGRMorphRenderButtonGlyph(UIView *button, UIView *glassSubview) 
     #endif
 }
 
+// On a cold open the player's field does not exist when the stage is built (Spotify makes its background plane about
+// 0.1 s into the open), so the backdrop starts as an estimate from the bar's artwork: darker, and blurred from 12 px.
+// The player's own field sits inside the overlay, which a cold open keeps hidden until Spotify has laid the player out,
+// so without this the estimate stayed until the teardown and was then swapped for the field at once (mark 70, frame 29).
+// Once that field has read the artwork, a still copy of it goes over the estimate, so the backdrop the morph lands on
+// is the field the player shows. The copy comes back at alpha 0 for the caller to fade in; nil when there is nothing
+// to do (not an estimate, already done, or the field not read yet).
+- (nullable UIView *)adoptLivePlayerFieldIfReady {
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    if (_tornDown || _adoptedField || ![_backdropSourceName isEqualToString:@"estimate"]) return nil;
+    SGRArtworkField *liveField = SGRPlayerField();
+    if (!liveField || !liveField.artworkRead) return nil;
+    CGRect containerBounds = _endpoints.containerBounds;
+    SGRArtworkField *copy = SGRMorphMakeFieldCopy(containerBounds);
+    copy.alpha = 0.0;
+    [_backdropFillView addSubview:copy];
+    [copy copyVisualStateFrom:liveField];
+    UIView *container = _containerView;
+    if (!container.window && copy.backdropHeight <= 0.0) copy.backdropHeight = containerBounds.size.height;
+    _backdropFillView.backgroundColor = liveField.fieldColor;
+    _adoptedField = copy;
+    _backdropSourceName = @"adopted";
+    return copy;
+    #else
+    return nil;
+    #endif
+}
+
+#if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+// What the backdrop shows against what the player's field shows, for the teardown's line.
+- (NSString *)_backdropDiag {
+    SGRArtworkField *live = SGRPlayerField();
+    UIColor *liveColor = live.fieldColor;
+    UIColor *shown = _adoptedField ? _adoptedField.fieldColor : _backdropFillView.backgroundColor;
+    BOOL same = liveColor && shown && CGColorEqualToColor(liveColor.CGColor, shown.CGColor);
+    return [NSString stringWithFormat:@"backdrop=%@ alpha=%.2f color=%@ live=%@ read=%d same=%d",
+            _backdropSourceName ?: @"?", _adoptedField ? (_adoptedField.layer.presentationLayer ?: _adoptedField.layer).opacity : 1.0f,
+            shown, liveColor, live.artworkRead, same];
+}
+#endif
+
 - (BOOL)isOverlayContentReady {
     if (_tornDown || !_overlayView) return NO;
     CGRect measured = SGRPlayerCoverFrameIn(_overlayView);
@@ -1235,6 +1288,11 @@ static UIImage *SGRMorphRenderButtonGlyph(UIView *button, UIView *glassSubview) 
     UIView *overlay = _overlayView;
     UIView *origSuper = _originalSuperview ?: _containerView;
     BOOL keepVisible = (presenting && completed) || (!presenting && !completed);
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    // As the last frame of the morph showed them: the teardown then puts the overlay up at full alpha over nothing.
+    NSString *backdropDiag = [self _backdropDiag];
+    CGFloat overlayAlphaBefore = overlay ? ((CALayer *)overlay.layer.presentationLayer ?: overlay.layer).opacity : -1.0;
+    #endif
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -1299,8 +1357,9 @@ static UIImage *SGRMorphRenderButtonGlyph(UIView *button, UIView *glassSubview) 
     NSString *coverSource = _coverSourceName;
     CGRect plannedCover = _endpoints.playerCoverRect;
     CGRect initCover = _coverAtInit;
-    SGLog(@"[diag:morph] teardown comp=%d pres=%d snap=%d coverSrc=%@ plannedCover=%@ landed dy=%@ | now: %@",
-          completed, presenting, _usesOverlaySnapshot, coverSource, NSStringFromCGRect(plannedCover),
+    SGLog(@"[diag:morph] teardown comp=%d pres=%d snap=%d cold=%d %@ overlayAlpha=%.2f coverSrc=%@ plannedCover=%@ landed dy=%@ | now: %@",
+          completed, presenting, _usesOverlaySnapshot, _coldOpen, backdropDiag, overlayAlphaBefore,
+          coverSource, NSStringFromCGRect(plannedCover),
           CGRectIsNull(landedCover) ? @"n/a"
                                     : [NSString stringWithFormat:@"%.1f", CGRectGetMinY(landedCover) - CGRectGetMinY(plannedCover)],
           SGRMorphDiagSummary(overlay));

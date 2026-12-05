@@ -17,6 +17,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 // Where the cover's end rect came from: measured, cached (this launch), persisted (an earlier launch) or fallback.
 @property (nonatomic, readonly, copy) NSString *coverSourceName;
+// What the backdrop shows: field (a copy of the player's field), snapshot (close), estimate (from the bar's artwork,
+// a cold open), adopted (an estimate the player's field later went over); nil off the phone.
+@property (nonatomic, readonly, copy, nullable) NSString *backdropSourceName;
 
 - (nullable instancetype)initWithContainer:(UIView *)container
                                    overlay:(UIView *)overlay
@@ -47,6 +50,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)disableSheetClipping;
 - (void)applyHeaderProxiesToEnd;
 - (void)setHeaderProxiesMaterialized:(BOOL)materialized;
+// A cold open's estimate backdrop given a still copy of the player's field once that has read the artwork; the copy
+// comes back at alpha 0 for the caller to fade in, or nil when there is nothing to do.
+- (nullable UIView *)adoptLivePlayerFieldIfReady;
 - (BOOL)isOverlayContentReady;
 - (BOOL)refreshLiveCoverRectIfNeeded;
 - (void)setRimAlpha:(CGFloat)alpha;

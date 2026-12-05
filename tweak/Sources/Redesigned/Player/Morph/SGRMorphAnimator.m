@@ -5,6 +5,8 @@
 #import <math.h>
 #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
 #import "Core/SGLog.h"
+#import "Redesigned/Kit/SGRField.h"
+#import "Redesigned/Player/Player.h"
 
 // Runs `step` on the main queue after `delay`, then every `interval` while it answers YES, at most `times` times.
 static void SGRMorphPollUntil(NSTimeInterval delay, NSTimeInterval interval, NSInteger times, BOOL (^step)(void)) {
@@ -13,6 +15,10 @@ static void SGRMorphPollUntil(NSTimeInterval delay, NSTimeInterval interval, NSI
         if (step()) SGRMorphPollUntil(interval, interval, times - 1, step);
     });
 }
+
+// How long what a cold open could not show at first (the player's field, then its header, title and controls) takes
+// to fade in once it is there.
+static const NSTimeInterval kSGRMorphColdFade = 0.12;
 #endif
 
 @implementation SGRMorphAnimator {
@@ -38,6 +44,10 @@ static void SGRMorphPollUntil(NSTimeInterval delay, NSTimeInterval interval, NSI
 
     BOOL _hasLastFraction;
     CGFloat _lastFraction;
+    // When the last fade a cold open started in flight ends (system uptime); the open is not torn down before it,
+    // so the teardown never puts up at once what was still fading in. 0 when none.
+    NSTimeInterval _coldFadesEnd;
+    BOOL _coldTeardownHeld;
     NSTimeInterval _lastTimestamp;
     CGFloat _smoothedVelocityPtPerSec;
 }
@@ -448,10 +458,12 @@ static void SGRMorphPollUntil(NSTimeInterval delay, NSTimeInterval interval, NSI
     NSUInteger gen = ++_generation;
     __weak typeof(self) weakSelf = self;
 
+    _coldFadesEnd = 0.0;
+    _coldTeardownHeld = NO;
     [_openAnimator addCompletion:^(__unused UIViewAnimatingPosition pos) {
         __strong typeof(self) s = weakSelf;
         if (!s || s->_generation != gen || s->_finalized) return;
-        [s _finalizeWithCompleted:YES];
+        [s _finishOpenAfterColdFades];
     }];
 
     [_openAnimator startAnimation];
@@ -475,16 +487,29 @@ static void SGRMorphPollUntil(NSTimeInterval delay, NSTimeInterval interval, NSI
                 [st syncCoverShadowToFrame:updated.coverRect];
             }];
         }
+        UIView *adopted = [st adoptLivePlayerFieldIfReady];
+        if (adopted) {
+            NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+            [s _launchLinearAlphaFadeOnView:adopted toAlpha:1.0 delay:0.0 duration:kSGRMorphColdFade];
+            s->_coldFadesEnd = fmax(s->_coldFadesEnd, now + kSGRMorphColdFade);
+            SGRArtworkField *live = SGRPlayerField();
+            SGLog(@"[diag:morph] cold backdrop takes the player's field at +%.3fs (fade %.2fs): color=%@ from the artwork's palette (read=%d, mode=%@)",
+                  now - openStartUptime, kSGRMorphColdFade, live.fieldColor, live.artworkRead,
+                  live.fluid ? @"fluid" : (live.flows ? @"colors" : @"still"));
+        }
         if (!revealedColdOverlay && [st isOverlayContentReady]) {
             revealedColdOverlay = YES;
-            NSTimeInterval elapsed = NSProcessInfo.processInfo.systemUptime - openStartUptime;
+            NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+            NSTimeInterval elapsed = now - openStartUptime;
             NSTimeInterval delay = fmax(0.0, coldMinRevealDelay - elapsed);
             [s _launchLinearAlphaFadeOnView:st.playerContentView
                                     toAlpha:1.0
                                       delay:delay
-                                   duration:0.12];
-            SGLog(@"[diag:morph] cold overlay ready at +%.3fs (fade delay=%.3fs) coverSrc=%@ planned=%@",
-                  elapsed, delay, st.coverSourceName, NSStringFromCGRect(st.endpoints.playerCoverRect));
+                                   duration:kSGRMorphColdFade];
+            s->_coldFadesEnd = fmax(s->_coldFadesEnd, now + delay + kSGRMorphColdFade);
+            SGLog(@"[diag:morph] cold overlay ready at +%.3fs (fade delay=%.3fs, ends +%.3fs, landing +%.3fs) coverSrc=%@ planned=%@ backdrop=%@",
+                  elapsed, delay, elapsed + delay + kSGRMorphColdFade, spring.visualSettleDuration,
+                  st.coverSourceName, NSStringFromCGRect(st.endpoints.playerCoverRect), st.backdropSourceName);
         }
     };
     dispatch_async(dispatch_get_main_queue(), recheckCover);
@@ -494,11 +519,13 @@ static void SGRMorphPollUntil(NSTimeInterval delay, NSTimeInterval interval, NSI
         // Spotify adds the player's units about 0.3 s into the first open after launch (mark 70: the cover's first
         // layout at +0.29 s), past fixed checks at 0.16 and 0.24 s, so a cold open keeps looking every 40 ms until
         // the cover is laid out or the open ends, and the cover is moved to it in flight if the planned rect missed.
-        SGRMorphPollUntil(0.16, 0.04, 24, ^BOOL{
+        // The player's field comes first (about +0.1 s), so the same checks give the backdrop a copy of it.
+        SGRMorphPollUntil(0.04, 0.04, 27, ^BOOL{
             __strong typeof(self) s = weakSelf;
             if (!s || s->_generation != gen || s->_finalized) return NO;
             recheckCover();
-            return !revealedColdOverlay;
+            BOOL backdropWaits = [s->_stage.backdropSourceName isEqualToString:@"estimate"];
+            return !revealedColdOverlay || backdropWaits;
         });
     }
     #endif
@@ -696,7 +723,7 @@ static void SGRMorphPollUntil(NSTimeInterval delay, NSTimeInterval interval, NSI
                    dispatch_get_main_queue(), ^{
         __strong typeof(self) s = weakSelf;
         if (!s || s->_generation != gen || s->_finalized) return;
-        [s _finalizeWithCompleted:YES];
+        [s _finishOpenAfterColdFades];
     });
 }
 
@@ -879,6 +906,30 @@ static void SGRMorphPollUntil(NSTimeInterval delay, NSTimeInterval interval, NSI
             [anim stopAnimation:YES];
         }
     }
+}
+
+// The open has landed: torn down now, or once a fade a cold open started in flight has ended. On a cold open Spotify
+// adds the player's header, title and controls about 0.3 s in, near the landing, and a warm open fades them in;
+// tearing down mid-fade put them up at once (mark 70, frame 29). Only a fade already running holds it, so the wait is
+// at most kSGRMorphColdFade.
+- (void)_finishOpenAfterColdFades {
+    NSTimeInterval wait = _coldFadesEnd - NSProcessInfo.processInfo.systemUptime;
+    if (wait <= 0.005) {
+        [self _finalizeWithCompleted:YES];
+        return;
+    }
+    if (_coldTeardownHeld) return;
+    _coldTeardownHeld = YES;
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    SGLog(@"[diag:morph] cold open landed: teardown waits %.3fs for its fades to end", wait);
+    #endif
+    NSUInteger gen = _generation;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(self) s = weakSelf;
+        if (!s || s->_generation != gen || s->_finalized) return;
+        [s _finalizeWithCompleted:YES];
+    });
 }
 
 - (void)_finalizeWithCompleted:(BOOL)completed {

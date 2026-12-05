@@ -36,6 +36,8 @@
 @property (nonatomic) CGFloat backdropHeight;
 // SGRNeutralField until a color arrives.
 @property (nonatomic, readonly) UIColor *fieldColor;
+// YES once the colors read from an artwork are in (a provisional color is not); copied by copyVisualStateFrom:.
+@property (nonatomic, readonly, getter=isArtworkRead) BOOL artworkRead;
 
 // The color from the artwork's main color rather than its bottom edge (SGRPaletteRequest's mainColor): a
 // playlist, album or artist page, whose cover dissolves into the field. The player keeps the edge, where its

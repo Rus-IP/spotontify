@@ -584,6 +584,7 @@ static UIColor *gMockFieldColor = nil;
 
 @implementation SGRArtworkField
 - (UIColor *)fieldColor { return gMockFieldColor; }
+- (BOOL)isArtworkRead { return gMockFieldColor != nil; }
 - (void)setProvisionalColor:(__unused UIColor *)color {}
 - (void)setArtwork:(__unused UIImage *)image identity:(__unused NSString *)identity animated:(__unused BOOL)animated {}
 - (void)holdPage:(__unused UIView *)page {}

@@ -239,6 +239,9 @@ const NSTimeInterval SGRFieldHoldLimit = 1.0;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _solid.backgroundColor = color.CGColor;
+    // A color set at once lands at once: a fade still running from an earlier color (the provisional one, faded in
+    // as the player was made) would otherwise go on showing its own end for up to SGRCrossfade.
+    if (!animated) [_solid removeAnimationForKey:@"backgroundColor"];
     [CATransaction commit];
     if (animated && from) {
         CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"backgroundColor"];
@@ -249,6 +252,10 @@ const NSTimeInterval SGRFieldHoldLimit = 1.0;
         fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
         [_solid addAnimation:fade forKey:@"backgroundColor"];
     }
+}
+
+- (BOOL)isArtworkRead {
+    return _read;
 }
 
 - (void)setProvisionalColor:(UIColor *)color {

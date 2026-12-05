@@ -27,6 +27,8 @@
 #import "Shared/AudioEffects/AudioEffectsPage.h"
 #import "Shared/AutoMix/AutoMix.h"
 #import "Shared/LiveActivity/LiveActivity.h"
+#import "Native/Appearance/Appearance.h"
+#import "Redesigned/Kit/SGRAccent.h"
 #import "Shared/ListeningStats/ListeningStats.h"
 #import "Shared/FriendsActivity/FriendsActivity.h"
 #import "Shared/HeadGestures/HeadGestures.h"
@@ -356,6 +358,8 @@ static void attachDrawerRow(UICollectionView *list) {
     %init;
     SGRequireClasses(@[@"_TtC21Settings_PlatformImpl26SettingsListViewController", @"_TtC23SideDrawer_ListPageImpl18ListViewController"]);
     SGRegisterPages();
+    // The Live Activity's Mod's accent is the running look's own, which Shared cannot read.
+    SGLiveActivitySetModAccent(SGRedesignedUI() ? SGRAccentRGB : SGAccentRGB);
     SGCheckSigningOnce();
     SGWatchForUpdates();
 }

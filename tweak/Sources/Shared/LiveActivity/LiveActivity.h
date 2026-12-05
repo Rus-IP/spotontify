@@ -82,7 +82,28 @@ typedef NS_ENUM(NSInteger, SGLiveActivityColors) {
     SGLiveActivityColorsSpotify = 0,
     SGLiveActivityColorsArtwork,
     SGLiveActivityColorsPlain,
+    SGLiveActivityColorsGlass,   // a clear card: the lock screen's glass, the wallpaper through it
 };
+
+// The lit buttons' and symbols' color, apart from the card's background: Auto is what Colors gives (Spotify's green,
+// the cover's under Artwork, white under Plain); Cover is the cover's color lightened, as under Artwork; Mod is the
+// accent the mod's own pages use in the look that runs; Custom is SGKeyLiveActivityAccentColor, 0xRRGGBB.
+#define SGKeyLiveActivityAccent @"spotifyglass.liveActivity.accent"
+#define SGKeyLiveActivityAccentColor @"spotifyglass.liveActivity.accentColor"
+typedef NS_ENUM(NSInteger, SGLiveActivityAccent) {
+    SGLiveActivityAccentAuto = 0,
+    SGLiveActivityAccentSpotify,
+    SGLiveActivityAccentCover,
+    SGLiveActivityAccentWhite,
+    SGLiveActivityAccentMod,
+    SGLiveActivityAccentCustom,
+};
+// The accent the card is sent, RRGGBB, for Colors `colors` and the cover's lightened color `cover` (nil while
+// unread); nil leaves it to the widget, which takes Colors' own.
+NSString *SGLiveActivityAccentHex(NSInteger colors, NSString *cover);
+// Where Mod's accent comes from, 0xRRGGBB: each look keeps its own, which Shared cannot read, so App/ hands the
+// running look's over at launch. Until then Mod is Spotify's green.
+void SGLiveActivitySetModAccent(NSInteger (*rgb)(void));
 
 // From the switch: starts following the player (and the activity, the app being in front) or ends both.
 void SGSetLiveActivityEnabled(BOOL on);

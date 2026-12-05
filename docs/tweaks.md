@@ -458,7 +458,10 @@ Shared:
                   from (the context's URI, its name from the state's contextMetadata context_description), which a tap
                   opens through the card's widgetURL and a Link, then a button for each repeat mode (repeat:0|1|2, each
                   setting its mode rather than stepping on) and a heart that only adds to Liked Songs. A button not lit
-                  is a Toggle, so the system lights it at the tap; a lit one is a plain button. Whether the song is liked
+                  is a Toggle, so the system lights it at the tap; a lit one is a plain button. Spotify's state shows a new
+                  repeat mode a moment late, so the card shows the mode tapped until the state agrees (30 s at most), or
+                  the button lit before stays lit beside the new one. The name has no fill behind it and fades out at its
+                  end when it does not fit. Whether the song is liked
                   is asked of the collection platform's state provider (HeadGestures.x's SGTrackLiked) at each track and
                   every 10 s, and a player state observer sends a new track to the strip at once. The log follows it: what
                   the strip shows when it moves, each liked answer and how long it took, and the URL Spotify opens with
@@ -472,7 +475,9 @@ Shared:
                   ride in the state too, read on every tick, so they apply within a tick: the lines' alignment, what the
                   lyrics view shows on a track with no timed lyrics (a note under the track, or the track large), the
                   colors (Spotify's green; Artwork, the cover's color lightened to about the green's luminance in its
-                  place; Plain, white on the system's own background), and the progress bar. Artwork off sends no
+                  place; Plain, white on the system's own background; Glass, a clear card over the lock screen's glass),
+                  the accent apart from them (Auto, Colors' own; Spotify; Cover; White; Mod's accent, the running look's,
+                  which App/ModSettings.x hands over at launch; Custom), and the progress bar. Artwork off sends no
                   cover at all. The page's preview (SGLiveActivityPreview.m) is a mock of the card in UIKit, not the
                   widget, checked in the simulator against harness/live-activity-page/. Taps are
                   LiveActivityIntents run inside Spotify and take a second or two to show on the card. The widget is extension/LiveActivity; ActivityKit pairs the two

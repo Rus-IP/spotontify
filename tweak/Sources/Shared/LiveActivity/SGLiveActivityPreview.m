@@ -13,12 +13,11 @@ static const CGFloat kCorner = 30, kDateTop = 16, kCardGap = 8, kCardInset = 12,
 static const CGFloat kClip = 160;
 
 // The widget's colors: Spotify's green, the chips' idle fill, and the made-up cover's color as LiveActivity.x
-// works it out: darkened behind the card, lightened as Colors' Artwork accent.
+// works it out, darkened behind the card; its lightened accent is D7B0B5 (accentOf).
 static UIColor *green(void) { return [UIColor colorWithRed:0.12 green:0.84 blue:0.38 alpha:1]; }
 static UIColor *idle(void) { return [UIColor colorWithWhite:1 alpha:0.08]; }
 static UIColor *dim(CGFloat alpha) { return [UIColor colorWithWhite:1 alpha:alpha]; }
 static UIColor *sampleTint(void) { return [UIColor colorWithRed:0x54 / 255.0 green:0x2C / 255.0 blue:0x32 / 255.0 alpha:1]; }
-static UIColor *sampleAccent(void) { return [UIColor colorWithRed:0xD7 / 255.0 green:0xB0 / 255.0 blue:0xB5 / 255.0 alpha:1]; }
 
 // The text styles the widget uses, at the default text size.
 static UIFont *font(CGFloat size, UIFontWeight weight) { return [UIFont systemFontOfSize:size weight:weight]; }
@@ -164,12 +163,14 @@ typedef struct {
     BOOL centered, translation, artwork, progress;
 } Look;
 
+// As the card works it out: the page's Accent, the made-up cover's for Cover, else Colors' own.
 static UIColor *accentOf(Look look) {
-    switch (look.colors) {
-        case SGLiveActivityColorsArtwork: return sampleAccent();
-        case SGLiveActivityColorsPlain: return UIColor.whiteColor;
-        default: return green();
+    NSString *hex = SGLiveActivityAccentHex(look.colors, @"D7B0B5");
+    if (hex.length == 6) {
+        unsigned long rgb = strtoul(hex.UTF8String, NULL, 16);
+        return [UIColor colorWithRed:((rgb >> 16) & 0xFF) / 255.0 green:((rgb >> 8) & 0xFF) / 255.0 blue:(rgb & 0xFF) / 255.0 alpha:1];
     }
+    return look.colors == SGLiveActivityColorsPlain ? UIColor.whiteColor : green();
 }
 
 static UIFont *lineFont(Look look) {
@@ -282,7 +283,7 @@ static UIView *panelView(Look look, NSInteger tab) {
     return stack(@[tabRow, page], UILayoutConstraintAxisVertical, 6);
 }
 
-// StripView: the page's name, a button a repeat mode, the step's lit, and the heart, filled once liked.
+// StripView: the page's name with no fill behind it, a button a repeat mode, the step's lit, and the heart, filled once liked.
 static UIView *stripIcon(NSString *name, BOOL slashed, BOOL lit, Look look) {
     UIColor *color = lit ? accentOf(look) : dim(0.85);
     UIImageView *icon = symbol(name, kHeadline, UIFontWeightSemibold, color);
@@ -310,7 +311,7 @@ static UIView *stripView(Look look, NSInteger step) {
     UIStackView *pill = stack(@[symbol(@"music.note.list", kSubheadline, UIFontWeightSemibold, UIColor.whiteColor), name,
                                 symbol(@"chevron.right", kCaption2, UIFontWeightSemibold, dim(0.5))], UILayoutConstraintAxisHorizontal, 6);
     pill.alignment = UIStackViewAlignmentCenter;
-    UIView *link = filled(pill, idle(), 12, 36, 10);
+    UIView *link = filled(pill, UIColor.clearColor, 12, 36, 8);
     [link setContentHuggingPriority:UILayoutPriorityDefaultLow - 1 forAxis:UILayoutConstraintAxisHorizontal];
     UIView *divider = [UIView new];
     divider.backgroundColor = dim(0.18);
@@ -334,7 +335,7 @@ static UIView *card(Look look, NSInteger step) {
         // The strip alone, no cover or bar.
         family = stack(@[stripView(look, step)], UILayoutConstraintAxisVertical, 0);
         family.layoutMarginsRelativeArrangement = YES;
-        family.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(6, 6, 6, 6);
+        family.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(6, 10, 6, 10);
     } else {
         UIView *content = look.view == SGLiveActivityLyrics ? lyricsView(look, step) : panel ? panelView(look, step) : queueView();
         NSMutableArray<UIView *> *top = [NSMutableArray array];
@@ -349,9 +350,11 @@ static UIView *card(Look look, NSInteger step) {
         family.directionalLayoutMargins = panel ? NSDirectionalEdgeInsetsMake(8, 12, 8, 12) : NSDirectionalEdgeInsetsMake(12, 16, 12, 16);
     }
 
-    // The card's background: the cover's color, or under Plain the system's material.
+    // The card's background: the cover's color, under Plain the system's material, under Glass Liquid Glass.
     UIView *background;
-    if (look.colors == SGLiveActivityColorsPlain) {
+    if (look.colors == SGLiveActivityColorsGlass) {
+        background = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
+    } else if (look.colors == SGLiveActivityColorsPlain) {
         background = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterialDark]];
     } else {
         background = [UIView new];
@@ -360,6 +363,10 @@ static UIView *card(Look look, NSInteger step) {
     background.layer.cornerRadius = 22;
     background.layer.cornerCurve = kCACornerCurveContinuous;
     background.clipsToBounds = YES;
+    if (look.colors == SGLiveActivityColorsGlass) {
+        background.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        SGShapeGlass(background, 22, NO);
+    }
     family.translatesAutoresizingMaskIntoConstraints = NO;
     UIView *holder = [background isKindOfClass:UIVisualEffectView.class] ? ((UIVisualEffectView *)background).contentView : background;
     [holder addSubview:family];

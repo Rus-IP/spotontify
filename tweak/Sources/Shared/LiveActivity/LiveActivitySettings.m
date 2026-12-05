@@ -101,7 +101,19 @@ UIViewController *SGLiveActivitySettingsPage(void) {
     // Every view's.
     SGModRow *artwork = SGSwitchRow(@"Artwork", @"The cover beside the track's name and in the Dynamic Island", SGKeyLiveActivityArtwork);
     artwork.changed = switched;
-    SGModRow *colors = menuRow(@"Colors", SGKeyLiveActivityColors, @[@"Spotify", @"Artwork", @"Plain"], SGLiveActivityColorsSpotify, refresh);
+    SGModRow *colors = menuRow(@"Colors", SGKeyLiveActivityColors, @[@"Spotify", @"Artwork", @"Plain", @"Glass"], SGLiveActivityColorsSpotify, refresh);
+    SGModRow *accent = menuRow(@"Accent", SGKeyLiveActivityAccent, @[@"Auto", @"Spotify", @"Cover", @"White", @"Mod's accent", @"Custom"],
+                               SGLiveActivityAccentAuto, refresh);
+    SGModRow *accentColor = SGStatActionRow(@"Accent color", nil, ^NSString *{
+        return [NSString stringWithFormat:@"#%06lX", (long)SGInt(SGKeyLiveActivityAccentColor, SGSpotifyGreen)];
+    }, ^{
+        SGPickColor(@"Accent color", SGInt(SGKeyLiveActivityAccentColor, SGSpotifyGreen), ^(NSInteger rgb) {
+            SGSetInt(SGKeyLiveActivityAccentColor, rgb);
+            refresh();
+        });
+    });
+    accentColor.swatch = ^UIColor *{ return SGColorRGB(SGInt(SGKeyLiveActivityAccentColor, SGSpotifyGreen)); };
+    accentColor.visible = ^BOOL { return SGInt(SGKeyLiveActivityAccent, SGLiveActivityAccentAuto) == SGLiveActivityAccentCustom; };
     SGModRow *progress = SGSwitchRow(@"Progress bar", nil, SGKeyLiveActivityProgressBar);
     progress.changed = switched;
     // The strip has neither.
@@ -113,9 +125,11 @@ UIViewController *SGLiveActivitySettingsPage(void) {
                                ^(NSInteger index) { SGSetInt(SGKeySleepTimerFade, index); });
     SGLiveActivityPage *page = [[SGLiveActivityPage alloc] initWithTitle:@"Live Activity" intro:nil sections:@[
         SGSection(nil, @[missingRow(), on, view, without, alignment, translation, size]),
-        SGNotedSection(@"Card", @[artwork, colors, progress],
+        SGNotedSection(@"Card", @[artwork, colors, accent, accentColor, progress],
                        @"Colors: Spotify puts the cover's color behind Spotify's green, Artwork takes the green from the cover too, "
-                       @"and Plain is white on the lock screen's own background. "
+                       @"Plain is white on the lock screen's own background, and Glass is a clear card, the wallpaper through it. "
+                       @"Accent colors what is lit, apart from the card: Auto takes it from Colors, Cover from the cover, Mod's accent "
+                       @"is the one the mod's own pages use, and Custom is any color. "
                        @"The card also shows on a paired Apple Watch, in its Smart Stack, from iOS 18, and in CarPlay from iOS 26, "
                        @"as a smaller card of the line or the track. A tap there opens Spotify on the iPhone."),
         SGNotedSection(@"Sleep timer", @[fade],

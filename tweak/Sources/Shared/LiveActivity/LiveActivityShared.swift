@@ -64,7 +64,8 @@ struct SGLyricsAttributes: ActivityAttributes {
         var withoutLyrics: Int?
         // The card's colors, SGLiveActivityColors's values: 0 Spotify's (the cover's color, darkened, behind
         // green), 1 the cover's (the same behind `accent`, the cover's color lightened, RRGGBB), 2 white on the
-        // system's own background.
+        // system's own background, 3 green on a clear background, the lock screen's glass. `accent`, RRGGBB, is the
+        // page's Accent when one is set (the cover's lightened color under Artwork and Auto), in place of Colors' own.
         var colors: Int?
         var accent: String?
         // The track's progress bar; nil or true shows it.

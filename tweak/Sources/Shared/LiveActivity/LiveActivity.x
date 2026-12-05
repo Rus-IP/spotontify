@@ -104,6 +104,12 @@ static NSString *sg_likedTrack;
 static NSNumber *sg_liked;
 static NSDate *sg_likedAskedAt;
 static NSUInteger sg_likedTurn;
+// The repeat mode a tap on the card asked for, -1 for none. Spotify's state takes a moment to show it, and the tick
+// the tap runs reads the old one, so the card shows the mode asked for until the state agrees or kRepeatHold passes:
+// otherwise the button lit before the tap stays lit beside the one the system lit on the tap.
+static const NSTimeInterval kRepeatHold = 30;
+static NSInteger sg_repeatAsked = -1;
+static NSDate *sg_repeatAskedAt;
 
 static void tick(void) API_AVAILABLE(ios(17.0));
 // When ActivityKit last said none is showing, with the app in the background; until kRefresh on, nothing is sent.
@@ -384,7 +390,7 @@ static void tick(void) API_AVAILABLE(ios(17.0)) {
     // Artwork off: no cover anywhere, the Dynamic Island's note in its place; the color is still the cover's.
     NSData *cover = SGEnabled(SGKeyLiveActivityArtwork) ? sg_cover : nil;
     NSInteger colors = SGInt(SGKeyLiveActivityColors, SGLiveActivityColorsSpotify);
-    NSString *accent = colors == SGLiveActivityColorsArtwork ? sg_accent : nil;
+    NSString *accent = SGLiveActivityAccentHex(colors, sg_accent);
     BOOL progressBar = SGEnabled(SGKeyLiveActivityProgressBar);
     // The bar runs by itself from where the track started; paused, it holds at the share played.
     double duration = [state respondsToSelector:@selector(duration)] ? state.duration : 0;
@@ -420,6 +426,14 @@ static void tick(void) API_AVAILABLE(ios(17.0)) {
     NSString *title = track.trackTitle ?: @"", *artist = track.artistName ?: @"";
     BOOL shuffle = panel && state.options.shufflingContext;
     NSInteger repeatMode = panel || strip ? repeatModeOf(state.options) : 0;
+    if (sg_repeatAsked >= 0) {
+        if (repeatMode == sg_repeatAsked || -sg_repeatAskedAt.timeIntervalSinceNow > kRepeatHold) {
+            if (repeatMode != sg_repeatAsked) SGLog(@"live activity: repeat %ld asked, the player still says %ld", (long)sg_repeatAsked, (long)repeatMode);
+            sg_repeatAsked = -1;
+        } else if (panel || strip) {
+            repeatMode = sg_repeatAsked;
+        }
+    }
     NSNumber *liked = strip ? likedState(track) : nil;
     NSString *contextURI = nil, *contextName = nil;
     if (strip) {
@@ -468,6 +482,27 @@ static void tick(void) API_AVAILABLE(ios(17.0)) {
     });
 }
 
+static NSInteger (*sg_modAccent)(void);
+
+void SGLiveActivitySetModAccent(NSInteger (*rgb)(void)) {
+    sg_modAccent = rgb;
+}
+
+NSString *SGLiveActivityAccentHex(NSInteger colors, NSString *cover) {
+    NSInteger rgb;
+    switch (SGInt(SGKeyLiveActivityAccent, SGLiveActivityAccentAuto)) {
+        case SGLiveActivityAccentSpotify: rgb = SGSpotifyGreen; break;
+        // Unread, the widget's own: Colors' accent.
+        case SGLiveActivityAccentCover: return cover;
+        case SGLiveActivityAccentWhite: rgb = 0xFFFFFF; break;
+        case SGLiveActivityAccentMod: rgb = sg_modAccent ? sg_modAccent() : SGSpotifyGreen; break;
+        case SGLiveActivityAccentCustom: rgb = SGInt(SGKeyLiveActivityAccentColor, SGSpotifyGreen); break;
+        default: return colors == SGLiveActivityColorsArtwork ? cover : nil;
+    }
+    if (rgb < 0 || rgb > 0xFFFFFF) rgb = SGSpotifyGreen;
+    return [NSString stringWithFormat:@"%06lX", (long)rgb];
+}
+
 // A tap on a track up next: skips ahead to it, found again by its URI in case the queue moved since
 // the card was drawn.
 static void playQueued(NSString *uri) {
@@ -503,7 +538,10 @@ static void runAction(NSString *action) {
         result = [player setShufflingContext:!state.options.shufflingContext];
     } else if ([name isEqualToString:@"repeat"] && value.length) {
         // The strip's: one button a mode, so a tap sets that mode whatever the card showed when it was tapped.
-        switch (MAX(0, MIN(2, value.integerValue))) {
+        NSInteger mode = MAX(0, MIN(2, value.integerValue));
+        sg_repeatAsked = mode;
+        sg_repeatAskedAt = [NSDate date];
+        switch (mode) {
             case 0:
                 [player setRepeatingTrack:NO];
                 result = [player setRepeatingContext:NO];
@@ -533,7 +571,10 @@ static void runAction(NSString *action) {
         sg_likedTurn++;
     } else if ([name isEqualToString:@"repeat"]) {
         // Off, then the playlist or album, then the track, then off again, the way Spotify's button goes.
-        switch (repeatModeOf(state.options)) {
+        NSInteger from = sg_repeatAsked >= 0 ? sg_repeatAsked : repeatModeOf(state.options);
+        sg_repeatAsked = (from + 1) % 3;
+        sg_repeatAskedAt = [NSDate date];
+        switch (from) {
             case 0: result = [player setRepeatingContext:YES]; break;
             case 1: result = [player setRepeatingTrack:YES]; break;
             default:

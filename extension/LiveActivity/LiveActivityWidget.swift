@@ -50,20 +50,18 @@ private func color(hex: String?) -> Color? {
 }
 
 // The cover's color, RRGGBB, as the card's background, the old translucent black without one; under Plain
-// nil, the system's own background.
+// nil, the system's own background; under Glass clear, the lock screen's glass with the wallpaper through it.
 private func tint(_ state: State) -> Color? {
     if state.colors == 2 { return nil }
+    if state.colors == 3 { return .clear }
     return color(hex: state.tint) ?? Color.black.opacity(0.75)
 }
 
-// Spotify's green; under Artwork the cover's color, lightened by the tweak to keep 4.5:1 on the card; under
-// Plain white.
+// The page's Accent as the tweak sends it, RRGGBB; without one Colors' own: Spotify's green, under Glass too, and
+// under Plain white. Under Artwork with Accent on Auto the tweak sends the cover's color, lightened to keep 4.5:1.
 private func accentOf(_ state: State) -> Color {
-    switch state.colors {
-    case 1: color(hex: state.accent) ?? green
-    case 2: .white
-    default: green
-    }
+    if let accent = color(hex: state.accent) { return accent }
+    return state.colors == 2 ? .white : green
 }
 
 private extension View {
@@ -264,7 +262,8 @@ private struct FamilyView: View {
     var body: some View {
         if state.view == .strip {
             StripView(state: state)
-                .padding(6)
+                .padding(.vertical, 6)
+                .padding(.horizontal, 10)
         } else {
             card
         }
@@ -569,18 +568,16 @@ private struct StripView: View {
                     HStack(spacing: 6) {
                         Image(systemName: contextSymbol(uri))
                             .font(.subheadline.weight(.semibold))
-                        Text(name)
-                            .font(.footnote.weight(.semibold))
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
+                        StripName(name: name)
                         Image(systemName: "chevron.right")
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(.white.opacity(0.5))
                     }
-                    .padding(.horizontal, 10)
+                    .padding(.leading, 8)
+                    .padding(.trailing, 4)
                     .frame(maxWidth: .infinity)
                     .frame(height: 36)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(idle))
+                    .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Open \(name)")
                 .invalidatableContent()
@@ -597,6 +594,35 @@ private struct StripView: View {
             StripLike(liked: state.liked == true)
         }
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+}
+
+// The page's name, faded out at its end as the mini player's title is, rather than cut with an ellipsis: the
+// whole name when it fits, else the name at its full length clipped to the room and fading over its last fifth.
+private struct StripName: View {
+    let name: String
+
+    private var text: some View {
+        Text(name)
+            .font(.footnote.weight(.semibold))
+            .lineLimit(1)
+            .fixedSize()
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            text
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: 20)
+                .overlay(alignment: .leading) { text }
+                .clipped()
+                .mask {
+                    LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.8),
+                                           .init(color: .clear, location: 1)],
+                                   startPoint: .leading, endPoint: .trailing)
+                }
+        }
     }
 }
 

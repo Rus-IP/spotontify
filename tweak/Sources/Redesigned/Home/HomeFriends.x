@@ -92,6 +92,10 @@ static NSInteger settingState(SEL getter) {
     id settings = sg_settings;
     if (settings && [settings respondsToSelector:getter]) return ((BOOL (*)(id, SEL))objc_msgSend)(settings, getter) ? 1 : 0;
     BOOL sharing = getter == @selector(isListeningActivityEnabled);
+    // 9.2.2's settings object has no such getters (mark 37): the switches are product-state keys, read as Spotify
+    // answers them (mark 57).
+    NSInteger raw = SGListeningActivityRawSwitch(sharing ? @"share-listening-activity" : @"view-listening-activity");
+    if (raw >= 0) return raw;
     NSInteger last = sharing ? sg_sharing : sg_viewOthers;
     if (last < 0) last = storedAnswer(sharing);
     static BOOL logged;

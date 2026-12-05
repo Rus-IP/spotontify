@@ -1639,21 +1639,60 @@ static void logEdgeViews(UIScrollView *feed, NSInteger variant) {
     UIView *headerView = sg_header, *belowView = headerView ? objc_getAssociatedObject(headerView, &kEdgeBelowKey) : nil;
     CGRect header = headerView ? SGFrameIn(headerView, window) : CGRectZero;
     CGRect below = belowView.superview ? SGFrameIn(belowView, window) : CGRectZero;
+    // Where the 97pt line comes from (Band test: at 97 whatever the container): every layer of the effect, to depth 4,
+    // with its mask and, for a gradient, the stops in window points, so the stop at 97 names its layer.
+    __block void (^describe)(CALayer *, NSUInteger);
+    __block __weak void (^weakDescribe)(CALayer *, NSUInteger);
+    describe = ^(CALayer *layer, NSUInteger depth) {
+        if (parts.count > 40) return;
+        CGRect r = [layer convertRect:layer.bounds toLayer:window.layer];
+        NSMutableString *line = [NSMutableString stringWithFormat:@"%*s%@ %@", (int)depth * 2, "", NSStringFromClass(layer.class),
+                                 NSStringFromCGRect(r)];
+        if (layer.filters.count) [line appendFormat:@" filters %lu", (unsigned long)layer.filters.count];
+        void (^stops)(CALayer *, NSString *) = ^(CALayer *g, NSString *label) {
+            if (![g isKindOfClass:CAGradientLayer.class]) return;
+            CAGradientLayer *grad = (CAGradientLayer *)g;
+            CGRect gr = [g convertRect:g.bounds toLayer:window.layer];
+            NSMutableArray<NSString *> *at = [NSMutableArray array];
+            for (NSNumber *loc in grad.locations)
+                [at addObject:[NSString stringWithFormat:@"%.1f", CGRectGetMinY(gr) + loc.doubleValue * gr.size.height]];
+            [line appendFormat:@" %@gradient %@->%@ stops y [%@] colors %lu", label, NSStringFromCGPoint(grad.startPoint),
+                               NSStringFromCGPoint(grad.endPoint), [at componentsJoinedByString:@","], (unsigned long)grad.colors.count];
+        };
+        stops(layer, @"");
+        if (layer.mask) {
+            [line appendFormat:@" mask %@ %@", NSStringFromClass(layer.mask.class),
+                               NSStringFromCGRect([layer.mask convertRect:layer.mask.bounds toLayer:window.layer])];
+            stops(layer.mask, @"mask ");
+        }
+        [parts addObject:line];
+        if (depth < 4) for (CALayer *sub in layer.sublayers) weakDescribe(sub, depth + 1);
+    };
+    weakDescribe = describe;
     SGForEachView(feed, ^(UIView *v) {
         NSString *name = NSStringFromClass(v.class);
-        if (![name containsString:@"ScrollEdge"] || parts.count > 12) return;
+        if (![name containsString:@"ScrollEdge"] || parts.count > 40) return;
         [parts addObject:[NSString stringWithFormat:@"%@ %@ alpha %.2f hidden %d", name, NSStringFromCGRect(SGFrameIn(v, window)), v.alpha, v.hidden]];
-        for (CALayer *layer in v.layer.sublayers) {
-            CGRect r = [layer convertRect:layer.bounds toLayer:window.layer];
-            [parts addObject:[NSString stringWithFormat:@"  layer %@ %@ mask %@", NSStringFromClass(layer.class), NSStringFromCGRect(r),
-                              layer.mask ? NSStringFromCGRect([layer.mask convertRect:layer.mask.bounds toLayer:window.layer]) : @"none"]];
-        }
+        describe(v.layer, 1);
     });
+    UIViewController *owner = nil;
+    for (UIResponder *r = feed.nextResponder; r && !owner; r = r.nextResponder)
+        if ([r isKindOfClass:UIViewController.class]) owner = (UIViewController *)r;
+    [parts insertObject:[NSString stringWithFormat:@"feed %@ safe %@ inset %@ adjusted %@ behavior %ld, page %@ additional safe %@",
+                         NSStringFromCGRect(SGFrameIn(feed, window)), NSStringFromUIEdgeInsets(feed.safeAreaInsets),
+                         NSStringFromUIEdgeInsets(feed.contentInset), NSStringFromUIEdgeInsets(feed.adjustedContentInset),
+                         (long)feed.contentInsetAdjustmentBehavior, owner ? NSStringFromClass(owner.class) : @"none",
+                         owner ? NSStringFromUIEdgeInsets(owner.additionalSafeAreaInsets) : @"-"] atIndex:0];
     BOOL edgeHidden = NO;
     if (@available(iOS 26.0, *)) edgeHidden = feed.topEdgeEffect.hidden;
-    SGLog(@"[diag:home-top-blur] band test %ld: header %@, container %@, offset %.1f, edge hidden %d | %@", (long)variant,
-          NSStringFromCGRect(header), NSStringFromCGRect(below), feed.contentOffset.y + feed.adjustedContentInset.top,
-          edgeHidden, [parts componentsJoinedByString:@" | "]);
+    SGLog(@"[diag:home-top-blur] band test %ld: header %@, container %@, offset %.1f, edge hidden %d", (long)variant,
+          NSStringFromCGRect(header), NSStringFromCGRect(below), feed.contentOffset.y + feed.adjustedContentInset.top, edgeHidden);
+    // In lines of a few parts: the system log cuts a long line.
+    for (NSUInteger i = 0; i < parts.count; i += 4) {
+        NSArray<NSString *> *chunk = [parts subarrayWithRange:NSMakeRange(i, MIN((NSUInteger)4, parts.count - i))];
+        SGLog(@"[diag:home-top-blur] band test %ld layers %lu: %@", (long)variant, (unsigned long)i / 4,
+              [chunk componentsJoinedByString:@" | "]);
+    }
 }
 
 static void shapeEdge(UIScrollView *feed) {

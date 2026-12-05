@@ -11,6 +11,7 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <MediaPlayer/MediaPlayer.h>
+#import <substrate.h>
 #import "Core/SGCore.h"
 #import "Shared/Player/PlayerState.h"
 #import "Shared/Player/SleepTimer.h"
@@ -32,7 +33,8 @@ API_AVAILABLE(ios(17.0))
                 tint:(NSString *)tint trackStart:(NSDate *)trackStart trackEnd:(NSDate *)trackEnd pausedAt:(NSNumber *)pausedAt
          translation:(NSString *)translation cover:(NSData *)cover textSize:(NSInteger)textSize
            alignment:(NSInteger)alignment noLyrics:(BOOL)noLyrics withoutLyrics:(NSInteger)withoutLyrics
-             colors:(NSInteger)colors accent:(NSString *)accent progressBar:(BOOL)progressBar;
+             colors:(NSInteger)colors accent:(NSString *)accent progressBar:(BOOL)progressBar
+               liked:(NSNumber *)liked contextURI:(NSString *)contextURI contextName:(NSString *)contextName;
 + (void)end;
 + (void)endBeforeExit;
 @end
@@ -94,6 +96,14 @@ static NSMutableSet<NSString *> *sg_lookEnded;
 static NSDate *sg_lastStart;
 static NSDate *sg_lastSent;
 static SGLiveActivityTab sg_tab;
+// The strip's heart: whether the playing track is in Liked Songs, nil while unknown. Asked of the collection platform
+// at each new track and again every kLikedAgain, so a like or unlike made in Spotify shows too; the strip's own like
+// sets it at once, and an answer to a question asked before that like is set aside.
+static const NSTimeInterval kLikedAgain = 10;
+static NSString *sg_likedTrack;
+static NSNumber *sg_liked;
+static NSDate *sg_likedAskedAt;
+static NSUInteger sg_likedTurn;
 
 static void tick(void) API_AVAILABLE(ios(17.0));
 // When ActivityKit last said none is showing, with the app in the background; until kRefresh on, nothing is sent.
@@ -171,6 +181,58 @@ static NSArray<SPTPlayerTrack *> *upNext(SPTPlayerState *state) {
 // 0 off, 1 the playlist or album, 2 the track.
 static NSInteger repeatModeOf(SPTPlayerOptions *options) {
     return options.repeatingTrack ? 2 : options.repeatingContext ? 1 : 0;
+}
+
+// The strip's heart for `track`, as last answered; asks again when due, and ticks when the answer changes it.
+static NSNumber *likedState(SPTPlayerTrack *track) API_AVAILABLE(ios(17.0)) {
+    NSString *uri = uriOf(track);
+    if (![uri isEqualToString:sg_likedTrack]) {
+        sg_likedTrack = uri;
+        sg_liked = nil;
+        sg_likedAskedAt = nil;
+        sg_likedTurn++;
+        static int logged;
+        if (logged++ < 3) SGLog(@"live activity: %@, in_collection in its metadata %@, context %@", uri,
+                                track.metadata[@"collection.in_collection"], SGPlayerState().contextMetadata[@"context_description"]);
+    }
+    if (!sg_likedAskedAt || -sg_likedAskedAt.timeIntervalSinceNow > kLikedAgain) {
+        sg_likedAskedAt = [NSDate date];
+        NSUInteger turn = sg_likedTurn;
+        SGTrackLiked(uri, ^(BOOL known, BOOL liked) {
+            if (turn != sg_likedTurn) return;
+            if (!known) {
+                // The core's own word, when the track carries it, until the platform answers.
+                id meta = track.metadata[@"collection.in_collection"];
+                if (!sg_liked && [meta respondsToSelector:@selector(boolValue)]) sg_liked = @([meta boolValue]);
+                return;
+            }
+            if (sg_liked && sg_liked.boolValue == liked) return;
+            sg_liked = @(liked);
+            if (sg_timer) tick();
+        });
+    }
+    return sg_liked;
+}
+
+// The strip's link: the page the track plays from and its name, or neither when it plays from no page (a search,
+// the queue) or the page has no name to show.
+static void contextOf(SPTPlayerState *state, SPTPlayerTrack *track, NSString **uri, NSString **name) {
+    NSString *context = SGURIString(state.contextURI);
+    NSDictionary *meta = [state respondsToSelector:@selector(contextMetadata)] ? state.contextMetadata : nil;
+    id described = meta[@"context_description"];
+    NSString *title = [described isKindOfClass:NSString.class] ? described : nil;
+    if ([context containsString:@":collection"]) {
+        if (!title.length) title = @"Liked Songs";
+    } else if ([context hasPrefix:@"spotify:album:"]) {
+        if (!title.length) title = track.metadata[@"album_title"];
+    } else if ([context hasPrefix:@"spotify:artist:"]) {
+        if (!title.length) title = track.artistName;
+    } else if (![context containsString:@":playlist:"] && ![context hasPrefix:@"spotify:show:"]) {
+        title = nil;
+    }
+    if (!title.length) return;
+    *uri = context;
+    *name = title;
 }
 
 // The line being sung and the one after it; before the first line, between lines and without lyrics
@@ -353,11 +415,24 @@ static void tick(void) API_AVAILABLE(ios(17.0)) {
         }
     }
 
-    BOOL panel = view == SGLiveActivityPanel;
+    BOOL panel = view == SGLiveActivityPanel, strip = view == SGLiveActivityStrip;
     // Every view sends the track, which Apple Watch and CarPlay show beside the cover.
     NSString *title = track.trackTitle ?: @"", *artist = track.artistName ?: @"";
     BOOL shuffle = panel && state.options.shufflingContext;
-    NSInteger repeatMode = panel ? repeatModeOf(state.options) : 0;
+    NSInteger repeatMode = panel || strip ? repeatModeOf(state.options) : 0;
+    NSNumber *liked = strip ? likedState(track) : nil;
+    NSString *contextURI = nil, *contextName = nil;
+    if (strip) {
+        contextOf(state, track, &contextURI, &contextName);
+        // What the strip shows, logged when it moves, so the log says how long a tap or a new track took to reach it.
+        static NSString *told;
+        NSString *now = [NSString stringWithFormat:@"repeat %ld, liked %@, %@ (%@) from context %@", (long)repeatMode,
+                         liked ? liked.stringValue : @"unknown", contextName ?: @"no link", contextURI ?: @"-", SGURIString(state.contextURI)];
+        if (![now isEqualToString:told]) {
+            told = now;
+            SGLog(@"live activity: strip shows %@", now);
+        }
+    }
     NSInteger tab = panel ? sg_tab : 0;
     SGSleepTimerMode sleepMode = SGSleepTimerCurrentMode();
     NSDate *sleepEnd = SGSleepTimerEnd();
@@ -370,7 +445,7 @@ static void tick(void) API_AVAILABLE(ios(17.0)) {
         @((long long)sleepEnd.timeIntervalSince1970), @(sleepMode), tint ?: @"", translation ?: @"",
         paused ? @0 : @((long long)trackStart.timeIntervalSince1970), paused ? @(round(pausedAt.doubleValue * 100)) : @0,
         cover ? sg_artTrack : @"", @(textSize), @(alignment), @(noLyrics), @(withoutLyrics), @(colors), accent ?: @"", @(progressBar),
-        titles, artists, uris];
+        liked ?: @-1, contextURI ?: @"", contextName ?: @"", titles, artists, uris];
     if ([fields isEqualToArray:sg_shownFields] && -sg_lastSent.timeIntervalSinceNow < kRefresh) return;
 
     NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithObjects:@(view).stringValue, paused ? @"1" : @"0", line, next,
@@ -378,7 +453,8 @@ static void tick(void) API_AVAILABLE(ios(17.0)) {
         @((long long)sleepEnd.timeIntervalSince1970).stringValue, @(sleepMode).stringValue, tint ?: @"", translation ?: @"",
         paused ? @"" : @((long long)trackStart.timeIntervalSince1970).stringValue, paused ? @(round(pausedAt.doubleValue * 100)).stringValue : @"",
         cover ? sg_artTrack : @"", @(textSize).stringValue, @(alignment).stringValue, noLyrics ? @"1" : @"0",
-        @(withoutLyrics).stringValue, @(colors).stringValue, accent ?: @"", progressBar ? @"1" : @"0", nil];
+        @(withoutLyrics).stringValue, @(colors).stringValue, accent ?: @"", progressBar ? @"1" : @"0",
+        liked ? liked.stringValue : @"", contextURI ?: @"", contextName ?: @"", nil];
     for (NSUInteger i = 0; i < titles.count; i++) [parts addObject:[NSString stringWithFormat:@"%@\t%@\t%@", titles[i], artists[i], uris[i]]];
     send([parts componentsJoinedByString:@"\n"], fields, ^{
         [SGLiveActivityBridge showWithView:view paused:paused line:line nextLine:next titles:titles artists:artists uris:uris
@@ -387,7 +463,8 @@ static void tick(void) API_AVAILABLE(ios(17.0)) {
                             timerEndOfAlbum:sleepMode == SGSleepTimerEndOfAlbum
                                        tint:tint trackStart:trackStart trackEnd:trackEnd pausedAt:pausedAt translation:translation
                                       cover:cover textSize:textSize alignment:alignment noLyrics:noLyrics
-                              withoutLyrics:withoutLyrics colors:colors accent:accent progressBar:progressBar];
+                              withoutLyrics:withoutLyrics colors:colors accent:accent progressBar:progressBar
+                                      liked:liked contextURI:contextURI contextName:contextName];
     });
 }
 
@@ -424,6 +501,36 @@ static void runAction(NSString *action) {
         result = [player skipToNextTrackWithOptions:nil];
     } else if ([name isEqualToString:@"shuffle"]) {
         result = [player setShufflingContext:!state.options.shufflingContext];
+    } else if ([name isEqualToString:@"repeat"] && value.length) {
+        // The strip's: one button a mode, so a tap sets that mode whatever the card showed when it was tapped.
+        switch (MAX(0, MIN(2, value.integerValue))) {
+            case 0:
+                [player setRepeatingTrack:NO];
+                result = [player setRepeatingContext:NO];
+                break;
+            case 1:
+                [player setRepeatingTrack:NO];
+                result = [player setRepeatingContext:YES];
+                break;
+            default:
+                [player setRepeatingContext:YES];
+                result = [player setRepeatingTrack:YES];
+        }
+    } else if ([name isEqualToString:@"like"]) {
+        // The strip's heart adds and never takes out: on a track already liked, the tap does nothing.
+        NSString *uri = uriOf(state.track);
+        if (sg_liked.boolValue && [uri isEqualToString:sg_likedTrack]) {
+            SGLog(@"live activity: like, %@ is liked already", uri);
+            return;
+        }
+        if (!SGLikePlayingTrack()) {
+            SGLog(@"live activity: like, not sent for %@", uri);
+            return;
+        }
+        sg_likedTrack = uri;
+        sg_liked = @YES;
+        sg_likedAskedAt = [NSDate date];
+        sg_likedTurn++;
     } else if ([name isEqualToString:@"repeat"]) {
         // Off, then the playlist or album, then the track, then off again, the way Spotify's button goes.
         switch (repeatModeOf(state.options)) {
@@ -498,6 +605,61 @@ static void runShortcut(NSString *action, NSMutableDictionary *reply) API_AVAILA
     SGLog(@"shortcut: %@ -> %@", action, reply);
 }
 
+// Diagnostics for the strip's link: a tap on it should open Spotify with the page's spotify: URI, through the scene's
+// openURLContexts while Spotify runs, or through the app delegate's openURL. Logged on the way through, nothing changed;
+// only a page's URI, since other URLs (a sign-in's callback) can carry what the log should not.
+static NSString *pageURL(NSURL *url) {
+    NSString *text = url.absoluteString;
+    return [text hasPrefix:@"spotify:"] && ![text containsString:@"?"] ? text : [NSString stringWithFormat:@"a %@: URL", url.scheme];
+}
+
+static void (*orig_sceneOpenURLs)(id, SEL, UIScene *, NSSet<UIOpenURLContext *> *);
+static void sceneOpenURLs(id self, SEL _cmd, UIScene *scene, NSSet<UIOpenURLContext *> *contexts) {
+    for (UIOpenURLContext *context in contexts) SGLog(@"live activity: Spotify opened with %@ (scene)", pageURL(context.URL));
+    orig_sceneOpenURLs(self, _cmd, scene, contexts);
+}
+
+static BOOL (*orig_appOpenURL)(id, SEL, UIApplication *, NSURL *, NSDictionary *);
+static BOOL appOpenURL(id self, SEL _cmd, UIApplication *app, NSURL *url, NSDictionary *options) {
+    BOOL handled = orig_appOpenURL(self, _cmd, app, url, options);
+    SGLog(@"live activity: Spotify opened with %@ (app delegate, handled %@)", pageURL(url), handled ? @"yes" : @"no");
+    return handled;
+}
+
+static void watchOpenedURLs(void) {
+    static BOOL watching;
+    if (watching) return;
+    UIApplication *app = UIApplication.sharedApplication;
+    Class appDelegate = [app.delegate class];
+    SEL appSelector = @selector(application:openURL:options:);
+    if (appDelegate && class_getInstanceMethod(appDelegate, appSelector)) {
+        MSHookMessageEx(appDelegate, appSelector, (IMP)appOpenURL, (IMP *)&orig_appOpenURL);
+        watching = YES;
+    }
+    for (UIScene *scene in app.connectedScenes) {
+        Class sceneDelegate = [scene.delegate class];
+        SEL sceneSelector = @selector(scene:openURLContexts:);
+        if (!sceneDelegate || !class_getInstanceMethod(sceneDelegate, sceneSelector)) continue;
+        MSHookMessageEx(sceneDelegate, sceneSelector, (IMP)sceneOpenURLs, (IMP *)&orig_sceneOpenURLs);
+        watching = YES;
+        break;
+    }
+    SGLog(@"live activity: watching opened URLs on %@ and %@", appDelegate ? NSStringFromClass(appDelegate) : @"no app delegate",
+          watching ? @"the scene delegate" : @"no scene delegate");
+}
+
+// A new track or context shows on the strip at once rather than on its next tick, a second apart there.
+@interface SGLiveActivityObserver : NSObject <SGPlayerStateObserver>
+@end
+
+@implementation SGLiveActivityObserver
+- (void)playerStateDidChange:(SPTPlayerState *)state {
+    if (@available(iOS 17.0, *)) {
+        if (sg_timer && SGInt(SGKeyLiveActivityView, SGLiveActivityLyrics) == SGLiveActivityStrip) tick();
+    }
+}
+@end
+
 void SGSetLiveActivityEnabled(BOOL on) {
     if (@available(iOS 17.0, *)) {
         [sg_timer invalidate];
@@ -514,6 +676,9 @@ void SGSetLiveActivityEnabled(BOOL on) {
         }
         static dispatch_once_t observing;
         dispatch_once(&observing, ^{
+            static SGLiveActivityObserver *observer;
+            observer = [SGLiveActivityObserver new];
+            SGAddPlayerStateObserver(observer);
             NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
             // The card's intents post from a background thread. With a queue, the post would wait for main, which
             // waits on Spotify's core at a launch in the background: no queue, and on to main without waiting.
@@ -572,6 +737,9 @@ void SGSetLiveActivityEnabled(BOOL on) {
             if ((!on && SGLiveActivityBridge.isShowing) || (on && UIApplication.sharedApplication.applicationState != UIApplicationStateBackground))
                 [SGLiveActivityBridge end];
             if (on) SGSetLiveActivityEnabled(YES);
+            // Only for the strip, whose link these logs follow; a scene connects a moment after launch.
+            if (on && SGInt(SGKeyLiveActivityView, SGLiveActivityLyrics) == SGLiveActivityStrip)
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ watchOpenedURLs(); });
         });
     }
 }

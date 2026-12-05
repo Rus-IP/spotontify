@@ -1,5 +1,5 @@
 // The card is built again for every step, from stack views that follow the widget's SwiftUI stacks one for one
-// (FamilyView, LyricsView, QueueView, PanelView and its pages), at the sizes its text styles have at the default
+// (FamilyView, LyricsView, QueueView, PanelView and its pages, StripView), at the sizes its text styles have at the default
 // text size: it is a picture of the lock screen, so it does not grow with the page's text. The new card
 // crossfades over the old one. The step timer runs only while the page shows and Spotify is in front.
 #import "Core/SGCore.h"
@@ -46,6 +46,7 @@ static NSInteger stepsIn(NSInteger view) {
     switch (view) {
         case SGLiveActivityLyrics: return kLineCount + 1;   // the lines, then a track with no lyrics
         case SGLiveActivityPanel: return TabCount;
+        case SGLiveActivityStrip: return 3;                 // repeat off, the playlist, the track
         default: return 1;
     }
 }
@@ -281,20 +282,72 @@ static UIView *panelView(Look look, NSInteger tab) {
     return stack(@[tabRow, page], UILayoutConstraintAxisVertical, 6);
 }
 
+// StripView: the page's name, a button a repeat mode, the step's lit, and the heart, filled once liked.
+static UIView *stripIcon(NSString *name, BOOL slashed, BOOL lit, Look look) {
+    UIColor *color = lit ? accentOf(look) : dim(0.85);
+    UIImageView *icon = symbol(name, kHeadline, UIFontWeightSemibold, color);
+    if (slashed) {
+        UIView *slash = [UIView new];
+        slash.backgroundColor = color;
+        slash.layer.cornerRadius = 1;
+        slash.frame = CGRectMake(0, 0, 2, 24);
+        slash.transform = CGAffineTransformMakeRotation(-M_PI_4);
+        slash.translatesAutoresizingMaskIntoConstraints = YES;
+        [icon addSubview:slash];
+        slash.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin
+            | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
+        slash.center = CGPointMake(icon.intrinsicContentSize.width / 2, icon.intrinsicContentSize.height / 2);
+    }
+    UIView *box = filled(icon, lit ? [accentOf(look) colorWithAlphaComponent:0.22] : UIColor.clearColor, 12, 36, 0);
+    [box.widthAnchor constraintEqualToConstant:44].active = YES;
+    return box;
+}
+
+static UIView *stripView(Look look, NSInteger step) {
+    UILabel *name = label(@"Late Night Drive", font(kFootnote, UIFontWeightSemibold), UIColor.whiteColor, 1, NSTextAlignmentNatural);
+    [name setContentHuggingPriority:UILayoutPriorityDefaultLow - 1 forAxis:UILayoutConstraintAxisHorizontal];
+    [name setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    UIStackView *pill = stack(@[symbol(@"music.note.list", kSubheadline, UIFontWeightSemibold, UIColor.whiteColor), name,
+                                symbol(@"chevron.right", kCaption2, UIFontWeightSemibold, dim(0.5))], UILayoutConstraintAxisHorizontal, 6);
+    pill.alignment = UIStackViewAlignmentCenter;
+    UIView *link = filled(pill, idle(), 12, 36, 10);
+    [link setContentHuggingPriority:UILayoutPriorityDefaultLow - 1 forAxis:UILayoutConstraintAxisHorizontal];
+    UIView *divider = [UIView new];
+    divider.backgroundColor = dim(0.18);
+    [divider.widthAnchor constraintEqualToConstant:1].active = YES;
+    pin(divider, 20);
+    UIStackView *row = stack(@[link, stripIcon(@"repeat", YES, step == 0, look), stripIcon(@"repeat", NO, step == 1, look),
+                               stripIcon(@"repeat.1", NO, step == 2, look), divider,
+                               stripIcon(step > 0 ? @"heart.fill" : @"heart", NO, step > 0, look)],
+                             UILayoutConstraintAxisHorizontal, 4);
+    row.alignment = UIStackViewAlignmentCenter;
+    [row setCustomSpacing:6 afterView:row.arrangedSubviews[3]];
+    [row setCustomSpacing:6 afterView:divider];
+    return row;
+}
+
 // FamilyView: the cover beside what the view shows, the bar under both; the control menu without the cover.
 static UIView *card(Look look, NSInteger step) {
-    BOOL panel = look.view == SGLiveActivityPanel;
-    UIView *content = look.view == SGLiveActivityLyrics ? lyricsView(look, step) : panel ? panelView(look, step) : queueView();
-    NSMutableArray<UIView *> *top = [NSMutableArray array];
-    if (look.artwork && !panel) [top addObject:cover(52)];
-    [top addObject:content];
-    UIStackView *row = stack(top, UILayoutConstraintAxisHorizontal, 12);
-    row.alignment = UIStackViewAlignmentCenter;
-    NSMutableArray<UIView *> *rows = [NSMutableArray arrayWithObject:row];
-    if (look.progress) [rows addObject:progressBar(0.3 + 0.06 * step)];
-    UIStackView *family = stack(rows, UILayoutConstraintAxisVertical, panel ? 6 : 10);
-    family.layoutMarginsRelativeArrangement = YES;
-    family.directionalLayoutMargins = panel ? NSDirectionalEdgeInsetsMake(8, 12, 8, 12) : NSDirectionalEdgeInsetsMake(12, 16, 12, 16);
+    BOOL panel = look.view == SGLiveActivityPanel, strip = look.view == SGLiveActivityStrip;
+    UIStackView *family;
+    if (strip) {
+        // The strip alone, no cover or bar.
+        family = stack(@[stripView(look, step)], UILayoutConstraintAxisVertical, 0);
+        family.layoutMarginsRelativeArrangement = YES;
+        family.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(6, 6, 6, 6);
+    } else {
+        UIView *content = look.view == SGLiveActivityLyrics ? lyricsView(look, step) : panel ? panelView(look, step) : queueView();
+        NSMutableArray<UIView *> *top = [NSMutableArray array];
+        if (look.artwork && !panel) [top addObject:cover(52)];
+        [top addObject:content];
+        UIStackView *row = stack(top, UILayoutConstraintAxisHorizontal, 12);
+        row.alignment = UIStackViewAlignmentCenter;
+        NSMutableArray<UIView *> *rows = [NSMutableArray arrayWithObject:row];
+        if (look.progress) [rows addObject:progressBar(0.3 + 0.06 * step)];
+        family = stack(rows, UILayoutConstraintAxisVertical, panel ? 6 : 10);
+        family.layoutMarginsRelativeArrangement = YES;
+        family.directionalLayoutMargins = panel ? NSDirectionalEdgeInsetsMake(8, 12, 8, 12) : NSDirectionalEdgeInsetsMake(12, 16, 12, 16);
+    }
 
     // The card's background: the cover's color, or under Plain the system's material.
     UIView *background;
@@ -329,6 +382,8 @@ static NSString *stepName(NSInteger view, NSInteger step) {
                                      : @"Lyrics, a track with no synced lyrics";
         case SGLiveActivityPanel:
             return [@"Control menu, " stringByAppendingString:@[@"Controls tab", @"Queue tab", @"Timer tab"][step]];
+        case SGLiveActivityStrip:
+            return [@"Strip, " stringByAppendingString:@[@"repeat off", @"repeating the playlist, liked", @"repeating the track, liked"][step]];
         default:
             return @"Queue, the tracks up next";
     }
@@ -419,7 +474,7 @@ static NSString *stepName(NSInteger view, NSInteger step) {
 
 - (void)reload {
     NSInteger view = SGInt(SGKeyLiveActivityView, SGLiveActivityLyrics);
-    if (view < SGLiveActivityLyrics || view > SGLiveActivityPanel) view = SGLiveActivityLyrics;
+    if (view < SGLiveActivityLyrics || view > SGLiveActivityStrip) view = SGLiveActivityLyrics;
     if (view != _view) {
         _view = view;
         _step = 0;

@@ -9,7 +9,7 @@
 #import "SGLiveActivityPreview.h"
 
 static NSArray<NSString *> *viewNames(void) {
-    return @[@"Lyrics", @"Queue", @"Control menu"];
+    return @[@"Lyrics", @"Queue", @"Control menu", @"Strip"];
 }
 
 @interface SGLiveActivityPage : SGModPage
@@ -104,6 +104,8 @@ UIViewController *SGLiveActivitySettingsPage(void) {
     SGModRow *colors = menuRow(@"Colors", SGKeyLiveActivityColors, @[@"Spotify", @"Artwork", @"Plain"], SGLiveActivityColorsSpotify, refresh);
     SGModRow *progress = SGSwitchRow(@"Progress bar", nil, SGKeyLiveActivityProgressBar);
     progress.changed = switched;
+    // The strip has neither.
+    for (SGModRow *row in @[artwork, progress]) row.visible = ^BOOL { return SGInt(SGKeyLiveActivityView, SGLiveActivityLyrics) != SGLiveActivityStrip; };
     // The sleep timer's own: the card's Timer tab, the Sleep Timer shortcut and its control all fade by it, card on or
     // off, and so does Spotify's own timer from the player's menu (Shared/Player/SpotifySleepTimer.m).
     NSArray<NSString *> *fades = SGSleepTimerFadeNames();

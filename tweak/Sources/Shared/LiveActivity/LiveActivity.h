@@ -1,9 +1,9 @@
 // The Live Activity (Mod Settings > Live Activity), on the lock screen and in the Dynamic
-// Island (iOS 17+), under either look: it draws on no Spotify screen of its own. In one of three views: the line being sung with the next one under it, the tracks
+// Island (iOS 17+), under either look: it draws on no Spotify screen of its own. In one of four views: the line being sung with the next one under it, the tracks
 // up next (a tap on one skipping ahead to it), or the control menu, tabs of Controls (previous, play and
 // pause, next, shuffle, repeat), Queue and a sleep Timer of the mod's own (Shared/Player/SleepTimer.h)
 // that fades the sound out (over the page's Fade out choice) and pauses Spotify, at a time or at the end of
-// the track, album or playlist.
+// the track, album or playlist; or the strip, one row of the page the song plays from, repeat's three modes and the like.
 //
 //     LiveActivity.x              polls the player, sends the activity a new state when what it shows changes
 //     LiveActivityBridge.swift    ActivityKit, which is Swift only
@@ -54,6 +54,7 @@ typedef NS_ENUM(NSInteger, SGLiveActivityView) {
     SGLiveActivityLyrics = 0,
     SGLiveActivityQueue,
     SGLiveActivityPanel,   // the control menu
+    SGLiveActivityStrip,   // one row: where the song plays from, repeat's three modes and the like
 };
 
 // SGLyricsAttributes.ContentState's textSize; the widget gives each a text style.

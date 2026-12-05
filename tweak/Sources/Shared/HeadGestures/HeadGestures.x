@@ -25,6 +25,7 @@
 // sheet's signal to move. A haptic comes with it while Spotify is in front, and Spotify's own "Added to
 // Liked Songs" toast shows only then too.
 #import <AudioToolbox/AudioToolbox.h>
+#import <objc/message.h>
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMotion/CoreMotion.h>
 #import "Core/SGCore.h"
@@ -34,6 +35,12 @@
 
 @protocol SGCollectionPlatform <NSObject>
 - (void)addURL:(NSURL *)url showUIConfirmation:(BOOL)show completion:(id)completion;
+- (id)stateProvider;
+@end
+
+// SPTCollectionPlatformStateProvider's, answered with an SPTCollectionPlatformState (isInCollection) or an error.
+@protocol SGCollectionStateProvider <NSObject>
+- (id)collectionStateForURL:(NSURL *)url completion:(void (^)(id state, NSError *error))completion;
 @end
 
 // Tink, the passcode key's, should the cue's player not load.
@@ -192,6 +199,43 @@ BOOL SGLikePlayingTrack(void) {
         SGLog(@"head gestures: liked %@", uri);
     }];
     return YES;
+}
+
+void SGTrackLiked(NSString *uri, void (^done)(BOOL known, BOOL liked)) {
+    id platform = sg_platform;
+    id provider = [platform respondsToSelector:@selector(stateProvider)] ? [(id<SGCollectionPlatform>)platform stateProvider] : nil;
+    SEL ask = @selector(collectionStateForURL:completion:);
+    id asked = [provider respondsToSelector:ask] ? provider : [platform respondsToSelector:ask] ? platform : nil;
+    NSURL *url = [uri hasPrefix:@"spotify:track:"] ? [NSURL URLWithString:uri] : nil;
+    if (!asked || !url) {
+        static int told;
+        if (told++ < 3) SGLog(@"liked: cannot ask for %@ (platform %@, provider %@)", uri, platform ? NSStringFromClass([platform class]) : @"nil",
+                              provider ? NSStringFromClass([provider class]) : @"nil");
+        done(NO, NO);
+        return;
+    }
+    // The answer comes through a request token, held here until it answers in case letting it go cancels it.
+    static NSMutableSet *waiting;
+    if (!waiting) waiting = [NSMutableSet set];
+    __block id token = nil;
+    __block BOOL answered = NO;
+    NSDate *askedAt = [NSDate date];
+    NSString *askedOf = NSStringFromClass([asked class]);
+    token = [(id<SGCollectionStateProvider>)asked collectionStateForURL:url completion:^(id state, NSError *error) {
+        BOOL known = !error && [state respondsToSelector:@selector(isInCollection)];
+        BOOL liked = known && ((BOOL (*)(id, SEL))objc_msgSend)(state, @selector(isInCollection));
+        static int told;
+        if (told++ < 6 || !known) SGLog(@"liked: %@ asked of %@, %@ in %.0f ms (%@%@)", uri, askedOf,
+                                        known ? (liked ? @"liked" : @"not liked") : @"unknown",
+                                        -askedAt.timeIntervalSinceNow * 1000, state ? NSStringFromClass([state class]) : @"no state",
+                                        error ? [@", " stringByAppendingString:error.localizedDescription] : @"");
+        dispatch_async(dispatch_get_main_queue(), ^{
+            answered = YES;
+            if (token) [waiting removeObject:token];
+            done(known, liked);
+        });
+    }];
+    if (token && !answered) [waiting addObject:token];
 }
 
 // Whether it was sent: the player answers later, if at all.

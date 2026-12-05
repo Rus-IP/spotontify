@@ -6,9 +6,9 @@ import Foundation
 
 @available(iOS 16.1, *)
 struct SGLyricsAttributes: ActivityAttributes {
-    // Which of the three the activity shows, SGLiveActivityView's values.
+    // Which of the four the activity shows, SGLiveActivityView's values.
     enum View: Int, Codable, Hashable {
-        case lyrics, queue, panel
+        case lyrics, queue, panel, strip
     }
 
     // The control menu's tabs.
@@ -69,6 +69,11 @@ struct SGLyricsAttributes: ActivityAttributes {
         var accent: String?
         // The track's progress bar; nil or true shows it.
         var progressBar: Bool?
+        // The strip: the track is in Liked Songs (nil while unknown), and the playlist, album or artist it plays
+        // from, as a spotify: URI and a name, which a tap on the strip opens; nil when it plays from no page.
+        var liked: Bool?
+        var contextURI: String?
+        var contextName: String?
     }
 }
 
@@ -105,7 +110,8 @@ struct SGPlayQueuedTrackIntent: LiveActivityIntent {
     }
 }
 
-// A control menu action: tab:N, toggle, previous, next, shuffle, repeat, timer:15|30|60|track|album|add|cancel.
+// A control menu or strip action: tab:N, toggle, previous, next, shuffle, repeat (the next mode), repeat:0|1|2 (that mode),
+// like, timer:15|30|60|track|album|add|cancel.
 @available(iOS 17.0, *)
 struct SGLiveActivityActionIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Control menu action"

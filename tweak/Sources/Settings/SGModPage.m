@@ -892,11 +892,10 @@ static void showWaiting(UITableViewCell *cell, BOOL waiting, NSString *switchTit
     NSIndexPath *path = [self pathOfRow:row];
     if (!path) return;
     UITableView *table = self.tableView;
-    // Its height follows a line that changes length, without the rows around it sliding.
+    // Reloaded rather than reconfigured: the rows' cells come from a dequeue without an index path, which need not
+    // hand back the cell being reconfigured (UIKit throws then). Its height follows a line that changes length.
     [UIView performWithoutAnimation:^{
-        [table beginUpdates];
-        [table reconfigureRowsAtIndexPaths:@[path]];
-        [table endUpdates];
+        [table reloadRowsAtIndexPaths:@[path] withRowAnimation:UITableViewRowAnimationNone];
     }];
 }
 
@@ -1230,8 +1229,11 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
     showBusy(cell, busyLine != nil, fraction);
     if (busyLine || off) cell.selectionStyle = UITableViewCellSelectionStyleNone;
     if (off) cell.contentView.alpha = kWaitingAlpha;
-    cell.accessibilityTraits = off || busyLine ? cell.accessibilityTraits | UIAccessibilityTraitNotEnabled
-                                               : cell.accessibilityTraits & ~UIAccessibilityTraitNotEnabled;
+    // Written only when it changes, so a reused cell's traits are otherwise left as the row's kind set them.
+    BOOL dim = off || busyLine;
+    if (dim || (cell.accessibilityTraits & UIAccessibilityTraitNotEnabled))
+        cell.accessibilityTraits = dim ? cell.accessibilityTraits | UIAccessibilityTraitNotEnabled
+                                       : cell.accessibilityTraits & ~UIAccessibilityTraitNotEnabled;
     return cell;
 }
 

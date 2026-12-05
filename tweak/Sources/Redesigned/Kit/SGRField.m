@@ -71,6 +71,7 @@ static const NSTimeInterval kListLook = 0.05;   // how often a held list is look
     NSString *_listPrint;   // what the list held at the last look, and since when
     CFTimeInterval _listSince;
     SGRSkeleton *_skeleton;
+    NSString *_skeletonKey;
     CALayer *_solid;
     CAGradientLayer *_black;
     CALayer *_backdrop;
@@ -324,8 +325,9 @@ static const NSTimeInterval kListLook = 0.05;   // how often a held list is look
 - (void)showPage {
     // A page with no artwork has nothing to read; one held with its list still waits for the list.
     _artless = YES;
-    if (_waitsForList && _veil) [self sgr_lookAtList];
-    else [self sgr_showPage:@"it has no artwork"];
+    // The look started with the hold goes on and shows it.
+    if (_waitsForList && _veil) return;
+    [self sgr_showPage:@"it has no artwork"];
 }
 
 - (NSString *)sgr_heldFor {
@@ -366,8 +368,8 @@ static NSString *listPrint(UIScrollView *list) {
     });
 }
 
-- (void)drawSkeleton:(void (^)(SGRSkeleton *skeleton))draw {
-    if (!draw || !_veil || _skeleton.drawn) return;
+- (void)drawSkeletonFor:(NSString *)key draw:(void (^)(SGRSkeleton *skeleton))draw {
+    if (!draw || !_veil || (_skeleton.drawn && [key isEqualToString:_skeletonKey])) return;
     if (!_skeleton) {
         _skeleton = [[SGRSkeleton alloc] initWithFrame:_veil.bounds];
         _skeleton.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -375,6 +377,8 @@ static NSString *listPrint(UIScrollView *list) {
     }
     if (_veil.bounds.size.width < 1 || _veil.bounds.size.height < 1) return;
     _skeleton.frame = _veil.bounds;
+    [_skeleton clear];
+    _skeletonKey = [key copy];
     draw(_skeleton);
 }
 

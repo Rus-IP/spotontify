@@ -639,11 +639,10 @@ static void applyWash(UIView *page) {
 
 static void applyHeader(UIView *header, UIView *page) {
     if (!SGRFindByIdentifier(header, @"CreativeWorkPlatform.Components.UI.TitleRow", &kTitleKey)) return;
-    SGRAlbumHoldPage(page);
+    SGRAlbumHoldPage(page, header);
     applyWash(page);
     NSString *artist, *album;
     SGRHeaderInfo *info = applyInfo(header, page, &artist, &album);
-    SGRAlbumDrawSkeleton(page, info);
 
     // The picture reaches to where the content's top is at rest, plus the title and the artist. The header at
     // rest is the tallest it has been, so the picture does not change size as the header loads or scrolls;
@@ -656,6 +655,7 @@ static void applyHeader(UIView *header, UIView *page) {
     }
     if (rest <= 0) rest = header.bounds.size.height;
     CGFloat bottom = rest - SGRHeaderInfoBottom - [info contentHeightForWidth:header.bounds.size.width] + SGRHeaderInfoTitleRise;
+    SGRAlbumDrawSkeleton(page, header, info, [header convertPoint:CGPointMake(0, bottom) toView:page].y);
     UIView *cover = SGRFindByIdentifier(header, @"CreativeWorkPlatform.Components.UI.ArtWorkElement.WithCoverArt", &kCoverKey);
     if (cover) applyHero(header, cover, bottom);
     hero = objc_getAssociatedObject(header, &kHeroKey);

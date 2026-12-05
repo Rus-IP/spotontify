@@ -66,9 +66,10 @@
 // one frame, no fade, and the skeleton with it. A list that does not settle is shown after SGRFieldListLimit.
 // `list` may be nil until the page has one.
 - (void)holdPage:(UIView *)page list:(UIScrollView *)list;
-// Draws the skeleton once, while the page is held and not yet drawn; `draw` gets it at the veil's size, in the
-// page's coordinates. Called from the page's own pass until it has drawn something.
-- (void)drawSkeleton:(void (^)(SGRSkeleton *skeleton))draw;
+// Draws the skeleton while the page is held, again only when `key` (where the page lays out what it draws) has
+// changed since the last drawing; `draw` gets it at the veil's size, in the page's coordinates. Called from the
+// page's own pass.
+- (void)drawSkeletonFor:(NSString *)key draw:(void (^)(SGRSkeleton *skeleton))draw;
 @end
 
 // How long a page waits for its artwork before it is shown anyway. The Music app shows something at once

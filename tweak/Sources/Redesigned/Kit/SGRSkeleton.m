@@ -1,8 +1,9 @@
 #import "SGRSkeleton.h"
 
 // Grey on black, as the Music app's own placeholders: the shapes a step lighter than the picture's place, so a
-// row reads as a row over it.
-static const CGFloat kShapeWhite = 0.12, kPictureWhite = 0.07;
+// row reads as a row over it. Both above 0.10: a grey at or under it is Spotify's base surface to the AMOLED hook
+// (SGRAmoled.x, CAGradientLayer -setColors:), which would paint the picture's place black.
+static const CGFloat kShapeWhite = 0.17, kPictureWhite = 0.11;
 static const CGFloat kPictureFade = 96;   // the picture's bottom stretch that fades into the field
 
 static NSDictionary *stillActions(void) {
@@ -29,6 +30,11 @@ static NSDictionary *stillActions(void) {
 
 - (BOOL)drawn {
     return _drawn;
+}
+
+- (void)clear {
+    for (CALayer *layer in [self.layer.sublayers copy]) [layer removeFromSuperlayer];
+    _drawn = NO;
 }
 
 - (void)addPictureTo:(CGFloat)bottom {

@@ -12,6 +12,8 @@
 - (void)addPictureTo:(CGFloat)bottom;
 // A shape with rounded corners: a line of text (a bar), a button, a cover.
 - (void)addShape:(CGRect)frame radius:(CGFloat)radius;
+// Takes everything drawn away, to draw again where the page now lays out.
+- (void)clear;
 // Whether anything has been drawn.
 @property (nonatomic, readonly) BOOL drawn;
 @end

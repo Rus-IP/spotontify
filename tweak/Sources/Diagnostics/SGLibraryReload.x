@@ -100,11 +100,16 @@ static void logList(UICollectionView *cv, SGWatchedList kind, NSString *what, NS
 %hook UICollectionView
 - (void)didMoveToWindow {
     %orig;
-    SGWatchedList kind = self.window ? watchedKind(self) : SGWatchedNone;
-    if (kind != SGWatchedNone) sg_lists[kind] = self;
+    if (!self.window || !SGHidden(@"spotifyglass.bugmark")) return;
+    SGWatchedList kind = watchedKind(self);
+    if (kind == SGWatchedNone || sg_lists[kind] == self) return;
+    sg_lists[kind] = self;
+    objc_setAssociatedObject(self, &kMadeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
+// Counted only with Bug mark on, on the lists followed; a list Spotify fills through a cell registration goes through
+// this call as well (dequeueConfiguredReusableCell… dequeues by the registration's identifier).
 - (__kindof UICollectionViewCell *)dequeueReusableCellWithReuseIdentifier:(NSString *)identifier forIndexPath:(NSIndexPath *)path {
-    if (self == sg_lists[SGWatchedLibrary] || self == sg_lists[SGWatchedHome]) {
+    if ((self == sg_lists[SGWatchedLibrary] || self == sg_lists[SGWatchedHome]) && SGHidden(@"spotifyglass.bugmark")) {
         NSUInteger made = [objc_getAssociatedObject(self, &kMadeKey) unsignedIntegerValue];
         objc_setAssociatedObject(self, &kMadeKey, @(made + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }

@@ -1732,19 +1732,33 @@ static const CGFloat kFeedGap = 24;
 // inset's is. YES once the page has it.
 static BOOL bandRoom(UIScrollView *feed) {
     if (!keepTitle()) return NO;
-    UIViewController *page = nil;
-    for (UIResponder *r = feed.nextResponder; r && !page; r = r.nextResponder)
-        if ([r isKindOfClass:UIViewController.class]) page = (UIViewController *)r;
-    if (![NSStringFromClass(page.class) containsString:@"EvoLoadableResourceViewController"]) {
-        static BOOL told;
-        if (!told) SGLog(@"redesign home: the feed's page is %@, the band keeps its height", page ? NSStringFromClass(page.class) : @"none");
-        told = YES;
-        return NO;
+    // The page found once per feed: this runs on every scroll.
+    static __weak UIScrollView *pageFeed;
+    static __weak UIViewController *evoPage;
+    UIViewController *page = evoPage;
+    if (pageFeed != feed || !page) {
+        page = nil;
+        for (UIResponder *r = feed.nextResponder; r && !page; r = r.nextResponder)
+            if ([r isKindOfClass:UIViewController.class]) page = (UIViewController *)r;
+        if (![NSStringFromClass(page.class) containsString:@"EvoLoadableResourceViewController"]) {
+            static BOOL told;
+            if (!told) SGLog(@"redesign home: the feed's page is %@, the band keeps its height", page ? NSStringFromClass(page.class) : @"none");
+            told = YES;
+            return NO;
+        }
+        pageFeed = feed;
+        evoPage = page;
     }
     static char kRoomKey;
     UIEdgeInsets extra = page.additionalSafeAreaInsets;
     NSNumber *written = objc_getAssociatedObject(page, &kRoomKey);
     if (written && fabs(extra.top - written.doubleValue) < 0.5) return YES;
+    // Spotify setting the page's extra safe area again takes ours off: put back, and said in the log, so a page that
+    // keeps resetting it (a write on every pass) shows.
+    if (written) {
+        static NSUInteger resets;
+        if (resets++ < 5) SGLog(@"redesign home: the page's extra safe area was set to %.1f since ours, the band's 20pt go back on", extra.top);
+    }
     extra.top += kEdgeBelow;
     objc_setAssociatedObject(page, &kRoomKey, @(extra.top), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     page.additionalSafeAreaInsets = extra;

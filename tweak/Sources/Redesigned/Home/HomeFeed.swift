@@ -89,16 +89,29 @@ final class SGRHomeFeed: NSObject {
         return props.map { props -> Any in props.flatMap { parts(props: $0) } ?? NSNull() } as NSArray
     }
 
-    // Diagnostics (HomeDiag.x): one entry per section of the list, the HomeStructure case it holds and its payload's
-    // type ("shelf ShelfData"), the case alone for one with no payload, or "?" where the snapshot has none. nil when
-    // the model is not where it was found.
+    // The HomeStructure case a section holds and its payload's type ("shelf ShelfData"), the case alone for one with no
+    // payload, or "?" where the snapshot has none.
+    private static func kind(props: Any?) -> String {
+        guard let props else { return "?" }
+        let mirror = Mirror(reflecting: props)
+        guard let first = mirror.children.first else { return String(describing: props) }
+        return "\(first.label ?? "?") \(type(of: first.value))"
+    }
+
+    // Diagnostics (HomeDiag.x): one kind per section of the list. nil when the model is not where it was found.
     @objc(kindsOf:) static func kinds(of page: AnyObject?) -> NSArray? {
         guard let props = sectionProps(of: page) else { return nil }
-        return props.map { props -> String in
-            guard let props else { return "?" }
-            let mirror = Mirror(reflecting: props)
-            guard let first = mirror.children.first else { return String(describing: props) }
-            return "\(first.label ?? "?") \(type(of: first.value))"
+        return props.map { kind(props: $0) } as NSArray
+    }
+
+    // HomeSections.x: one entry per section of the list, its kind and its heading in one walk of the model:
+    // [kind, [small line, title] or NSNull]. nil when the model is not where it was found.
+    @objc(sectionsOf:) static func sections(of page: AnyObject?) -> NSArray? {
+        guard let props = sectionProps(of: page) else { return nil }
+        return props.map { props -> NSArray in
+            let heading: Any = props.flatMap { parts(props: $0) } ?? NSNull()
+            let entry: [Any] = [kind(props: props), heading]
+            return entry as NSArray
         } as NSArray
     }
 }

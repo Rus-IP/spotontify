@@ -113,6 +113,12 @@ static NSInteger sg_repeatAsked = -1;
 static NSDate *sg_repeatAskedAt;
 
 static void tick(void) API_AVAILABLE(ios(17.0));
+// From launch until the player first plays: none is started, so a launch on the session Spotify restores paused
+// does not put up a card for music nobody played. One already showing is updated as before, and once anything has
+// played this launch a pause keeps the card. Switching the card on from settings starts it at once.
+static BOOL sg_waitForPlay;
+// When send() last found none showing while it waited for a play: ActivityKit is not asked again within kRefresh.
+static NSDate *sg_waitAskedAt;
 // When ActivityKit last said none is showing, with the app in the background; until kRefresh on, nothing is sent.
 static NSDate *sg_noneAt;
 
@@ -137,6 +143,7 @@ static void send(NSString *shown, NSArray *fields, void (^show)(void)) API_AVAIL
     // and this runs four times a second. An activity ended from outside is started again within kRefresh.
     if ([shown isEqualToString:sg_shown] && -sg_lastSent.timeIntervalSinceNow < kRefresh) return;
     if (heldBack()) return;
+    if (sg_waitForPlay && sg_waitAskedAt && -sg_waitAskedAt.timeIntervalSinceNow < kRefresh) return;
     sg_noneAt = nil;
     BOOL background = UIApplication.sharedApplication.applicationState != UIApplicationStateActive;
     BOOL showing = SGLiveActivityBridge.isShowing;
@@ -155,6 +162,13 @@ static void send(NSString *shown, NSArray *fields, void (^show)(void)) API_AVAIL
             static NSUInteger told;
             if (told++ < 5) SGLog(@"live activity: none showing, not sent in the background");
             sg_noneAt = [NSDate date];
+            return;
+        }
+        if (sg_waitForPlay) {
+            static BOOL told;
+            if (!told) SGLog(@"live activity: none started, nothing has played since launch");
+            told = YES;
+            sg_waitAskedAt = [NSDate date];
             return;
         }
         if (sg_lastStart && -sg_lastStart.timeIntervalSinceNow < kStartRetry) return;
@@ -400,6 +414,67 @@ static void readArtwork(SPTPlayerState *state, NSString *trackID) {
     if (logged++ < 6) SGLog(@"live activity: cover of %@, %lu bytes", trackID, (unsigned long)sg_cover.length);
 }
 
+// [diag:la-life] Why a card outlives the lock-screen player (issue #21): the app's state changes with the player's,
+// the time iOS still gives in the background, and the last tick a process made, kept in a file the next launch reads,
+// so a process frozen or killed while paused says when it stopped. Only while Bug mark is on.
+static NSString *appStateName(UIApplicationState state) {
+    return state == UIApplicationStateActive ? @"active" : state == UIApplicationStateInactive ? @"inactive" : @"background";
+}
+
+static NSURL *lifeFile(void) {
+    NSURL *caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+    return [caches URLByAppendingPathComponent:@"spotifyglass-la-life.plist"];
+}
+
+static NSString *backgroundTime(void) {
+    NSTimeInterval left = UIApplication.sharedApplication.backgroundTimeRemaining;
+    return left > 24 * 60 * 60 ? @"unlimited" : [NSString stringWithFormat:@"%.0f s", left];
+}
+
+static void logLife(NSString *what, BOOL paused) API_AVAILABLE(ios(17.0)) {
+    if (!SGHidden(@"spotifyglass.bugmark")) return;
+    SGLog(@"[diag:la-life] %@: app %@, %@, card %@, background time %@", what,
+          appStateName(UIApplication.sharedApplication.applicationState), paused ? @"paused" : @"playing",
+          SGLiveActivityBridge.isShowing ? @"showing" : @"none", backgroundTime());
+}
+
+// Every tick watches the pause; in the background the tick is also written down, at most every 5 s.
+static void noteTick(BOOL paused) API_AVAILABLE(ios(17.0)) {
+    if (!SGHidden(@"spotifyglass.bugmark")) return;
+    static int lastPaused = -1;
+    UIApplicationState app = UIApplication.sharedApplication.applicationState;
+    if (lastPaused != (int)paused) {
+        if (lastPaused >= 0) logLife(paused ? @"paused" : @"playing", paused);
+        lastPaused = paused;
+    }
+    static NSDate *written;
+    if (app != UIApplicationStateBackground || (written && -written.timeIntervalSinceNow < 5)) return;
+    written = [NSDate date];
+    NSDictionary *tickInfo = @{@"t" : @(written.timeIntervalSince1970), @"paused" : @(paused), @"showing" : @(SGLiveActivityBridge.isShowing),
+                               @"app" : appStateName(app), @"left" : backgroundTime()};
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:tickInfo format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    [data writeToURL:lifeFile() atomically:YES];
+}
+
+// At launch: what the last process wrote before it stopped, then the file goes.
+static void readLastLife(void) API_AVAILABLE(ios(17.0)) {
+    NSURL *file = lifeFile();
+    NSData *data = [NSData dataWithContentsOfURL:file];
+    if (!data) return;
+    [NSFileManager.defaultManager removeItemAtURL:file error:nil];
+    if (!SGHidden(@"spotifyglass.bugmark")) return;
+    NSDictionary *last = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:nil];
+    if (![last isKindOfClass:NSDictionary.class]) return;
+    NSDate *at = [NSDate dateWithTimeIntervalSince1970:[last[@"t"] doubleValue]];
+    NSDateFormatter *format = [NSDateFormatter new];
+    format.dateFormat = @"HH:mm:ss";
+    SGLog(@"[diag:la-life] last process's last background tick at %@ (%.0f s before this launch): %@, card %@, app %@, background time %@; "
+          @"this launch: app %@, card %@", [format stringFromDate:at], -at.timeIntervalSinceNow,
+          [last[@"paused"] boolValue] ? @"paused" : @"playing", [last[@"showing"] boolValue] ? @"showing" : @"none", last[@"app"],
+          last[@"left"], appStateName(UIApplication.sharedApplication.applicationState),
+          SGLiveActivityBridge.isShowing ? @"showing" : @"none");
+}
+
 static void tick(void) API_AVAILABLE(ios(17.0)) {
     id<SPTPlayer> player = SGKaraokePlayer();
     SPTPlayerState *state = player.state;
@@ -409,6 +484,8 @@ static void tick(void) API_AVAILABLE(ios(17.0)) {
 
     NSInteger view = SGInt(SGKeyLiveActivityView, SGLiveActivityLyrics);
     BOOL paused = state.isPaused;
+    if (!paused) sg_waitForPlay = NO;
+    noteTick(paused);
     // Only the lyrics follow the song line by line; the other views' bar runs by itself from its dates.
     NSTimeInterval every = paused || view != SGLiveActivityLyrics ? kPausedTick : kTick;
     if (sg_timer && sg_tickEvery != every) startTimer(every);
@@ -743,6 +820,7 @@ static void watchOpenedURLs(void) {
 
 void SGSetLiveActivityEnabled(BOOL on) {
     if (@available(iOS 17.0, *)) {
+        sg_waitForPlay = NO;
         [sg_timer invalidate];
         sg_timer = nil;
         sg_shown = nil;
@@ -785,6 +863,13 @@ void SGSetLiveActivityEnabled(BOOL on) {
                 SGLog(@"live activity: app ending");
                 [SGLiveActivityBridge endBeforeExit];
             }];
+            // Posted on the main thread, like every app state change.
+            for (NSString *name in @[UIApplicationDidEnterBackgroundNotification, UIApplicationWillEnterForegroundNotification,
+                                     UIApplicationDidBecomeActiveNotification]) {
+                [center addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
+                    logLife([note.name stringByReplacingOccurrencesOfString:@"UIApplication" withString:@""], SGKaraokePlayer().state.isPaused);
+                }];
+            }
         });
         startTimer(kTick);
         SGLog(@"live activity: on");
@@ -817,7 +902,11 @@ void SGSetLiveActivityEnabled(BOOL on) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if ((!on && SGLiveActivityBridge.isShowing) || (on && UIApplication.sharedApplication.applicationState != UIApplicationStateBackground))
                 [SGLiveActivityBridge end];
-            if (on) SGSetLiveActivityEnabled(YES);
+            readLastLife();
+            if (on) {
+                SGSetLiveActivityEnabled(YES);
+                sg_waitForPlay = YES;
+            }
             // Only for the strip, whose link these logs follow; a scene connects a moment after launch.
             if (on && SGInt(SGKeyLiveActivityView, SGLiveActivityLyrics) == SGLiveActivityStrip)
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ watchOpenedURLs(); });

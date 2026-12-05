@@ -9,6 +9,7 @@
 // activity on or off: the control menu's actions, the like, Sing, and the same sleep timer, whose own clock
 // runs whether anything here ticks or not.
 #import <UIKit/UIKit.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import <substrate.h>
@@ -220,6 +221,37 @@ static NSNumber *likedState(SPTPlayerTrack *track) API_AVAILABLE(ios(17.0)) {
     return sg_liked;
 }
 
+// [diag:live-context] Once per context: everything the player says about where the track plays from, so a play
+// "from library" that leaves the strip's name empty (owner, 5 Dec 2026) shows its URI, metadata and play origin.
+static id askObject(id object, NSString *name) {
+    SEL selector = NSSelectorFromString(name);
+    if (!object || ![object respondsToSelector:selector]) return nil;
+    return ((id (*)(id, SEL))objc_msgSend)(object, selector);
+}
+
+static void logContext(SPTPlayerState *state, NSString *context, NSDictionary *meta, NSString *title) {
+    static NSString *logged;
+    static NSUInteger count;
+    if ([logged isEqualToString:context] || count >= 12) return;
+    logged = [context copy];
+    count++;
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    for (id key in meta) {
+        NSString *value = [meta[key] description];
+        if (value.length > 60) value = [[value substringToIndex:60] stringByAppendingString:@"…"];
+        [parts addObject:[NSString stringWithFormat:@"%@=%@", key, value]];
+    }
+    id origin = askObject(state, @"playOrigin");
+    NSMutableArray<NSString *> *originParts = [NSMutableArray array];
+    for (NSString *field in @[@"featureIdentifier", @"featureVersion", @"viewURI", @"referrerIdentifier", @"externalReferrer"]) {
+        id value = askObject(origin, field);
+        if (value) [originParts addObject:[NSString stringWithFormat:@"%@=%@", field, value]];
+    }
+    SGLog(@"[diag:live-context] %@ -> name %@ | metadata %@ | origin %@ %@", context.length ? context : @"(none)",
+          title.length ? title : @"(none)", [parts componentsJoinedByString:@", "], origin ? NSStringFromClass([origin class]) : @"(none)",
+          [originParts componentsJoinedByString:@", "]);
+}
+
 // The strip's link: the page the track plays from and its name, or neither when it plays from no page (a search,
 // the queue) or the page has no name to show.
 static void contextOf(SPTPlayerState *state, SPTPlayerTrack *track, NSString **uri, NSString **name) {
@@ -236,6 +268,7 @@ static void contextOf(SPTPlayerState *state, SPTPlayerTrack *track, NSString **u
     } else if (![context containsString:@":playlist:"] && ![context hasPrefix:@"spotify:show:"]) {
         title = nil;
     }
+    logContext(state, context, meta, title);
     if (!title.length) return;
     *uri = context;
     *name = title;

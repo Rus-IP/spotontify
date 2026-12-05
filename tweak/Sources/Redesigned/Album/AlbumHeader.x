@@ -643,6 +643,7 @@ static void applyHeader(UIView *header, UIView *page) {
     applyWash(page);
     NSString *artist, *album;
     SGRHeaderInfo *info = applyInfo(header, page, &artist, &album);
+    SGRAlbumDrawSkeleton(page, info);
 
     // The picture reaches to where the content's top is at rest, plus the title and the artist. The header at
     // rest is the tallest it has been, so the picture does not change size as the header loads or scrolls;

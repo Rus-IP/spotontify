@@ -11,6 +11,7 @@
 // associated object). The field retains its last image and palette only.
 // Threading: main thread only; the palette work it starts runs off it.
 #import <UIKit/UIKit.h>
+#import "SGRSkeleton.h"
 
 @interface SGRArtworkField : UIView
 // Where the color, the fade to black and the backdrop reach past the bounds (overscroll, a plane
@@ -59,8 +60,21 @@
 // veil on top; nothing once the page has been shown, so a page coming back is never held again.
 - (void)holdPage:(UIView *)page;
 - (void)showPage;
+// A page held the way the sample loading screen holds one (owner, 5 Dec 2026): the veil carries a skeleton of
+// the page, and the page is shown once its artwork is read *and* `list` (its one list) has not changed for
+// SGRFieldListSettle, so the sections under the tracks are in when it comes, not after; then the veil goes in
+// one frame, no fade, and the skeleton with it. A list that does not settle is shown after SGRFieldListLimit.
+// `list` may be nil until the page has one.
+- (void)holdPage:(UIView *)page list:(UIScrollView *)list;
+// Draws the skeleton once, while the page is held and not yet drawn; `draw` gets it at the veil's size, in the
+// page's coordinates. Called from the page's own pass until it has drawn something.
+- (void)drawSkeleton:(void (^)(SGRSkeleton *skeleton))draw;
 @end
 
 // How long a page waits for its artwork before it is shown anyway. The Music app shows something at once
 // (HIG, Loading: "Show something as soon as possible"), so the wait is short; a page then loads as it used to.
 extern const NSTimeInterval SGRFieldHoldLimit;
+// A page held with its list (-holdPage:list:): how long the list must stay unchanged, and the longest the page
+// is held whatever it waits for. Longer than SGRFieldHoldLimit: the skeleton is the something shown at once.
+extern const NSTimeInterval SGRFieldListSettle;
+extern const NSTimeInterval SGRFieldListLimit;

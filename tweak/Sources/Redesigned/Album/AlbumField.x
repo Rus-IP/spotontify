@@ -117,8 +117,69 @@ void SGRAlbumSetSpotifyColor(UIView *view, UIColor *color) {
     if (color) [fieldOn(view) setProvisionalColor:color];
 }
 
+// The page's one list (CreativeWorkTemplateView: a header element over one list), kept weakly on the page.
+static char kListKey;
+
+@interface SGRAlbumListBox : NSObject
+@property (nonatomic, weak) UIScrollView *list;
+@end
+@implementation SGRAlbumListBox
+@end
+
+static UIScrollView *listOf(UIView *page) {
+    SGRAlbumListBox *box = objc_getAssociatedObject(page, &kListKey);
+    if ([box.list isDescendantOfView:page]) return box.list;
+    NSMutableArray<UIView *> *level = [NSMutableArray arrayWithObject:page];
+    for (NSUInteger depth = 0; depth < 4 && level.count; depth++) {
+        NSMutableArray<UIView *> *next = [NSMutableArray array];
+        for (UIView *v in level) {
+            for (UIView *sub in v.subviews) {
+                if ([sub isKindOfClass:UICollectionView.class]) {
+                    box = [SGRAlbumListBox new];
+                    box.list = (UIScrollView *)sub;
+                    objc_setAssociatedObject(page, &kListKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    return (UIScrollView *)sub;
+                }
+                [next addObject:sub];
+            }
+        }
+        level = next;
+    }
+    return nil;
+}
+
 void SGRAlbumHoldPage(UIView *page) {
-    [fieldOn(page) holdPage:page];
+    [fieldOn(page) holdPage:page list:listOf(page)];
+}
+
+// The skeleton of an album page, from where its header lays out: the cover's place to SGRHeaderInfoTitleRise
+// under the title's top, the title and the artist centered, shuffle, the Play capsule and add, then track rows
+// (a title and an artist line each) to the bottom of the screen. Rows a track row high, the height Spotify
+// gives one.
+static const CGFloat kSkeletonRow = 56, kGlyph = 44, kPlayWidth = 120, kButtonGap = 16;
+
+void SGRAlbumDrawSkeleton(UIView *page, SGRHeaderInfo *info) {
+    if (!info.window || info.bounds.size.width < 1) return;
+    CGFloat content = [info contentHeightForWidth:info.bounds.size.width];
+    if (content <= 0) return;
+    [fieldOn(page) drawSkeleton:^(SGRSkeleton *skeleton) {
+        CGRect box = [info convertRect:info.bounds toView:page];
+        CGFloat width = page.bounds.size.width, mid = width / 2;
+        CGFloat bottom = CGRectGetMaxY(box) - SGRHeaderInfoBottom;
+        CGFloat top = bottom - content;
+        [skeleton addPictureTo:top + SGRHeaderInfoTitleRise];
+        [skeleton addShape:CGRectMake(mid - width * 0.28, top + 4, width * 0.56, 22) radius:6];
+        [skeleton addShape:CGRectMake(mid - width * 0.18, top + 36, width * 0.36, 14) radius:5];
+        CGFloat row = bottom - kGlyph;
+        [skeleton addShape:CGRectMake(mid - kPlayWidth / 2, row, kPlayWidth, kGlyph) radius:kGlyph / 2];
+        [skeleton addShape:CGRectMake(mid - kPlayWidth / 2 - kButtonGap - kGlyph, row, kGlyph, kGlyph) radius:kGlyph / 2];
+        [skeleton addShape:CGRectMake(mid + kPlayWidth / 2 + kButtonGap, row, kGlyph, kGlyph) radius:kGlyph / 2];
+        CGFloat side = SGRSideMargin;
+        for (CGFloat y = CGRectGetMaxY(box) + 8; y < page.bounds.size.height; y += kSkeletonRow) {
+            [skeleton addShape:CGRectMake(side, y + 12, width * 0.55, 14) radius:5];
+            [skeleton addShape:CGRectMake(side, y + 34, width * 0.35, 10) radius:4];
+        }
+    }];
 }
 
 static SGRArtworkField *fieldIn(UIView *page) {

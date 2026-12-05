@@ -63,5 +63,8 @@ void SGRAlbumSetSpotifyColor(UIView *view, UIColor *color);
 // The page comes in whole once its cover has been read (Kit/SGRField.h). Called from the album header's pass
 // only, so a podcast's episode page, the same template with no cover for the field to read, is never held.
 void SGRAlbumHoldPage(UIView *page);
+// Held with its list and a skeleton (Kit/SGRSkeleton.h): drawn once from where the header lays out, while held.
+@class SGRHeaderInfo;
+void SGRAlbumDrawSkeleton(UIView *page, SGRHeaderInfo *info);
 
 void SGRAlbumClearNavigationBar(UIView *page);

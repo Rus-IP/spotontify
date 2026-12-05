@@ -94,7 +94,9 @@ static void relayoutKeepingPlace(UICollectionView *list) {
             if (CGRectGetMaxY(frame) <= top) continue;
             if (!anchor || frame.origin.y < before) { anchor = path; before = frame.origin.y; }
         }
+        SGRHomeDiagCause(@"relayoutKeepingPlace (a section hidden or shown)");
         [list.collectionViewLayout invalidateLayout];
+        SGRHomeDiagCause(nil);
         if (!anchor) return;
         [list layoutIfNeeded];
         if (anchor.section >= list.numberOfSections || anchor.item >= [list numberOfItemsInSection:anchor.section]) return;
@@ -124,6 +126,7 @@ static void markDropped(UICollectionViewCell *cell, NSInteger index, BOOL droppe
     }
     if (dropped) [set addIndex:(NSUInteger)index];
     else [set removeIndex:(NSUInteger)index];
+    SGRHomeDiagDropped((UICollectionView *)v, index, dropped);
     relayoutKeepingPlace((UICollectionView *)v);
 }
 
@@ -367,6 +370,7 @@ static void expand(UICollectionViewCell *cell) {
         logOnce([@"sized a section before its root was in, left as it is: " stringByAppendingString:rootName ?: @"no root"]);
     }
     SGRHomeProbeEnd(SGRHomeProbeSections, began);
+    SGRHomeDiagSized(cell, attributes, result.size.height);
     return result;
 }
 

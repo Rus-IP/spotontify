@@ -144,3 +144,9 @@ CFTimeInterval SGRHomeProbeBegin(void);
 void SGRHomeProbeEnd(SGRHomeProbe probe, CFTimeInterval began);
 
 UIImageView *SGRHomeFridayBannerImageIn(UIView *root);
+
+// Diagnostics of the feed's jerks and end (HomeDiag.x): only logs. The mod names its own whole relayouts of the list
+// (SGRHomeDiagCause before, nil after), HomeSections.x reports what it hides and what it measures.
+void SGRHomeDiagCause(NSString *cause);
+void SGRHomeDiagDropped(UICollectionView *list, NSInteger section, BOOL dropped);
+void SGRHomeDiagSized(UICollectionView *list, UICollectionViewLayoutAttributes *before, CGFloat height);

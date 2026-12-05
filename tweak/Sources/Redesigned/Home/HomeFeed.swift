@@ -62,9 +62,9 @@ final class SGRHomeFeed: NSObject {
         return parts(text: text, large: some(child(fields, "enrichedTextRange")) as? Range<String.Index>)
     }
 
-    // One entry per section of the list: [small line, title] of its heading, or NSNull where it has none. nil when
-    // the model is not where it was found. About 0.6 ms on 9.1.90 (30 sections).
-    @objc(headingsOf:) static func headings(of page: AnyObject?) -> NSArray? {
+    // One entry per section of the list: the HomeStructure it holds (its props), or nil where the snapshot has no item
+    // or configuration for it. nil when the model is not where it was found.
+    private static func sectionProps(of page: AnyObject?) -> [Any?]? {
         guard let page, let renderer = ivar(page, "collectionViewRenderer"), let source = ivar(renderer, "contentDataSource"),
               let snapshot = child(source, "contentSnapshot"),
               let sections = child(snapshot, "sections"),
@@ -74,12 +74,44 @@ final class SGRHomeFeed: NSObject {
             let both = Mirror(reflecting: pair.value).children.map(\.value)
             if both.count == 2, let item = both[0] as? AnyHashable { byItem[item] = both[1] }
         }
-        let headings = Mirror(reflecting: sections).children.map { section -> Any in
+        return Mirror(reflecting: sections).children.map { section -> Any? in
             guard let first = child(section.value, "items").flatMap({ Mirror(reflecting: $0).children.first?.value as? AnyHashable }),
                   let entry = byItem[first], let item = child(entry, "item"),
-                  let configuration = child(item, "configuration"), let props = child(configuration, "props") else { return NSNull() }
-            return parts(props: props) ?? NSNull()
+                  let configuration = child(item, "configuration") else { return nil }
+            return child(configuration, "props")
         }
-        return headings as NSArray
+    }
+
+    // One entry per section of the list: [small line, title] of its heading, or NSNull where it has none. nil when
+    // the model is not where it was found. About 0.6 ms on 9.1.90 (30 sections).
+    @objc(headingsOf:) static func headings(of page: AnyObject?) -> NSArray? {
+        guard let props = sectionProps(of: page) else { return nil }
+        return props.map { props -> Any in props.flatMap { parts(props: $0) } ?? NSNull() } as NSArray
+    }
+
+    // The HomeStructure case a section holds and its payload's type ("shelf ShelfData"), the case alone for one with no
+    // payload, or "?" where the snapshot has none.
+    private static func kind(props: Any?) -> String {
+        guard let props else { return "?" }
+        let mirror = Mirror(reflecting: props)
+        guard let first = mirror.children.first else { return String(describing: props) }
+        return "\(first.label ?? "?") \(type(of: first.value))"
+    }
+
+    // Diagnostics (HomeDiag.x): one kind per section of the list. nil when the model is not where it was found.
+    @objc(kindsOf:) static func kinds(of page: AnyObject?) -> NSArray? {
+        guard let props = sectionProps(of: page) else { return nil }
+        return props.map { kind(props: $0) } as NSArray
+    }
+
+    // HomeSections.x: one entry per section of the list, its kind and its heading in one walk of the model:
+    // [kind, [small line, title] or NSNull]. nil when the model is not where it was found.
+    @objc(sectionsOf:) static func sections(of page: AnyObject?) -> NSArray? {
+        guard let props = sectionProps(of: page) else { return nil }
+        return props.map { props -> NSArray in
+            let heading: Any = props.flatMap { parts(props: $0) } ?? NSNull()
+            let entry: [Any] = [kind(props: props), heading]
+            return entry as NSArray
+        } as NSArray
     }
 }

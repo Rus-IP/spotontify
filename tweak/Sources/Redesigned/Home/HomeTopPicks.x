@@ -339,7 +339,11 @@ static void topFromFeed(UICollectionView *list) {
     sg_blocksKnown = NO;
     // Mid-measure here: the list lays out again once this pass is over, so the swap shows now and not on a scroll.
     __weak UICollectionView *weakList = list;
-    dispatch_async(dispatch_get_main_queue(), ^{ [weakList.collectionViewLayout invalidateLayout]; });
+    dispatch_async(dispatch_get_main_queue(), ^{
+        SGRHomeDiagCause(@"top picks: the top shelf found in the model");
+        [weakList.collectionViewLayout invalidateLayout];
+        SGRHomeDiagCause(nil);
+    });
 }
 
 // The top shelf is no longer one (hidden, not the one Cards from names, or gone with the feed): the page's color goes,

@@ -26,6 +26,7 @@ API_AVAILABLE(ios(17.0))
 @interface SGLiveActivityBridge : NSObject
 @property (class, nonatomic, readonly) BOOL isShowing;
 @property (class, nonatomic, readonly) NSString *lifeDescription;
++ (void)watchStates;
 @property (class, nonatomic, readonly) NSDate *startedAt;
 @property (class, nonatomic, readonly) BOOL canStart;
 + (void)showWithView:(NSInteger)view paused:(BOOL)paused line:(NSString *)line nextLine:(NSString *)nextLine
@@ -452,6 +453,7 @@ static NSString *backgroundTime(void) {
 
 static void logLife(NSString *what, BOOL paused) API_AVAILABLE(ios(17.0)) {
     if (!SGHidden(@"spotifyglass.bugmark")) return;
+    [SGLiveActivityBridge watchStates];
     SGLog(@"[diag:la-life] %@: app %@, %@, card %@, background time %@", what,
           appStateName(UIApplication.sharedApplication.applicationState), paused ? @"paused" : @"playing",
           SGLiveActivityBridge.lifeDescription, backgroundTime());
@@ -473,6 +475,24 @@ static void noteTick(BOOL paused) API_AVAILABLE(ios(17.0)) {
                                @"app" : appStateName(app), @"left" : backgroundTime()};
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:tickInfo format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
     [data writeToURL:lifeFile() atomically:YES];
+}
+
+// Back in front in the same process: when it last ticked in the background, so a gap in the log reads as the time
+// iOS held it suspended (A6, 5 Dec: 4 minutes with no line, the card said to be showing and not seen).
+static void logLastTick(void) API_AVAILABLE(ios(17.0)) {
+    if (!SGHidden(@"spotifyglass.bugmark")) return;
+    NSData *data = [NSData dataWithContentsOfURL:lifeFile()];
+    NSDictionary *last = data ? [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:nil] : nil;
+    if (![last isKindOfClass:NSDictionary.class]) {
+        SGLog(@"[diag:la-life] no background tick written since launch");
+        return;
+    }
+    NSDate *at = [NSDate dateWithTimeIntervalSince1970:[last[@"t"] doubleValue]];
+    NSDateFormatter *format = [NSDateFormatter new];
+    format.dateFormat = @"HH:mm:ss";
+    SGLog(@"[diag:la-life] last background tick at %@ (%.0f s ago): %@, card %@, background time %@", [format stringFromDate:at],
+          -at.timeIntervalSinceNow, [last[@"paused"] boolValue] ? @"paused" : @"playing", [last[@"showing"] boolValue] ? @"showing" : @"none",
+          last[@"left"]);
 }
 
 // At launch: what the last process wrote before it stopped, then the file goes.
@@ -888,6 +908,7 @@ void SGSetLiveActivityEnabled(BOOL on) {
                                      UIApplicationDidBecomeActiveNotification]) {
                 [center addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
                     logLife([note.name stringByReplacingOccurrencesOfString:@"UIApplication" withString:@""], ((id<SPTPlayer>)SGKaraokePlayer()).state.isPaused);
+                    if ([note.name isEqualToString:UIApplicationWillEnterForegroundNotification]) logLastTick();
                 }];
             }
         });

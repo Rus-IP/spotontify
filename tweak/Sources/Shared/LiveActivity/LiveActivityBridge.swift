@@ -33,6 +33,27 @@ public final class SGLiveActivityBridge: NSObject {
 
     @objc public static var isShowing: Bool { !showing.isEmpty }
 
+    // [diag:la-life] Each card's state changes as ActivityKit hands them over (stale, ended, dismissed by a person or the
+    // system): a suspended app hears them when it wakes, so the line's time is when it was heard.
+    private static let watched = OSAllocatedUnfairLock(initialState: Set<String>())
+    @objc public static func watchStates() {
+        func watch<A>(_ activities: [Activity<A>]) {
+            for activity in activities {
+                let id = activity.id
+                guard watched.withLock({ $0.insert(id).inserted }) else { continue }
+                // Found again inside by its id: nothing of ActivityKit's crosses into the task.
+                Task.detached {
+                    guard let activity = Activity<A>.activities.first(where: { $0.id == id }) else { return }
+                    for await state in activity.activityStateUpdates {
+                        log.notice("[spotifyglass] [diag:la-life] card \(String(id.prefix(8)), privacy: .public) is now \(String(describing: state), privacy: .public)")
+                    }
+                }
+            }
+        }
+        watch(Activity<SGLyricsAttributes>.activities)
+        watch(Activity<SGLyricsWatchAttributes>.activities)
+    }
+
     // [diag:la-life] What ActivityKit says of each card, for a card it calls showing that the lock screen does not show
     // (A6, 5 Dec): its state, how long ago it was asked for and when its last state goes or went stale.
     @objc public static var lifeDescription: String {
@@ -58,7 +79,8 @@ public final class SGLiveActivityBridge: NSObject {
             return text
         }
         let all = Activity<SGLyricsAttributes>.activities.map(describe) + Activity<SGLyricsWatchAttributes>.activities.map(describe)
-        return all.isEmpty ? "none" : "[" + all.joined(separator: "; ") + "]"
+        let allowed = ActivityAuthorizationInfo().areActivitiesEnabled ? "" : " (activities off in Settings)"
+        return (all.isEmpty ? "none" : "[" + all.joined(separator: "; ") + "]") + allowed
     }
 
     // When the one showing was asked for, kept across launches so one kept from a launch in the background is aged

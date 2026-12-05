@@ -38,10 +38,6 @@
 - (id)stateProvider;
 @end
 
-// SPTCollectionPlatformStateProvider's, answered with an SPTCollectionPlatformState (isInCollection) or an error.
-@protocol SGCollectionStateProvider <NSObject>
-- (id)collectionStateForURL:(NSURL *)url completion:(void (^)(id state, NSError *error))completion;
-@end
 
 // Tink, the passcode key's, should the cue's player not load.
 static const SystemSoundID kCueSound = 1057;
@@ -214,14 +210,30 @@ void SGTrackLiked(NSString *uri, void (^done)(BOOL known, BOOL liked)) {
         done(NO, NO);
         return;
     }
-    // The answer comes through a request token, held here until it answers in case letting it go cancels it.
+    // What the method hands back is read from the runtime, not assumed: declared as returning an object, the call
+    // crashed Spotify 9.2.2 at launch in an ARC retain of what it handed back. Only an object is held, in case letting
+    // the request go cancels it.
+    NSMethodSignature *signature = [asked methodSignatureForSelector:ask];
+    const char *returns = signature.methodReturnType;
+    BOOL returnsObject = returns && returns[0] == '@';
+    BOOL conforms = [asked conformsToProtocol:NSProtocolFromString(@"SPTCollectionPlatformStateProvider")];
+    static BOOL described;
+    if (!described) {
+        described = YES;
+        SGLog(@"liked: %@ answers %@, returning %s, %@ SPTCollectionPlatformStateProvider", NSStringFromClass([asked class]),
+              NSStringFromSelector(ask), returns ?: "nothing known", conforms ? @"conforms to" : @"does not conform to");
+    }
+    // The completion's arguments are known only from that protocol's types; anything else is not asked.
+    if (!conforms || !signature) {
+        done(NO, NO);
+        return;
+    }
     static NSMutableSet *waiting;
     if (!waiting) waiting = [NSMutableSet set];
     __block id token = nil;
-    __block BOOL answered = NO;
     NSDate *askedAt = [NSDate date];
     NSString *askedOf = NSStringFromClass([asked class]);
-    token = [(id<SGCollectionStateProvider>)asked collectionStateForURL:url completion:^(id state, NSError *error) {
+    void (^completion)(id, NSError *) = ^(id state, NSError *error) {
         BOOL known = !error && [state respondsToSelector:@selector(isInCollection)];
         BOOL liked = known && ((BOOL (*)(id, SEL))objc_msgSend)(state, @selector(isInCollection));
         static int told;
@@ -230,12 +242,45 @@ void SGTrackLiked(NSString *uri, void (^done)(BOOL known, BOOL liked)) {
                                         -askedAt.timeIntervalSinceNow * 1000, state ? NSStringFromClass([state class]) : @"no state",
                                         error ? [@", " stringByAppendingString:error.localizedDescription] : @"");
         dispatch_async(dispatch_get_main_queue(), ^{
-            answered = YES;
             if (token) [waiting removeObject:token];
+            token = nil;
             done(known, liked);
         });
-    }];
-    if (token && !answered) [waiting addObject:token];
+    };
+    // A file in Caches marks the call while it runs (a file, as a defaults write may not reach disk before a crash): a
+    // launch that finds it left died inside the call, so the lookup stays off from then on and the strip goes by the
+    // track's own in_collection, rather than Spotify crashing at every launch.
+    NSFileManager *files = NSFileManager.defaultManager;
+    static NSString *asking, *off;
+    static BOOL checked;
+    if (!checked) {
+        checked = YES;
+        NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+        NSString *folder = [caches stringByAppendingPathComponent:@"Vitrine"];
+        [files createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
+        asking = [folder stringByAppendingPathComponent:@"liked-asking"];
+        off = [folder stringByAppendingPathComponent:@"liked-off"];
+        if ([files fileExistsAtPath:asking]) {
+            [files moveItemAtPath:asking toPath:off error:nil];
+            SGLog(@"liked: the last launch ended inside the lookup, which stays off");
+        }
+    }
+    if (!asking || [files fileExistsAtPath:off]) {
+        done(NO, NO);
+        return;
+    }
+    [files createFileAtPath:asking contents:nil attributes:nil];
+    if (returnsObject) {
+        id handed = ((id (*)(id, SEL, NSURL *, id))objc_msgSend)(asked, ask, url, completion);
+        // The completion goes to main before it touches the token, so this runs first.
+        if (handed) {
+            token = handed;
+            [waiting addObject:handed];
+        }
+    } else {
+        ((void (*)(id, SEL, NSURL *, id))objc_msgSend)(asked, ask, url, completion);
+    }
+    [files removeItemAtPath:asking error:nil];
 }
 
 // Whether it was sent: the player answers later, if at all.

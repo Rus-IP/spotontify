@@ -1675,6 +1675,10 @@ static void shapeEdge(UIScrollView *feed) {
         static NSInteger shownVariant = -1;
         UIView *below = objc_getAssociatedObject(header, &kEdgeBelowKey);
         if (variant == 3) {
+            // Out of the window and let go of the feed, so no container is left to shape the band.
+            for (id<UIInteraction> interaction in below.interactions)
+                if ([interaction isKindOfClass:UIScrollEdgeElementContainerInteraction.class])
+                    ((UIScrollEdgeElementContainerInteraction *)interaction).scrollView = nil;
             [below removeFromSuperview];
         } else {
             if (!below) {

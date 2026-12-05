@@ -5,40 +5,56 @@ static const NSTimeInterval kStep = 0.1, kSpan = 1.5;
 static NSUInteger sg_watchGeneration;
 static NSUInteger sg_watchesLogged;
 
-static BOOL loadingClass(NSString *name) {
+// Main thread only; one answer per class.
+static BOOL loadingClass(Class cls) {
+    static NSMutableDictionary<NSString *, NSNumber *> *answers;
     static NSArray<NSString *> *words;
-    if (!words) words = @[@"Shimmer", @"Skeleton", @"Placeholder", @"Loading", @"Spinner", @"ActivityIndicator", @"Veil"];
-    for (NSString *word in words) if ([name rangeOfString:word options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
-    return NO;
+    if (!answers) {
+        answers = [NSMutableDictionary dictionary];
+        words = @[@"shimmer", @"skeleton", @"placeholder", @"loading", @"spinner", @"activityindicator", @"veil"];
+    }
+    NSString *name = NSStringFromClass(cls);
+    NSNumber *known = answers[name];
+    if (known) return known.boolValue;
+    NSString *lower = name.lowercaseString;
+    BOOL load = NO;
+    for (NSString *word in words) if ([lower containsString:word]) { load = YES; break; }
+    answers[name] = @(load);
+    return load;
+}
+
+typedef struct { NSUInteger cells, images, texts; } SGPageCounts;
+
+// Hidden or see-through subtrees are skipped whole, so a tick costs the visible views only.
+static void walk(UIView *v, UIWindow *window, SGPageCounts *counts, NSMutableDictionary<NSString *, NSNumber *> *loading) {
+    if (v.hidden || v.alpha < 0.02 || v.bounds.size.width < 1) return;
+    BOOL cell = [v isKindOfClass:UICollectionViewCell.class] || [v isKindOfClass:UITableViewCell.class];
+    BOOL image = [v isKindOfClass:UIImageView.class] && ((UIImageView *)v).image && v.bounds.size.width >= 24;
+    BOOL text = [v isKindOfClass:UILabel.class] && ((UILabel *)v).text.length;
+    BOOL load = loadingClass(v.class);
+    if ((cell || image || text || load) && CGRectIntersectsRect([v convertRect:v.bounds toView:window], window.bounds)) {
+        if (cell) counts->cells++;
+        if (image) counts->images++;
+        if (text) counts->texts++;
+        if (load) {
+            NSString *name = NSStringFromClass(v.class);
+            NSString *key = [NSString stringWithFormat:@"%@ a%.2f", name.length > 48 ? [name substringFromIndex:name.length - 48] : name, v.alpha];
+            loading[key] = @(loading[key].integerValue + 1);
+        }
+    }
+    for (UIView *sub in v.subviews) walk(sub, window, counts, loading);
 }
 
 // What the screen shows, in one line; only views on screen and not hidden count.
 static NSString *sample(UIWindow *window) {
-    __block NSUInteger cells = 0, images = 0, texts = 0;
+    SGPageCounts counts = {0, 0, 0};
     NSMutableDictionary<NSString *, NSNumber *> *loading = [NSMutableDictionary dictionary];
-    CGRect screen = window.bounds;
-    SGForEachView(window, ^(UIView *v) {
-        if (v.hidden || v.alpha < 0.02 || v.bounds.size.width < 1) return;
-        BOOL cell = [v isKindOfClass:UICollectionViewCell.class] || [v isKindOfClass:UITableViewCell.class];
-        BOOL image = [v isKindOfClass:UIImageView.class] && ((UIImageView *)v).image && v.bounds.size.width >= 24;
-        BOOL text = [v isKindOfClass:UILabel.class] && ((UILabel *)v).text.length;
-        NSString *name = NSStringFromClass(v.class);
-        BOOL load = loadingClass(name);
-        if (!cell && !image && !text && !load) return;
-        if (!CGRectIntersectsRect(SGFrameIn(v, window), screen)) return;
-        if (cell) cells++;
-        if (image) images++;
-        if (text) texts++;
-        if (load) {
-            NSString *key = [NSString stringWithFormat:@"%@ a%.2f", name.length > 48 ? [name substringFromIndex:name.length - 48] : name, v.alpha];
-            loading[key] = @(loading[key].integerValue + 1);
-        }
-    });
+    walk(window, window, &counts, loading);
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
     for (NSString *key in [loading.allKeys sortedArrayUsingSelector:@selector(compare:)])
         [parts addObject:[NSString stringWithFormat:@"%@ x%@", key, loading[key]]];
-    return [NSString stringWithFormat:@"cells %lu, pictures %lu, texts %lu, loading views [%@]", (unsigned long)cells,
-            (unsigned long)images, (unsigned long)texts, [parts componentsJoinedByString:@"; "]];
+    return [NSString stringWithFormat:@"cells %lu, pictures %lu, texts %lu, loading views [%@]", (unsigned long)counts.cells,
+            (unsigned long)counts.images, (unsigned long)counts.texts, [parts componentsJoinedByString:@"; "]];
 }
 
 static UIWindow *keyWindow(void) {
@@ -50,7 +66,8 @@ static UIWindow *keyWindow(void) {
 }
 
 void SGPageLoadWatch(UIView *view, NSString *why) {
-    if (!NSThread.isMainThread || sg_watchesLogged >= 40) return;
+    // Only while Bug mark is on (Diagnostics/SGBugMark.m's key): the owner is testing then, and nobody else pays for it.
+    if (!NSThread.isMainThread || sg_watchesLogged >= 40 || !SGHidden(@"spotifyglass.bugmark")) return;
     sg_watchesLogged++;
     NSUInteger generation = ++sg_watchGeneration;
     CFTimeInterval start = CACurrentMediaTime();

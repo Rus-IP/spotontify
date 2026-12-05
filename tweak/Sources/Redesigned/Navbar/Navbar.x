@@ -152,9 +152,10 @@ static UIView *iconView(NSDictionary *entry) {
     SGLinkRoute route = SGSpotifyURIRoute(url, &via);
     SGLog(@"navbar: open %@ -> %@", url.absoluteString ?: self.uri,
           route == SGLinkRouteOpens ? via : route == SGLinkRouteNone ? @"no handler" : @"unknown");
+    // Before the open: a link that lands on a tab of Spotify's (spotify:playlists:by-you) pushes nothing, and one that
+    // pushes a page replaces this watch with the page's, from inside the open.
+    SGPageLoadWatch(self, url.absoluteString ?: self.uri);
     if (!SGOpenSpotifyURI(url)) SGLog(@"navbar: cannot open %@, dispatcher %@", self.uri, SGLinkDispatcher());
-    // A link that lands on a tab of Spotify's (spotify:playlists:by-you) pushes nothing; a push replaces this watch.
-    else SGPageLoadWatch(self, url.absoluteString ?: self.uri);
 }
 
 @end

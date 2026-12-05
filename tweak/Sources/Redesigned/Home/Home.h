@@ -52,6 +52,10 @@ void SGRHomeHeaderRefresh(void);
 // The title row stays where it is as the feed scrolls under it, over the feed's hard top edge shaped to the row
 // (HomeHeader.x), rather than rising and fading away. Off until switched on; read at launch.
 #define SGRKeyHomeKeepTitle @"spotifyglass.redesign.home.keepTitle"
+// Diagnostics, mark 55: how the band under the kept title is shaped (HomeHeader.x shapeEdge). 0 the clear container
+// 20pt below the header as now, 1 that container holding a clear view, 2 the container with a faint fill, 3 no container.
+// Read live, on the header's next pass.
+#define SGRKeyHomeEdgeTest @"spotifyglass.redesign.home.edgeTest"
 // Parts of Home hidden when set (HomeSections.x): the shortcuts grid and the DJ.
 #define SGRKeyHomeHideShortcuts @"spotifyglass.redesign.home.hide.shortcuts"
 #define SGRKeyHomeHideDJ @"spotifyglass.redesign.home.hide.dj"

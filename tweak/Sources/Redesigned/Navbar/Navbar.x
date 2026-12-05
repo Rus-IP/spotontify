@@ -19,6 +19,7 @@
 //   402x49 of four ElementContentView<TabBarItemElement> 100x49, each an SPTEncoreIconView 24x24
 //   at y 12.5 over an SPTEncoreLabel at y 35.
 #import "Core/SGCore.h"
+#import "Diagnostics/SGPageLoad.h"
 #import "Navbar.h"
 #import "Shared/Navigation/Links.h"
 #import "Shared/Navigation/TabIcons.h"
@@ -152,6 +153,8 @@ static UIView *iconView(NSDictionary *entry) {
     SGLog(@"navbar: open %@ -> %@", url.absoluteString ?: self.uri,
           route == SGLinkRouteOpens ? via : route == SGLinkRouteNone ? @"no handler" : @"unknown");
     if (!SGOpenSpotifyURI(url)) SGLog(@"navbar: cannot open %@, dispatcher %@", self.uri, SGLinkDispatcher());
+    // A link that lands on a tab of Spotify's (spotify:playlists:by-you) pushes nothing; a push replaces this watch.
+    else SGPageLoadWatch(self, url.absoluteString ?: self.uri);
 }
 
 @end

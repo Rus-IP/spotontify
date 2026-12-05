@@ -36,6 +36,8 @@ UIViewController *SGRHomeSettingsPage(void) {
             SGShownRow(@"Shortcuts", nil, SGRKeyHomeHideShortcuts),
             SGShownRow(@"DJ", nil, SGRKeyHomeHideDJ),
             SGOptionRow(@"Title stays on scroll", @"The title, the avatar and the pill stay at the top as Home scrolls under them", SGRKeyHomeKeepTitle),
+            SGChoiceRow(@"Band test", @"Diagnostics: how the band under the kept title is shaped. Mark Home after each change",
+                        SGRKeyHomeEdgeTest, @[@"As now", @"Clear view inside", @"Faint fill", @"No container"], 0),
             SGOptionRow(@"Song suggestions", @"Spotify's carousel of songs to try, when Home offers one", SGRKeyHomeSongSuggestions),
             SGOptionRow(@"Video and playlist previews", @"The cards that play as Home scrolls", SGRKeyHomePreviews),
             // The Search camera is configured here, immediately above Shelves,

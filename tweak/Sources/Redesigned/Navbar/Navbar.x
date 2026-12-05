@@ -62,6 +62,46 @@ static BOOL tabPageShowing(void) {
     return sg_pageTab && nav.viewIfLoaded.window && [nav.viewControllers containsObject:page];
 }
 
+// The page on screen in the tab Spotify shows: down its tab controller's selected tab, or a container's visible
+// child, to the top of a navigation stack. Presented controllers (the player, sheets) are not followed.
+static UIViewController *visiblePage(UIViewController *vc) {
+    for (NSUInteger depth = 0; vc && depth < 12; depth++) {
+        if ([vc isKindOfClass:UITabBarController.class]) {
+            vc = ((UITabBarController *)vc).selectedViewController;
+            continue;
+        }
+        if ([vc isKindOfClass:UINavigationController.class]) return ((UINavigationController *)vc).topViewController;
+        UIViewController *next = nil;
+        for (UIViewController *child in vc.childViewControllers.reverseObjectEnumerator) {
+            UIView *view = child.viewIfLoaded;
+            if (view.window && !view.hidden && view.alpha > 0.01) {
+                next = child;
+                break;
+            }
+        }
+        vc = next;
+    }
+    return nil;
+}
+
+// A tab whose link pushes no page but lands on Spotify's own Your Library, filtered (Playlists, Playlists by You):
+// Spotify switches to its Library tab and sets the filter, so the push the light waits for never comes and the
+// light went back to Library (mark 54; marks 3 of 204451 and 1 of 205319, 5 Dec). The library page it landed on
+// is then the tab's page, lit while it is in its stack, as a pushed one is; until one of Spotify's tabs is tapped
+// (TabBar.x) or a filter chip on it changes the filter (UIControl hook below).
+static void adoptLibraryPage(UIView *tab) {
+    UIViewController *page = visiblePage(tab.window.rootViewController);
+    NSString *name = page ? NSStringFromClass(page.class) : @"nothing";
+    if (!page.navigationController || ![name containsString:@"YourLibrary"]) {
+        SGLog(@"navbar: the tab's link pushed no page and %@ is up, the light stays Spotify's", name);
+        return;
+    }
+    sg_pageTab = tab;
+    sg_tabPage = page;
+    sg_tappedTab = nil;
+    SGLog(@"navbar: %@ is the tab's page (Spotify's own Library tab, no push)", name);
+}
+
 #pragma mark - the mod's own items
 
 // Drawn the way Spotify's own are, an Encore glyph or an SF Symbol at the glyphs' size
@@ -143,8 +183,11 @@ static UIView *iconView(NSDictionary *entry) {
     }
     sg_tappedTab = self;
     sg_tappedAt = CACurrentMediaTime();
-    // A link that pushes no page leaves the light where Spotify has it.
+    // A link that pushes no page leaves the light where Spotify has it, unless it landed on Your Library.
+    __weak SGRTabItemView *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((kTabPush + 0.05) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        SGRTabItemView *tab = weakSelf;
+        if (tab && sg_tappedTab == tab) adoptLibraryPage(tab);
         SGRRefreshTabBar();
     });
     NSURL *url = SGRNavbarTabURL(self.uri);
@@ -436,6 +479,26 @@ void SGRNavbarForgetTab(void) {
 - (void)navigationController:(UINavigationController *)controller didShowViewController:(UIViewController *)page animated:(BOOL)animated {
     %orig;
     if (sg_pageTab) SGRRefreshTabBar();
+}
+%end
+
+// A filter chip tapped on the library page a tab of the mod's own lit: the page shows another filter now, so
+// the light goes back to Spotify's Library. Spotify's own setting of the filter, before the page is adopted, does
+// not come here with a page lit.
+%hook UIControl
+- (void)sendAction:(SEL)action to:(id)target forEvent:(UIEvent *)event {
+    %orig;
+    UIViewController *page = sg_tabPage;
+    if (!sg_pageTab || !event || ![NSStringFromClass(page.class) containsString:@"YourLibrary"]) return;
+    UIView *root = page.viewIfLoaded;
+    if (!root || ![(UIView *)self isDescendantOfView:root]) return;
+    for (UIView *v = (UIView *)self; v && v != root; v = v.superview) {
+        if (![NSStringFromClass(v.class) containsString:@"Filters"]) continue;
+        SGLog(@"navbar: a filter chip changed the tab's library page, the light goes back to Library");
+        SGRNavbarForgetTab();
+        SGRRefreshTabBar();
+        return;
+    }
 }
 %end
 

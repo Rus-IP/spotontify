@@ -77,16 +77,17 @@ static void shareBugMarks(void) {
     });
 }
 
+// The Mod page on screen, for Share and Reset to come and go: it sits in a navigation controller, which the top
+// presented controller never is (review, 5 Dec 2026).
+static __weak SGModPage *sg_aboutPage;
+
 static void confirmResetBugMarks(void) {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Reset bug marks?"
                                                                   message:@"Every mark's screenshot, view tree and log is deleted from this iPhone, with the zips made to share them. The next mark is number 1."
                                                            preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         // Share and Reset go once there is nothing left to share or delete.
-        SGBugMarkReset(^(NSUInteger files) {
-            UIViewController *top = SGTopController();
-            if ([top respondsToSelector:@selector(refreshVisibility)]) [(SGModPage *)top refreshVisibility];
-        });
+        SGBugMarkReset(^(NSUInteger files) { [sg_aboutPage refreshVisibility]; });
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [SGTopController() presentViewController:alert animated:YES completion:nil];
@@ -99,10 +100,7 @@ static SGModSection *bugMarkSection(void) {
     mark.changed = ^(BOOL on) {
         SGBugMarkApply(on);
         // Off deletes the marks' files on the marks' file queue; Share and Reset go once that is done.
-        if (!on) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            UIViewController *top = SGTopController();
-            if ([top respondsToSelector:@selector(refreshVisibility)]) [(SGModPage *)top refreshVisibility];
-        });
+        if (!on) SGBugMarkAfterFileWork(^{ [sg_aboutPage refreshVisibility]; });
     };
     SGModRow *share = withSymbol(SGActionRow(@"Share bug marks", @"One zip of the screenshots, view trees and logs of the marks made since Bug mark went on (the last 20). Song names can show.",
                                              ^{ shareBugMarks(); }), @"photo.on.rectangle");
@@ -146,7 +144,7 @@ UIViewController *SGAboutPage(void) {
         SGStatRow(@"Spotify", ^NSString *{ return spotify; }), nil];
     SGModRow *signedUntil = SGSigningExpiryRow();
     if (signedUntil) [build addObject:signedUntil];
-    return [[SGModPage alloc] initWithTitle:@"Mod" intro:nil sections:@[
+    SGModPage *page = [[SGModPage alloc] initWithTitle:@"Mod" intro:nil sections:@[
         SGSection(nil, build),
         SGSection(nil, links),
         SGSection(nil, @[
@@ -158,4 +156,6 @@ UIViewController *SGAboutPage(void) {
         bugMarkSection(),
         SGSection(nil, @[clearKeys, reset]),
     ] footer:nil];
+    sg_aboutPage = page;
+    return page;
 }

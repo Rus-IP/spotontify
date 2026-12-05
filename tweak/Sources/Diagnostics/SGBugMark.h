@@ -31,6 +31,8 @@ NSArray<NSURL *> *SGBugMarkFiles(void);
 void SGBugMarkZip(void (^done)(NSURL *zip, NSUInteger files));
 // Whether any mark's files are kept: Share and Reset are offered only then.
 BOOL SGBugMarkHasMarks(void);
+// `done` on the main thread once the file work queued so far (a switch off's deletion) is over.
+void SGBugMarkAfterFileWork(void (^done)(void));
 // Deletes every kept mark's files and the zips shares left, whether Bug mark is on or off, and starts the numbers
 // again: the next mark is 1. `done` gets the number of files deleted, on the main thread.
 void SGBugMarkReset(void (^done)(NSUInteger files));

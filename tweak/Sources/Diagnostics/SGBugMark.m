@@ -147,11 +147,15 @@ static UIImage *flagCircle(CGFloat side) {
 static __weak UIView *sg_badge;
 static UIWindow *markedWindow(UIWindowScene *scene);
 
+// Moved on by every reset and switch off (main thread): a comment alert left open across one belongs to marks that are
+// gone, even when a new mark has taken its number since the numbers started again.
+static NSUInteger sg_marksEpoch;
+
 // The owner's own words on a mark, optional: kept as mark-N.comment.txt beside its files (so the share and the triage
 // on the Mac carry it) and logged on the mark's own line.
-static void saveComment(NSInteger number, NSString *text) {
+static void saveComment(NSInteger number, NSString *text, NSUInteger epoch) {
     text = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (!text.length) return;
+    if (!text.length || epoch != sg_marksEpoch) return;
     SGLog(@"[diag:mark] %ld comment: %@", (long)number, [[text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet] componentsJoinedByString:@" "]);
     dispatch_async(fileQueue(), ^{
         // Gone with a reset or a switch off while the alert was open: no comment left on its own to go in a share.
@@ -173,9 +177,10 @@ static void askComment(UIWindowScene *scene, NSInteger number) {
         field.autocapitalizationType = UITextAutocapitalizationTypeSentences;
     }];
     __weak UIAlertController *weakAlert = alert;
+    NSUInteger epoch = sg_marksEpoch;
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        saveComment(number, weakAlert.textFields.firstObject.text);
+        saveComment(number, weakAlert.textFields.firstObject.text, epoch);
     }]];
     alert.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     [top presentViewController:alert animated:YES completion:nil];
@@ -541,7 +546,8 @@ static void makeMark(UIWindowScene *scene) {
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit = [super hitTest:point withEvent:event];
-    return [hit isDescendantOfView:self.button] || (sg_badge && [hit isDescendantOfView:sg_badge]) ? hit : nil;
+    // The toast's own view is only the room around its two capsules: a touch in the gap between them goes through.
+    return [hit isDescendantOfView:self.button] || (sg_badge && hit != sg_badge && [hit isDescendantOfView:sg_badge]) ? hit : nil;
 }
 
 - (BOOL)canBecomeKeyWindow {
@@ -589,6 +595,7 @@ static void forgetZips(void) {
 // Switching off takes every mark away, so a share after the next switch on carries only marks made since.
 // The numbers go on (see -held).
 static void forgetMarks(void) {
+    sg_marksEpoch++;
     dispatch_async(fileQueue(), ^{
         for (NSURL *url in SGBugMarkFiles()) [NSFileManager.defaultManager removeItemAtURL:url error:nil];
         forgetZips();
@@ -599,7 +606,13 @@ BOOL SGBugMarkHasMarks(void) {
     return SGBugMarkFiles().count > 0;
 }
 
+void SGBugMarkAfterFileWork(void (^done)(void)) {
+    // The file queue is serial: this runs after every deletion queued before it.
+    dispatch_async(fileQueue(), ^{ dispatch_async(dispatch_get_main_queue(), done); });
+}
+
 void SGBugMarkReset(void (^done)(NSUInteger files)) {
+    sg_marksEpoch++;
     dispatch_async(fileQueue(), ^{
         NSUInteger deleted = 0;
         for (NSURL *url in SGBugMarkFiles()) deleted += [NSFileManager.defaultManager removeItemAtURL:url error:nil];

@@ -79,10 +79,14 @@ static void shareBugMarks(void) {
 
 static void confirmResetBugMarks(void) {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Reset bug marks?"
-                                                                  message:@"Every mark's screenshot, view tree and log is deleted from this iPhone, with the zips made to share them. New marks go on from the next number."
+                                                                  message:@"Every mark's screenshot, view tree and log is deleted from this iPhone, with the zips made to share them. The next mark is number 1."
                                                            preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
-        SGBugMarkReset(nil);
+        // Share and Reset go once there is nothing left to share or delete.
+        SGBugMarkReset(^(NSUInteger files) {
+            UIViewController *top = SGTopController();
+            if ([top respondsToSelector:@selector(refreshVisibility)]) [(SGModPage *)top refreshVisibility];
+        });
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [SGTopController() presentViewController:alert animated:YES completion:nil];
@@ -92,13 +96,23 @@ static void confirmResetBugMarks(void) {
 // logs shared above. Off until switched on, and on or off at once.
 static SGModSection *bugMarkSection(void) {
     SGModRow *mark = withSymbol(SGOptionRow(@"Bug mark", @"A flag button floats over Spotify; drag it anywhere, double-tap it to put a numbered mark in the log, with a screenshot and the screen's views", SGKeyBugMark), @"flag");
-    mark.changed = ^(BOOL on) { SGBugMarkApply(on); };
+    mark.changed = ^(BOOL on) {
+        SGBugMarkApply(on);
+        // Off deletes the marks' files on the marks' file queue; Share and Reset go once that is done.
+        if (!on) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            UIViewController *top = SGTopController();
+            if ([top respondsToSelector:@selector(refreshVisibility)]) [(SGModPage *)top refreshVisibility];
+        });
+    };
     SGModRow *share = withSymbol(SGActionRow(@"Share bug marks", @"One zip of the screenshots, view trees and logs of the marks made since Bug mark went on (the last 20). Song names can show.",
                                              ^{ shareBugMarks(); }), @"photo.on.rectangle");
     share.waitsOn = SGKeyBugMark;
+    // With no mark kept there is nothing to share or delete (owner, 5 Dec 2026).
+    share.visible = ^BOOL { return SGBugMarkHasMarks(); };
     SGModRow *reset = withSymbol(SGActionRow(@"Reset bug marks", @"Deletes the marks' screenshots, view trees and logs, and the zips made to share them",
                                              ^{ confirmResetBugMarks(); }), @"trash");
     reset.color = SGRed();
+    reset.visible = ^BOOL { return SGBugMarkHasMarks(); };
     return SGSection(nil, @[mark, share, reset]);
 }
 

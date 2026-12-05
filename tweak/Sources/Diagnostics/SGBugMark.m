@@ -330,9 +330,9 @@ static void makeMark(UIWindowScene *scene) {
     // Switched off between the tap and now.
     if (!sg_windowObserver || !scene) return;
     UIWindow *window = markedWindow(scene);
-    // A number in the log means one mark, ever: the count is kept in the defaults and in a file beside the marks,
-    // as Reset all settings clears the one and switching off the marks' files, and the numbers go on past both
-    // and past any mark still on disk.
+    // The count is kept in the defaults and in a file beside the marks, as Reset all settings clears the one and
+    // switching off the marks' files, and the numbers go on past both and past any mark still on disk. Only Reset bug
+    // marks starts them again.
     NSInteger onDisk = [[NSString stringWithContentsOfFile:countPath() encoding:NSUTF8StringEncoding error:nil] integerValue];
     for (NSURL *url in SGBugMarkFiles()) onDisk = MAX(onDisk, [url.lastPathComponent substringFromIndex:5].integerValue);
     __block NSInteger number = 0;
@@ -582,13 +582,22 @@ static void forgetMarks(void) {
     });
 }
 
+BOOL SGBugMarkHasMarks(void) {
+    return SGBugMarkFiles().count > 0;
+}
+
 void SGBugMarkReset(void (^done)(NSUInteger files)) {
     dispatch_async(fileQueue(), ^{
         NSUInteger deleted = 0;
         for (NSURL *url in SGBugMarkFiles()) deleted += [NSFileManager.defaultManager removeItemAtURL:url error:nil];
         forgetZips();
-        SGLog(@"bug mark: reset, %lu files deleted", (unsigned long)deleted);
-        dispatch_async(dispatch_get_main_queue(), ^{ if (done) done(deleted); });
+        // The numbers start again (owner, 5 Dec 2026): both places the count is kept.
+        [NSFileManager.defaultManager removeItemAtPath:countPath() error:nil];
+        SGLog(@"bug mark: reset, %lu files deleted, numbers start again at 1", (unsigned long)deleted);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            SGPrefsWriteUnmemoized(^{ [NSUserDefaults.standardUserDefaults removeObjectForKey:SGKeyBugMarkCount]; });
+            if (done) done(deleted);
+        });
     });
 }
 

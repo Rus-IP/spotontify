@@ -911,7 +911,9 @@ static const NSTimeInterval kSGRMorphColdFade = 0.12;
 // The open has landed: torn down now, or once a fade a cold open started in flight has ended. On a cold open Spotify
 // adds the player's header, title and controls about 0.3 s in, near the landing, and a warm open fades them in;
 // tearing down mid-fade put them up at once (mark 70, frame 29). Only a fade already running holds it, so the wait is
-// at most kSGRMorphColdFade.
+// at most kSGRMorphColdFade. The in-flight check keeps running through the hold, so a fade it starts then (the overlay
+// ready right at the landing) moves the end on: the hold reads the end again when it is up, rather than tearing down
+// in that fade's middle (review, 5 Dec 2026). Each fade starts once, so this holds twice at most.
 - (void)_finishOpenAfterColdFades {
     NSTimeInterval wait = _coldFadesEnd - NSProcessInfo.processInfo.systemUptime;
     if (wait <= 0.005) {
@@ -924,10 +926,18 @@ static const NSTimeInterval kSGRMorphColdFade = 0.12;
     SGLog(@"[diag:morph] cold open landed: teardown waits %.3fs for its fades to end", wait);
     #endif
     NSUInteger gen = _generation;
+    NSTimeInterval heldFor = _coldFadesEnd;
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         __strong typeof(self) s = weakSelf;
         if (!s || s->_generation != gen || s->_finalized) return;
+        // Held again only for a fade that started during this hold; the end this hold waited for is over, by the clock
+        // the hold was set by, whatever the uptime reads.
+        if (s->_coldFadesEnd > heldFor + 0.001) {
+            s->_coldTeardownHeld = NO;
+            [s _finishOpenAfterColdFades];
+            return;
+        }
         [s _finalizeWithCompleted:YES];
     });
 }

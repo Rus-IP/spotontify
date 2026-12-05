@@ -154,9 +154,16 @@ static void appendVisible(UIView *view, UIWindow *window, CGRect visible, NSUInt
         // from content that is not there (B5, 5 Dec 2026: ~120 pt under a playlist's last row).
         if ([view isKindOfClass:UIScrollView.class]) {
             UIScrollView *scroll = (UIScrollView *)view;
-            [line appendFormat:@" scroll=%.0f/%.0f inset t%.0f b%.0f adjusted t%.0f b%.0f safe b%.0f", scroll.contentOffset.y,
+            [line appendFormat:@" scroll=%.0f/%.0f inset t%.0f b%.0f adjusted t%.0f b%.0f safe t%.0f b%.0f", scroll.contentOffset.y,
                                scroll.contentSize.height, scroll.contentInset.top, scroll.contentInset.bottom,
-                               scroll.adjustedContentInset.top, scroll.adjustedContentInset.bottom, scroll.safeAreaInsets.bottom];
+                               scroll.adjustedContentInset.top, scroll.adjustedContentInset.bottom, scroll.safeAreaInsets.top,
+                               scroll.safeAreaInsets.bottom];
+            // The extra safe area of the page that holds the list, which moves its safe area (Home's band, A7).
+            UIResponder *owner = scroll.nextResponder;
+            while (owner && ![owner isKindOfClass:UIViewController.class]) owner = owner.nextResponder;
+            UIEdgeInsets extra = ((UIViewController *)owner).additionalSafeAreaInsets;
+            if (owner && (extra.top != 0 || extra.bottom != 0))
+                [line appendFormat:@" page %@ extra t%.0f b%.0f", NSStringFromClass(owner.class), extra.top, extra.bottom];
         }
         // A label's or field's own text (never a secure field's); a control's or element's label, not a container's,
         // which the accessibility bundle builds from everything under it.

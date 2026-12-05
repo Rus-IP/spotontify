@@ -16,6 +16,8 @@ void SGLogKeepRecent(BOOL on);
 // The remembered lines numbered after `after`, oldest first, each {seq, t (seconds since 1970), text}.
 NSArray<NSDictionary *> *SGLogRecent(uint64_t after);
 uint64_t SGLogLastSeq(void);
+// The first lines remembered since launch (up to 2000), kept after the recent ones have moved on.
+NSArray<NSDictionary *> *SGLogLaunch(void);
 
 // Long dumps, split into numbered parts under the unified log's size cap.
 void SGLogLong(NSString *tag, NSString *text);

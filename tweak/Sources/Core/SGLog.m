@@ -14,6 +14,10 @@ static os_unfair_lock sg_logLock = OS_UNFAIR_LOCK_INIT;
 static NSMutableArray<NSDictionary *> *sg_logLines;
 static uint64_t sg_logSeq;
 static atomic_bool sg_logKeep = SG_DRIVER;
+// The launch's first lines too, kept whatever comes after: a mark made minutes into a launch still tells how the pages
+// came up (A1, 5 Dec: Home came up black and nothing of its launch was in the mark).
+static const NSUInteger kLaunchKept = 2000;
+static NSMutableArray<NSDictionary *> *sg_launchLines;
 
 void SGLogKeepRecent(BOOL on) {
     on = on || SG_DRIVER;
@@ -21,6 +25,7 @@ void SGLogKeepRecent(BOOL on) {
     if (on) return;
     os_unfair_lock_lock(&sg_logLock);
     sg_logLines = nil;
+    sg_launchLines = nil;
     os_unfair_lock_unlock(&sg_logLock);
 }
 
@@ -29,7 +34,10 @@ void SGLogRemember(NSString *line) {
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
     os_unfair_lock_lock(&sg_logLock);
     if (!sg_logLines) sg_logLines = [NSMutableArray array];
-    [sg_logLines addObject:@{@"seq" : @(++sg_logSeq), @"t" : @(now), @"text" : line ?: @""}];
+    NSDictionary *entry = @{@"seq" : @(++sg_logSeq), @"t" : @(now), @"text" : line ?: @""};
+    [sg_logLines addObject:entry];
+    if (!sg_launchLines) sg_launchLines = [NSMutableArray array];
+    if (sg_launchLines.count < kLaunchKept) [sg_launchLines addObject:entry];
     if (sg_logLines.count > kRemembered) [sg_logLines removeObjectAtIndex:0];
     os_unfair_lock_unlock(&sg_logLock);
 }
@@ -40,6 +48,13 @@ NSArray<NSDictionary *> *SGLogRecent(uint64_t after) {
         return [entry[@"seq"] unsignedLongLongValue] > after;
     }];
     NSArray<NSDictionary *> *lines = (sg_logLines ? [sg_logLines objectsAtIndexes:newer] : nil) ?: @[];
+    os_unfair_lock_unlock(&sg_logLock);
+    return lines;
+}
+
+NSArray<NSDictionary *> *SGLogLaunch(void) {
+    os_unfair_lock_lock(&sg_logLock);
+    NSArray<NSDictionary *> *lines = [sg_launchLines copy] ?: @[];
     os_unfair_lock_unlock(&sg_logLock);
     return lines;
 }

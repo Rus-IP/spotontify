@@ -303,6 +303,18 @@ static NSString *markLog(NSDate *until, NSTimeInterval seconds, NSUInteger limit
     };
     // The app's other lines, the newest `limit` with their dates, and every line of the mod's: a busy launch is 16 000
     // entries in half a minute, so the newest 6000 began after the mod had told how Home came up (A1, A7, 5 Dec).
+    // The first mark of a launch also carries the mod's first lines of it, those older than the window (SGLogLaunch).
+    static BOOL launchGiven;
+    NSMutableArray<NSString *> *launch = [NSMutableArray array];
+    if (!launchGiven) {
+        launchGiven = YES;
+        for (NSDictionary *remembered in SGLogLaunch()) {
+            NSDate *date = [NSDate dateWithTimeIntervalSince1970:[remembered[@"t"] doubleValue]];
+            NSString *text = remembered[@"text"];
+            if ([date compare:since] != NSOrderedAscending || [text hasPrefix:@"screen dump"]) continue;
+            [launch addObject:line(@"default", date, @"spotifyglass.dylib", [@"[spotifyglass] " stringByAppendingString:text])];
+        }
+    }
     NSMutableArray<NSString *> *out = [NSMutableArray array];
     NSMutableArray<NSDate *> *outDates = [NSMutableArray array];
     NSMutableArray<NSString *> *mine = [NSMutableArray array];
@@ -341,6 +353,7 @@ static NSString *markLog(NSDate *until, NSTimeInterval seconds, NSUInteger limit
         [outDates removeObjectsInRange:NSMakeRange(0, outDates.count - limit)];
     }
     NSUInteger kept = out.count;
+    NSUInteger launched = launch.count;
     // The mod's lines go back among the others in time order (both are in order already).
     if (mine.count) {
         NSMutableArray<NSString *> *merged = [NSMutableArray arrayWithCapacity:out.count + mine.count];
@@ -351,6 +364,7 @@ static NSString *markLog(NSDate *until, NSTimeInterval seconds, NSUInteger limit
         }
         out = merged;
     }
+    if (launch.count) out = [[launch arrayByAddingObjectsFromArray:out] mutableCopy];
     // The mod's own lines the store did not reach: after its newest, or the whole window when it gave none in it.
     NSDate *after = last && [last compare:since] == NSOrderedDescending ? last : since;
     NSUInteger own = 0;
@@ -363,9 +377,9 @@ static NSString *markLog(NSDate *until, NSTimeInterval seconds, NSUInteger limit
     }
     // Logged in every outcome, and written as the log's last line, so an empty or short store read explains itself.
     NSString *summary = [NSString stringWithFormat:@"[diag:mark] log read: %lu entries from %@ to %@, for %@ back from %@, kept %lu and the mod's %lu, "
-                                                   @"%lu of the mod's own lines after %@ added from memory%@%@",
+                                                   @"%lu of the mod's own lines after %@ added from memory, %lu of the launch's before it%@%@",
         (unsigned long)read, first ? [clock stringFromDate:first] : @"-", last ? [clock stringFromDate:last] : @"-",
-        [clock stringFromDate:since], [clock stringFromDate:until], (unsigned long)kept, (unsigned long)mine.count, (unsigned long)own, [clock stringFromDate:after],
+        [clock stringFromDate:since], [clock stringFromDate:until], (unsigned long)kept, (unsigned long)mine.count, (unsigned long)own, [clock stringFromDate:after], (unsigned long)launched,
         store ? @"" : @", no store", error ? [@", error " stringByAppendingString:error.localizedDescription] : @""];
     SGLog(@"%@", summary);
     [out addObject:line(@"default", NSDate.date, @"spotifyglass.dylib", [@"[spotifyglass] " stringByAppendingString:summary])];

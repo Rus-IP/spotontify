@@ -178,10 +178,10 @@ void SGRHomeDiagDropped(UICollectionView *list, NSInteger section, BOOL dropped)
           (long)section, kindOf(list, section), CGRectIsNull(frame) ? 0 : frame.size.height, place, where(list));
 }
 
-void SGRHomeDiagSized(UICollectionViewCell *cell, UICollectionViewLayoutAttributes *before, CGFloat height) {
-    UIView *v = cell.superview;
-    while (v && ![v isKindOfClass:UICollectionView.class]) v = v.superview;
-    UICollectionView *list = (UICollectionView *)v;
+// The height the layout is given, after every hook of the cell's: from inside HomeSections.x's own hook it read the
+// cell before HomeTopPicks.x draws the top shelf larger, so Top picks logged 333 -> 251 on every pass while the layout
+// kept 333 (combined #7, 5 Dec 2026), and a real move of the feed was lost among them.
+void SGRHomeDiagSized(UICollectionView *list, UICollectionViewLayoutAttributes *before, CGFloat height) {
     if (!isHomeList(list) || !before.indexPath) return;
     NSInteger section = before.indexPath.section;
     if (!sg_heights) sg_heights = [NSMutableDictionary dictionary];

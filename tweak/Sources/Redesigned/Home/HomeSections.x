@@ -241,6 +241,7 @@ static UICollectionViewCompositionalLayoutSectionProvider withoutDroppedInsets(U
     UICollectionView *list = ((UICollectionViewLayout *)self).collectionView;
     if (preferred.representedElementCategory == UICollectionElementCategoryCell && isHomeList(list)) {
         noteMeasured(list, preferred.indexPath.section, preferred.size.height);
+        SGRHomeDiagSized(list, original, preferred.size.height);
     }
     return %orig;
 }
@@ -551,7 +552,6 @@ static void expand(UICollectionViewCell *cell) {
         logOnce([@"sized a section before its root was in, left as it is: " stringByAppendingString:rootName ?: @"no root"]);
     }
     SGRHomeProbeEnd(SGRHomeProbeSections, began);
-    SGRHomeDiagSized(cell, attributes, result.size.height);
     return result;
 }
 

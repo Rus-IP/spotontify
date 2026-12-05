@@ -149,4 +149,4 @@ UIImageView *SGRHomeFridayBannerImageIn(UIView *root);
 // (SGRHomeDiagCause before, nil after), HomeSections.x reports what it hides and what it measures.
 void SGRHomeDiagCause(NSString *cause);
 void SGRHomeDiagDropped(UICollectionView *list, NSInteger section, BOOL dropped);
-void SGRHomeDiagSized(UICollectionViewCell *cell, UICollectionViewLayoutAttributes *before, CGFloat height);
+void SGRHomeDiagSized(UICollectionView *list, UICollectionViewLayoutAttributes *before, CGFloat height);

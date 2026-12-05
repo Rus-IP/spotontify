@@ -67,8 +67,9 @@ public final class SGLiveActivityBridge: NSObject {
             @unknown default: state = "unknown"
             }
             var text = state
-            if ending.withLock({ $0.contains(activity.id) }) { text += " ending" }
-            if let stored = UserDefaults.standard.dictionary(forKey: startedKey), stored["id"] as? String == activity.id,
+            let id = activity.id
+            if ending.withLock({ $0.contains(id) }) { text += " ending" }
+            if let stored = UserDefaults.standard.dictionary(forKey: startedKey), stored["id"] as? String == id,
                let at = stored["at"] as? Date {
                 text += String(format: ", asked %.0f s ago", -at.timeIntervalSinceNow)
             }

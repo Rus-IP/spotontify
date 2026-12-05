@@ -4,11 +4,19 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+// The player's cover as last measured, per screen ("428x926@47": container size and safe top), at full size in
+// container coordinates: where the first open after launch flies the cover before Spotify has laid it out.
+// A dictionary of screen to @[x, y, width, height]; written by the stage, read by nothing else.
+#define SGRKeyMorphCoverRects @"spotifyglass.redesign.player.morphCoverRects"
+
 // UIKit presentation stage for the iOS 26 mini-player <-> full-screen player morph.
 // Hosts the dimming scrim, vertical position host, unified clipping sheet, live Liquid Glass
 // pane, opaque backdrop bridge, unscaled (1.0x) top-anchored player overlay, cropped
 // mini-player content, flown artwork cover, and isolated Jam strip.
 @interface SGRMorphStage : NSObject
+
+// Where the cover's end rect came from: measured, cached (this launch), persisted (an earlier launch) or fallback.
+@property (nonatomic, readonly, copy) NSString *coverSourceName;
 
 - (nullable instancetype)initWithContainer:(UIView *)container
                                    overlay:(UIView *)overlay
@@ -54,6 +62,11 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)tearDownCompleted:(BOOL)completed presenting:(BOOL)presenting;
 
 @end
+
+#if !TARGET_OS_IPHONE || defined(SGR_MORPH_HOST_TEST)
+// Host tests: forgets the remembered cover, this launch's and, with `persisted`, the stored one.
+FOUNDATION_EXPORT void SGRMorphForgetRememberedCover(BOOL persisted);
+#endif
 
 #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
 FOUNDATION_EXPORT void SGRMorphDiagLogPhase(NSString *phase, UIView * _Nullable overlay);

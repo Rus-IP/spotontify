@@ -5,6 +5,14 @@
 #import <math.h>
 #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
 #import "Core/SGLog.h"
+
+// Runs `step` on the main queue after `delay`, then every `interval` while it answers YES, at most `times` times.
+static void SGRMorphPollUntil(NSTimeInterval delay, NSTimeInterval interval, NSInteger times, BOOL (^step)(void)) {
+    if (times <= 0 || !step) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (step()) SGRMorphPollUntil(interval, interval, times - 1, step);
+    });
+}
 #endif
 
 @implementation SGRMorphAnimator {
@@ -475,17 +483,23 @@
                                     toAlpha:1.0
                                       delay:delay
                                    duration:0.12];
-            SGLog(@"[diag:morph] cold overlay ready at +%.3fs (fade delay=%.3fs)", elapsed, delay);
+            SGLog(@"[diag:morph] cold overlay ready at +%.3fs (fade delay=%.3fs) coverSrc=%@ planned=%@",
+                  elapsed, delay, st.coverSourceName, NSStringFromCGRect(st.endpoints.playerCoverRect));
         }
     };
     dispatch_async(dispatch_get_main_queue(), recheckCover);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), recheckCover);
     if (stage.coldOpen) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), recheckCover);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.24 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), recheckCover);
+        // Spotify adds the player's units about 0.3 s into the first open after launch (mark 70: the cover's first
+        // layout at +0.29 s), past fixed checks at 0.16 and 0.24 s, so a cold open keeps looking every 40 ms until
+        // the cover is laid out or the open ends, and the cover is moved to it in flight if the planned rect missed.
+        SGRMorphPollUntil(0.16, 0.04, 24, ^BOOL{
+            __strong typeof(self) s = weakSelf;
+            if (!s || s->_generation != gen || s->_finalized) return NO;
+            recheckCover();
+            return !revealedColdOverlay;
+        });
     }
     #endif
 

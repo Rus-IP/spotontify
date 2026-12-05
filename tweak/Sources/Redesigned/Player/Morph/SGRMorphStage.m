@@ -5,6 +5,7 @@
 #import "Core/SGGlass.h"
 #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
 #import "Core/SGLog.h"
+#import "Core/SGPrefs.h"
 #endif
 #import "Redesigned/Player/Player.h"
 #import "Redesigned/NowPlayingBar/NowPlayingBar.h"
@@ -189,21 +190,138 @@ static CGRect SGRMorphScaleRectAroundCenter(CGRect rect, CGFloat scale) {
                       h);
 }
 
-static BOOL sHasCachedCover = NO;
-static CGSize sCachedCoverContainerSize;
-static CGRect sCachedCoverUnscaledRect;
+// Where the cover lands is Spotify's own layout (CoverArtCellImpl in its card list, PlayerArtwork.x): the mod sets
+// no number of it, so the only true value is one measured. On the first open after launch there is nothing to
+// measure when the stage is built: Spotify adds the player's units (header, controls, the cover's cell) about 0.3 s
+// into that open (mark 70: the cover's first layout at +0.29 s), and a forced layout cannot make them. So the last
+// rect measured is kept per screen (size and safe top) at full size, in memory for this launch and in the defaults
+// for the next, and a paused cover is shrunk around its center from it, as PlayerArtwork.x scales it.
+// SGRMorphFallbackPlayerCoverRect is a guess left only for a screen never measured; the open moves the cover to
+// the real rect once Spotify lays it out (the animator's checks, refreshLiveCoverRectIfNeeded).
+typedef NS_ENUM(NSInteger, SGRMorphCoverSource) {
+    SGRMorphCoverMeasured,   // the cover on screen, laid out now
+    SGRMorphCoverCached,     // measured earlier in this launch
+    SGRMorphCoverPersisted,  // measured in an earlier launch
+    SGRMorphCoverFallback,   // never measured on this screen: a guess
+};
 
-static void SGRMorphUpdateCachedCoverRect(CGRect normalized, CGSize containerSize, CGFloat coverScale) {
-    sHasCachedCover = YES;
-    sCachedCoverContainerSize = containerSize;
-    sCachedCoverUnscaledRect = SGRMorphScaleRectAroundCenter(normalized, 1.0 / coverScale);
+static NSString *SGRMorphCoverSourceName(SGRMorphCoverSource source) {
+    switch (source) {
+        case SGRMorphCoverMeasured: return @"measured";
+        case SGRMorphCoverCached: return @"cached";
+        case SGRMorphCoverPersisted: return @"persisted";
+        case SGRMorphCoverFallback: return @"fallback";
+    }
+    return @"?";
 }
+
+static NSString *SGRMorphCoverScreenKey(CGSize containerSize, CGFloat safeTop) {
+    return [NSString stringWithFormat:@"%.0fx%.0f@%.0f", containerSize.width, containerSize.height, safeTop];
+}
+
+// This launch's: the screen it was measured on and the rect at full size, in container-local coordinates.
+static NSString *sCachedCoverScreen;
+static CGRect sCachedCoverUnscaledRect;
+static BOOL sCoverWritePending;
+
+static NSDictionary<NSString *, NSArray<NSNumber *> *> *SGRMorphPersistedCoverRects(void) {
+    id stored = [NSUserDefaults.standardUserDefaults objectForKey:SGRKeyMorphCoverRects];
+    return [stored isKindOfClass:NSDictionary.class] ? stored : nil;
+}
+
+static BOOL SGRMorphRectFromStored(id stored, CGRect *rect) {
+    if (![stored isKindOfClass:NSArray.class] || [stored count] != 4) return NO;
+    CGFloat v[4];
+    for (NSUInteger i = 0; i < 4; i++) {
+        id n = stored[i];
+        if (![n isKindOfClass:NSNumber.class]) return NO;
+        v[i] = (CGFloat)[n doubleValue];
+        if (!isfinite(v[i])) return NO;
+    }
+    if (v[2] <= 0.0 || v[3] <= 0.0) return NO;
+    *rect = CGRectMake(v[0], v[1], v[2], v[3]);
+    return YES;
+}
+
+static BOOL SGRMorphRectsClose(CGRect a, CGRect b) {
+    return fabs(a.origin.x - b.origin.x) <= 0.5 && fabs(a.origin.y - b.origin.y) <= 0.5 &&
+           fabs(a.size.width - b.size.width) <= 0.5 && fabs(a.size.height - b.size.height) <= 0.5;
+}
+
+// Written a moment later, out of the animation: a defaults write posts its change notification on this thread.
+static void SGRMorphPersistCachedCoverSoon(void) {
+    if (sCoverWritePending) return;
+    sCoverWritePending = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        sCoverWritePending = NO;
+        NSString *screen = sCachedCoverScreen;
+        if (!screen) return;
+        CGRect r = sCachedCoverUnscaledRect;
+        CGRect stored;
+        NSDictionary *all = SGRMorphPersistedCoverRects();
+        if (SGRMorphRectFromStored(all[screen], &stored) && SGRMorphRectsClose(stored, r)) return;
+        // A few screens at most (a rotation, a zoomed display); more is something else, so start over.
+        NSMutableDictionary *next = (all && all.count < 8) ? [all mutableCopy] : [NSMutableDictionary dictionary];
+        next[screen] = @[ @(r.origin.x), @(r.origin.y), @(r.size.width), @(r.size.height) ];
+        void (^write)(void) = ^{
+            [NSUserDefaults.standardUserDefaults setObject:next forKey:SGRKeyMorphCoverRects];
+        };
+        #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+        SGPrefsWriteUnmemoized(write);
+        SGLog(@"[diag:morph] cover rect remembered for %@: %@ (full size)", screen, NSStringFromCGRect(r));
+        #else
+        write();
+        #endif
+    });
+}
+
+// `rect` is the cover as drawn, in container coordinates, at `coverScale`. The lyrics' 72 pt thumbnail
+// (PlayerLyrics.x) is not the cover a first open lands on, so a cover under half the screen's width is not kept.
+static void SGRMorphRememberCoverRect(CGRect rect, CGRect containerBounds, CGFloat safeTop, CGFloat coverScale) {
+    if (CGRectIsNull(rect) || CGRectIsEmpty(rect)) return;
+    if (!isfinite(coverScale) || coverScale <= 0.0) coverScale = 1.0;
+    CGRect local = CGRectOffset(rect, -containerBounds.origin.x, -containerBounds.origin.y);
+    CGRect unscaled = SGRMorphScaleRectAroundCenter(local, 1.0 / coverScale);
+    if (unscaled.size.width < containerBounds.size.width * 0.5) return;
+    sCachedCoverScreen = SGRMorphCoverScreenKey(containerBounds.size, safeTop);
+    sCachedCoverUnscaledRect = unscaled;
+    SGRMorphPersistCachedCoverSoon();
+}
+
+// The remembered rect for this screen, at `coverScale`, in container coordinates; NO when there is none.
+static BOOL SGRMorphRememberedCoverRect(CGRect containerBounds, CGFloat safeTop, CGFloat coverScale,
+                                        CGRect *rect, SGRMorphCoverSource *source) {
+    NSString *screen = SGRMorphCoverScreenKey(containerBounds.size, safeTop);
+    CGRect unscaled;
+    if ([sCachedCoverScreen isEqualToString:screen]) {
+        unscaled = sCachedCoverUnscaledRect;
+        *source = SGRMorphCoverCached;
+    } else if (SGRMorphRectFromStored(SGRMorphPersistedCoverRects()[screen], &unscaled)) {
+        sCachedCoverScreen = screen;
+        sCachedCoverUnscaledRect = unscaled;
+        *source = SGRMorphCoverPersisted;
+    } else {
+        return NO;
+    }
+    *rect = CGRectOffset(SGRMorphScaleRectAroundCenter(unscaled, coverScale),
+                         containerBounds.origin.x, containerBounds.origin.y);
+    return YES;
+}
+
+#if !TARGET_OS_IPHONE || defined(SGR_MORPH_HOST_TEST)
+void SGRMorphForgetRememberedCover(BOOL persisted) {
+    sCachedCoverScreen = nil;
+    sCachedCoverUnscaledRect = CGRectNull;
+    if (persisted) [NSUserDefaults.standardUserDefaults removeObjectForKey:SGRKeyMorphCoverRects];
+}
+#endif
 
 static CGRect SGRMorphResolvePlayerCoverRect(UIView *overlay,
                                              CGRect containerBounds,
                                              CGFloat safeAreaTop,
                                              CGFloat coverScale,
-                                             BOOL forceLayout) {
+                                             BOOL forceLayout,
+                                             SGRMorphCoverSource *source) {
     if (forceLayout) {
         [overlay setNeedsLayout];
         [overlay layoutIfNeeded];
@@ -220,16 +338,17 @@ static CGRect SGRMorphResolvePlayerCoverRect(UIView *overlay,
         CGRect normalized = CGRectOffset(measured,
                                          containerBounds.origin.x - overlay.bounds.origin.x,
                                          containerBounds.origin.y - overlay.bounds.origin.y);
-        SGRMorphUpdateCachedCoverRect(normalized, containerBounds.size, coverScale);
+        SGRMorphRememberCoverRect(normalized, containerBounds, safeAreaTop, coverScale);
+        *source = SGRMorphCoverMeasured;
         return normalized;
     }
 
-    if (sHasCachedCover &&
-        fabs(sCachedCoverContainerSize.width - containerBounds.size.width) < 1.0 &&
-        fabs(sCachedCoverContainerSize.height - containerBounds.size.height) < 1.0) {
-        return SGRMorphScaleRectAroundCenter(sCachedCoverUnscaledRect, coverScale);
+    CGRect remembered;
+    if (SGRMorphRememberedCoverRect(containerBounds, safeAreaTop, coverScale, &remembered, source)) {
+        return remembered;
     }
 
+    *source = SGRMorphCoverFallback;
     return SGRMorphFallbackPlayerCoverRect(containerBounds, safeAreaTop, coverScale);
 }
 
@@ -279,6 +398,7 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     BOOL _glassEnabled;
     BOOL _hasBarArtwork;
     BOOL _hidRealCover;
+    CGRect _coverAtInit; // the end rect as the stage was built, before any retarget
 }
 
 - (nullable instancetype)initWithContainer:(UIView *)container
@@ -337,7 +457,11 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
     CGFloat safeTop = container.safeAreaInsets.top;
     // On open, always force a layout pass while overlay is still in container at containerBounds
     // so warm opens never measure a stale pre-layout cover rect.
-    CGRect playerCoverRect = SGRMorphResolvePlayerCoverRect(overlay, containerBounds, safeTop, coverScale, presenting);
+    SGRMorphCoverSource coverSource = SGRMorphCoverFallback;
+    CGRect playerCoverRect = SGRMorphResolvePlayerCoverRect(overlay, containerBounds, safeTop, coverScale, presenting,
+                                                            &coverSource);
+    _coverSourceName = SGRMorphCoverSourceName(coverSource);
+    _coverAtInit = playerCoverRect;
     CGRect liveCoverAfterLayout = SGRPlayerCoverFrameIn(overlay);
     _coldOpen = presenting && (CGRectIsNull(liveCoverAfterLayout) || CGRectIsEmpty(liveCoverAfterLayout));
 
@@ -351,8 +475,9 @@ static CGRect SGRMorphResolveStripFrameIn(UIView *container, UIView * _Nullable 
         [overlay setNeedsLayout];
         [overlay layoutIfNeeded];
     }
-    SGLog(@"[diag:morph] stage init pres=%d snap=%d cold=%d safeT=%.1f resolvedCover=%@ | before: %@ | after: %@",
-          presenting, _usesOverlaySnapshot, _coldOpen, safeTop, NSStringFromCGRect(playerCoverRect),
+    SGLog(@"[diag:morph] stage init pres=%d snap=%d cold=%d safeT=%.1f scale=%.2f coverSrc=%@ resolvedCover=%@ | before: %@ | after: %@",
+          presenting, _usesOverlaySnapshot, _coldOpen, safeTop, coverScale, _coverSourceName,
+          NSStringFromCGRect(playerCoverRect),
           diagBefore, SGRMorphDiagSummary(overlay));
     #endif
 
@@ -956,22 +1081,17 @@ static UIImage *SGRMorphRenderButtonGlyph(UIView *button, UIView *glassSubview) 
                                      containerBounds.origin.x - _overlayView.bounds.origin.x,
                                      containerBounds.origin.y - _overlayView.bounds.origin.y);
     CGRect prev = _endpoints.playerCoverRect;
-    if (fabs(normalized.origin.x - prev.origin.x) <= 0.5 &&
-        fabs(normalized.origin.y - prev.origin.y) <= 0.5 &&
-        fabs(normalized.size.width - prev.size.width) <= 0.5 &&
-        fabs(normalized.size.height - prev.size.height) <= 0.5) {
-        return NO;
-    }
+    if (SGRMorphRectsClose(normalized, prev)) return NO;
     _endpoints.playerCoverRect = normalized;
-    SGRMorphUpdateCachedCoverRect(normalized, containerBounds.size, _endpoints.coverScale);
+    SGRMorphRememberCoverRect(normalized, containerBounds, _endpoints.safeAreaTop, _endpoints.coverScale);
     CGRect shadowBounds = CGRectMake(0.0, 0.0, fmax(1.0, normalized.size.width), fmax(1.0, normalized.size.height));
     _coverShadowView.bounds = shadowBounds;
     _coverShadowView.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:shadowBounds
                                                                    cornerRadius:_endpoints.playerCoverRadius].CGPath;
     #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
-    SGLog(@"[diag:morph] retargeted live cover %@ -> %@ (dy=%.1f)",
+    SGLog(@"[diag:morph] retargeted live cover %@ -> %@ (dy=%.1f, planned from %@)",
           NSStringFromCGRect(prev), NSStringFromCGRect(normalized),
-          normalized.origin.y - prev.origin.y);
+          normalized.origin.y - prev.origin.y, _coverSourceName);
     #endif
     return YES;
 }
@@ -1162,19 +1282,45 @@ static UIImage *SGRMorphRenderButtonGlyph(UIView *button, UIView *glassSubview) 
         _hidRealCover = NO;
     }
 
+    // The player is up at full screen: what the cover is now is what the next first open after launch flies to.
+    CGRect landedCover = CGRectNull;
+    if (presenting && completed && overlay) {
+        CGRect measured = SGRPlayerCoverFrameIn(overlay);
+        if (!CGRectIsNull(measured) && !CGRectIsEmpty(measured)) {
+            CGRect containerBounds = _endpoints.containerBounds;
+            landedCover = CGRectOffset(measured,
+                                       containerBounds.origin.x - overlay.bounds.origin.x,
+                                       containerBounds.origin.y - overlay.bounds.origin.y);
+            SGRMorphRememberCoverRect(landedCover, containerBounds, _endpoints.safeAreaTop, SGRPlayerCoverScale());
+        }
+    }
+
     #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    NSString *coverSource = _coverSourceName;
     CGRect plannedCover = _endpoints.playerCoverRect;
-    SGLog(@"[diag:morph] teardown comp=%d pres=%d snap=%d plannedCover=%@ | now: %@",
-          completed, presenting, _usesOverlaySnapshot, NSStringFromCGRect(plannedCover),
+    CGRect initCover = _coverAtInit;
+    SGLog(@"[diag:morph] teardown comp=%d pres=%d snap=%d coverSrc=%@ plannedCover=%@ landed dy=%@ | now: %@",
+          completed, presenting, _usesOverlaySnapshot, coverSource, NSStringFromCGRect(plannedCover),
+          CGRectIsNull(landedCover) ? @"n/a"
+                                    : [NSString stringWithFormat:@"%.1f", CGRectGetMinY(landedCover) - CGRectGetMinY(plannedCover)],
           SGRMorphDiagSummary(overlay));
     if (keepVisible && overlay) {
         __weak UIView *weakOverlay = overlay;
+        CGRect containerBounds = _endpoints.containerBounds;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             UIView *ov = weakOverlay;
             if (!ov) return;
-            SGLog(@"[diag:morph] post-teardown(+0.15s) pres=%d plannedCover=%@ | now: %@",
-                  presenting, NSStringFromCGRect(plannedCover), SGRMorphDiagSummary(ov));
+            CGRect now = SGRPlayerCoverFrameIn(ov);
+            NSString *dy = @"n/a", *initDy = @"n/a";
+            if (!CGRectIsNull(now) && !CGRectIsEmpty(now)) {
+                CGRect real = CGRectOffset(now, containerBounds.origin.x - ov.bounds.origin.x,
+                                           containerBounds.origin.y - ov.bounds.origin.y);
+                dy = [NSString stringWithFormat:@"%.1f", CGRectGetMinY(real) - CGRectGetMinY(plannedCover)];
+                initDy = [NSString stringWithFormat:@"%.1f", CGRectGetMinY(real) - CGRectGetMinY(initCover)];
+            }
+            SGLog(@"[diag:morph] post-teardown(+0.15s) pres=%d coverSrc=%@ plannedCover=%@ real-planned dy=%@ real-init dy=%@ | now: %@",
+                  presenting, coverSource, NSStringFromCGRect(plannedCover), dy, initDy, SGRMorphDiagSummary(ov));
         });
     }
     #endif

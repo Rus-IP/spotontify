@@ -1411,6 +1411,7 @@ static void test_cold_open_fallback_and_context_only_completion(void) {
     CHECK(overlay.layoutCount == 1, "triggers one-time layoutIfNeeded when cover frame is null");
     CGRect expectedFallback = SGRMorphFallbackPlayerCoverRect(container.bounds, 59.0, 1.0);
     CHECK(CGRectEqualToRect(stage.endpoints.playerCoverRect, expectedFallback), "uses deterministic fallback playerCoverRect");
+    CHECK([stage.coverSourceName isEqualToString:@"fallback"], "cover source is fallback (got %s)", stage.coverSourceName.UTF8String);
     CGFloat r = 1.0, g = 1.0, b = 1.0, a = 0.0;
     [stage.backdropFillView.backgroundColor getRed:&r green:&g blue:&b alpha:&a];
     CHECK(a > 0.99 && r < 0.3 && g < 0.3 && b < 0.35, "samples darkened color from artwork when fieldColor is nil");
@@ -1420,6 +1421,76 @@ static void test_cold_open_fallback_and_context_only_completion(void) {
     spinRunLoop(0.40);
     CHECK(morph.finalized == YES, "finalized with nil originalAnimator");
     CHECK(ctx.completeCount == 1 && ctx.lastCompleteResult == YES, "falls back to transitionContext completeTransition:YES");
+}
+
+// Mark 70: the first open after launch has no cover to measure, so it flies to the rect measured in an earlier
+// launch on the same screen (428x926, safe top 47): {24, 168, 380, 380} playing, shrunk around its center paused.
+static void test_cold_open_flies_to_remembered_cover(void) {
+    resetMockEnvironment(NO, NO);
+    SGRMorphForgetRememberedCover(YES);
+    const CGRect real = CGRectMake(24, 168, 380, 380);
+
+    UIWindow *container = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 428, 926)];
+    container.safeAreaInsets = (UIEdgeInsets){ 47.0, 0.0, 34.0, 0.0 };
+    UIView *overlay = [[UIView alloc] initWithFrame:CGRectOffset(container.bounds, 0, 779.0)];
+    [container addSubview:overlay];
+
+    // A warm open, paused: the cover is measured at its shrink and kept at full size.
+    gMockCoverScale = 0.84;
+    gMockPlayerCoverRect = CGRectMake(54.4, 198.4, 319.2, 319.2);
+    SGRMorphStage *warm = [[SGRMorphStage alloc] initWithContainer:container overlay:overlay barSnapshot:nil barSource:nil presenting:YES];
+    CHECK(warm != nil && !warm.coldOpen, "warm stage created");
+    CHECK([warm.coverSourceName isEqualToString:@"measured"], "warm cover source is measured (got %s)", warm.coverSourceName.UTF8String);
+    CHECK(CGRectEqualToRect(warm.endpoints.playerCoverRect, gMockPlayerCoverRect), "warm open flies to the measured cover");
+    [warm tearDownCompleted:YES presenting:YES];
+    spinRunLoop(1.2); // the defaults write lands a second later
+
+    // Relaunch: this launch's memory is gone, the defaults are not. Spotify has laid out nothing yet.
+    SGRMorphForgetRememberedCover(NO);
+    gMockPlayerCoverRect = CGRectNull;
+    gMockCoverScale = 1.0;
+    overlay.frame = CGRectOffset(container.bounds, 0, 779.0);
+    SGRMorphStage *coldPlaying = [[SGRMorphStage alloc] initWithContainer:container overlay:overlay barSnapshot:nil barSource:nil presenting:YES];
+    CHECK(coldPlaying.coldOpen, "cold open detected");
+    CHECK([coldPlaying.coverSourceName isEqualToString:@"persisted"], "cold cover source is persisted (got %s)", coldPlaying.coverSourceName.UTF8String);
+    CGRect p = coldPlaying.endpoints.playerCoverRect;
+    CHECK(fabs(p.origin.x - real.origin.x) < 1.0 && fabs(p.origin.y - real.origin.y) < 1.0 &&
+          fabs(p.size.width - real.size.width) < 1.0, "playing cold open lands at {24, 168, 380} (got %.1f, %.1f, %.1f)",
+          (double)p.origin.x, (double)p.origin.y, (double)p.size.width);
+    [coldPlaying tearDownCompleted:NO presenting:YES];
+
+    // Paused, again cold: now from this launch's memory, shrunk around the center to {54.4, 198.4, 319.2}.
+    gMockCoverScale = 0.84;
+    overlay.frame = CGRectOffset(container.bounds, 0, 779.0);
+    SGRMorphStage *coldPaused = [[SGRMorphStage alloc] initWithContainer:container overlay:overlay barSnapshot:nil barSource:nil presenting:YES];
+    CHECK([coldPaused.coverSourceName isEqualToString:@"cached"], "second cold cover source is cached (got %s)", coldPaused.coverSourceName.UTF8String);
+    p = coldPaused.endpoints.playerCoverRect;
+    CHECK_NEAR(p.origin.x, 54.4, 1e-3, "paused cold open x");
+    CHECK_NEAR(p.origin.y, 198.4, 1e-3, "paused cold open y");
+    CHECK_NEAR(p.size.width, 319.2, 1e-3, "paused cold open side");
+    [coldPaused tearDownCompleted:NO presenting:YES];
+
+    // Another screen (a safe top that differs) is not given this one's rect.
+    container.safeAreaInsets = (UIEdgeInsets){ 59.0, 0.0, 34.0, 0.0 };
+    overlay.frame = CGRectOffset(container.bounds, 0, 779.0);
+    SGRMorphStage *other = [[SGRMorphStage alloc] initWithContainer:container overlay:overlay barSnapshot:nil barSource:nil presenting:YES];
+    CHECK([other.coverSourceName isEqualToString:@"fallback"], "other screen falls back (got %s)", other.coverSourceName.UTF8String);
+    [other tearDownCompleted:NO presenting:YES];
+
+    // The lyrics' thumbnail is not kept as the cover.
+    gMockCoverScale = 1.0;
+    gMockPlayerCoverRect = CGRectMake(24, 120, 72, 72);
+    overlay.frame = CGRectOffset(container.bounds, 0, 779.0);
+    SGRMorphStage *thumb = [[SGRMorphStage alloc] initWithContainer:container overlay:overlay barSnapshot:nil barSource:nil presenting:YES];
+    [thumb tearDownCompleted:YES presenting:YES];
+    SGRMorphForgetRememberedCover(NO);
+    gMockPlayerCoverRect = CGRectNull;
+    overlay.frame = CGRectOffset(container.bounds, 0, 779.0);
+    SGRMorphStage *afterThumb = [[SGRMorphStage alloc] initWithContainer:container overlay:overlay barSnapshot:nil barSource:nil presenting:YES];
+    CHECK([afterThumb.coverSourceName isEqualToString:@"fallback"], "thumbnail not remembered (got %s)", afterThumb.coverSourceName.UTF8String);
+    [afterThumb tearDownCompleted:NO presenting:YES];
+
+    SGRMorphForgetRememberedCover(YES);
 }
 
 static void test_cover_shadow_paused_scale_and_linear_fade_lifecycle(void) {
@@ -1496,6 +1567,7 @@ static void test_auto_open_from_interactive_upward_pull(void) {
 
 int main(void) {
     @autoreleasepool {
+        SGRMorphForgetRememberedCover(YES);
         test_tap_open_single_spring_and_cutoff();
         test_tap_close_dual_spring_gate();
         test_interactive_drag_down_velocity_and_cancel();
@@ -1504,8 +1576,10 @@ int main(void) {
         test_swipe_down_past_halfway_top_anchored_overshoot();
         test_compact_inline_crop_and_jam_isolation();
         test_cold_open_fallback_and_context_only_completion();
+        test_cold_open_flies_to_remembered_cover();
         test_cover_shadow_paused_scale_and_linear_fade_lifecycle();
         test_auto_open_from_interactive_upward_pull();
+        SGRMorphForgetRememberedCover(YES);
     }
     if (gFailures > 0) {
         fprintf(stderr, "ANIMATOR & STAGE TESTS FAILED: %d failure(s)\n", gFailures);

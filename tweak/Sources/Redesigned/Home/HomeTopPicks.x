@@ -346,13 +346,18 @@ static void topFromFeed(UICollectionView *list) {
 // and every shelf on screen is measured again, so the next one takes the place now rather than on the next scroll.
 // [diag:home-top] A launch came up with no shelf drawn large and the page black (A1, 5 Dec, mark 1), and nothing in the
 // log said why: the top lost and a shelf dropped are told, a few times a launch.
-static void tellTop(NSString *what, NSInteger index) {
-    static NSUInteger told;
-    if (told++ < 8) SGLog(@"[diag:home-top] %@ at %ld (top %ld)", what, (long)index, sg_topIndex == NSIntegerMax ? -1L : (long)sg_topIndex);
+static void tellTop(BOOL lost) {
+    // Each its own count: a large shelf's layout reused at launch drops it several times, and must not use up the
+    // lines a lost top is told in.
+    static NSUInteger told[2];
+    if (told[lost]++ >= 8) return;
+    long top = sg_topIndex == NSIntegerMax ? -1L : (long)sg_topIndex;
+    if (lost) SGLog(@"[diag:home-top] top lost, it was at %ld", top);
+    else SGLog(@"[diag:home-top] a shelf stops being large (top at %ld)", top);
 }
 
 static void topLost(UICollectionView *list) {
-    tellTop(@"top lost", sg_topIndex);
+    tellTop(YES);
     sg_topIndex = NSIntegerMax;
     sg_topFeed = nil;
     sg_blocksKnown = NO;
@@ -370,7 +375,7 @@ static void topLost(UICollectionView *list) {
 // color) with it. Its cells are made again from Spotify's layout: a cell the new layout puts off screen kept its old
 // frame on screen.
 static void dropLarge(UICollectionView *shelf) {
-    tellTop(@"a shelf stops being large", shelf == sg_largeShelf ? sg_topIndex : -1);
+    tellTop(NO);
     objc_setAssociatedObject(shelf.collectionViewLayout, &kLargeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (sg_largeShelf == shelf) sg_largeShelf = nil;
     SGRHomeSetPageTint(nil);

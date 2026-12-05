@@ -344,7 +344,15 @@ static void topFromFeed(UICollectionView *list) {
 
 // The top shelf is no longer one (hidden, not the one Cards from names, or gone with the feed): the page's color goes,
 // and every shelf on screen is measured again, so the next one takes the place now rather than on the next scroll.
+// [diag:home-top] A launch came up with no shelf drawn large and the page black (A1, 5 Dec, mark 1), and nothing in the
+// log said why: the top lost and a shelf dropped are told, a few times a launch.
+static void tellTop(NSString *what, NSInteger index) {
+    static NSUInteger told;
+    if (told++ < 8) SGLog(@"[diag:home-top] %@ at %ld (top %ld)", what, (long)index, sg_topIndex == NSIntegerMax ? -1L : (long)sg_topIndex);
+}
+
 static void topLost(UICollectionView *list) {
+    tellTop(@"top lost", sg_topIndex);
     sg_topIndex = NSIntegerMax;
     sg_topFeed = nil;
     sg_blocksKnown = NO;
@@ -362,6 +370,7 @@ static void topLost(UICollectionView *list) {
 // color) with it. Its cells are made again from Spotify's layout: a cell the new layout puts off screen kept its old
 // frame on screen.
 static void dropLarge(UICollectionView *shelf) {
+    tellTop(@"a shelf stops being large", shelf == sg_largeShelf ? sg_topIndex : -1);
     objc_setAssociatedObject(shelf.collectionViewLayout, &kLargeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (sg_largeShelf == shelf) sg_largeShelf = nil;
     SGRHomeSetPageTint(nil);

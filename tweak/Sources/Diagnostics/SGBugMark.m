@@ -681,7 +681,10 @@ void SGBugMarkReset(void (^done)(NSUInteger files)) {
     });
 }
 
-void SGBugMarkZip(void (^done)(NSURL *zip, NSUInteger files)) {
+void SGBugMarkZip(void (^progress)(NSString *step, double fraction), void (^done)(NSURL *zip, NSUInteger files)) {
+    void (^tell)(NSString *, double) = ^(NSString *step, double fraction) {
+        if (progress) dispatch_async(dispatch_get_main_queue(), ^{ progress(step, fraction); });
+    };
     dispatch_async(fileQueue(), ^{
         forgetZips();
         NSArray<NSURL *> *marks = SGBugMarkFiles();
@@ -695,7 +698,27 @@ void SGBugMarkZip(void (^done)(NSURL *zip, NSUInteger files)) {
             NSURL *folder = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:name isDirectory:YES];
             [files removeItemAtURL:folder error:nil];
             [files createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:nil];
-            for (NSURL *url in marks) [files copyItemAtURL:url toURL:[folder URLByAppendingPathComponent:url.lastPathComponent] error:nil];
+            // mark-N.jpg, .txt, .log, .comment.txt: the marks by number, and their size, for the page's line.
+            NSMutableOrderedSet<NSString *> *numbers = [NSMutableOrderedSet orderedSet];
+            unsigned long long bytes = 0;
+            for (NSURL *url in marks) {
+                [numbers addObject:[url.lastPathComponent componentsSeparatedByString:@"."].firstObject];
+                bytes += [files attributesOfItemAtPath:url.path error:nil].fileSize;
+            }
+            NSString *size = [NSByteCountFormatter stringFromByteCount:(long long)bytes countStyle:NSByteCountFormatterCountStyleFile];
+            NSUInteger copied = 0;
+            NSString *current = nil;
+            for (NSURL *url in marks) {
+                NSString *number = [url.lastPathComponent componentsSeparatedByString:@"."].firstObject;
+                if (![number isEqualToString:current]) {
+                    current = number;
+                    tell([NSString stringWithFormat:@"Copying mark %lu of %lu · %@", (unsigned long)[numbers indexOfObject:number] + 1,
+                          (unsigned long)numbers.count, size], (double)copied / marks.count);
+                }
+                [files copyItemAtURL:url toURL:[folder URLByAppendingPathComponent:url.lastPathComponent] error:nil];
+                copied++;
+            }
+            tell([NSString stringWithFormat:@"Compressing %lu marks · %@", (unsigned long)numbers.count, size], -1);
             // Reading a folder for uploading hands over a zip of it, the one zipper iOS gives an app; the zip holds
             // the folder, the marks inside it.
             NSURL *target = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:[name stringByAppendingPathExtension:@"zip"]];

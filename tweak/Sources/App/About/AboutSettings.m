@@ -54,13 +54,37 @@ static SGModRow *withSymbol(SGModRow *row, NSString *symbol) {
     return row;
 }
 
+// The zip being made (owner, 5 Dec 2026, variant A of the board): the Share row itself shows it, its step and size in
+// the line under it, a spinner, and a bar while the marks are copied; Reset waits until it is done.
+static BOOL sg_zipping;
+static NSString *sg_zipStep;
+static double sg_zipFraction = -1;
+static NSHashTable<SGModPage *> *sg_bugMarkPages;
+
+static void refreshZipRows(void) {
+    for (SGModPage *page in sg_bugMarkPages.allObjects) {
+        for (SGModSection *section in page.settingsSections) {
+            for (SGModRow *row in section.rows) if (row.busy || row.enabled) [page refreshRow:row];
+        }
+    }
+}
+
 static void shareBugMarks(void) {
     // One zip at a time: a second tap would present a sheet over the first.
-    static BOOL zipping;
-    if (zipping) return;
-    zipping = YES;
-    SGBugMarkZip(^(NSURL *zip, NSUInteger files) {
-        zipping = NO;
+    if (sg_zipping) return;
+    sg_zipping = YES;
+    sg_zipStep = @"Getting the marks ready";
+    sg_zipFraction = 0;
+    refreshZipRows();
+    SGBugMarkZip(^(NSString *step, double fraction) {
+        if (!sg_zipping) return;
+        sg_zipStep = step;
+        sg_zipFraction = fraction;
+        refreshZipRows();
+    }, ^(NSURL *zip, NSUInteger files) {
+        sg_zipping = NO;
+        sg_zipStep = nil;
+        refreshZipRows();
         UIViewController *top = SGTopController();
         if (!zip) {
             UIAlertController *alert = [UIAlertController alertControllerWithTitle:files ? @"Couldn't make the zip" : @"No marks yet"
@@ -79,8 +103,7 @@ static void shareBugMarks(void) {
 
 // The Bug mark pages alive, for Share and Reset to come and go on each: a page sits in a navigation controller, which
 // the top presented controller never is, and one can be open in Mod Settings while the flag's sheet shows another, the
-// one under it getting no appearance call when the sheet goes (review, 5 Dec 2026).
-static NSHashTable<SGModPage *> *sg_bugMarkPages;
+// one under it getting no appearance call when the sheet goes (review, 5 Dec 2026). sg_bugMarkPages is above, with the zip.
 
 static void refreshBugMarkPages(void) {
     for (SGModPage *page in sg_bugMarkPages.allObjects) [page refreshVisibility];
@@ -111,12 +134,16 @@ static UIViewController *bugMarkPage(void) {
     SGModRow *share = withSymbol(SGActionRow(@"Share bug marks", @"One zip of the screenshots, view trees and logs of the marks made since Bug mark went on (the last 20). Song names can show.",
                                              ^{ shareBugMarks(); }), @"photo.on.rectangle");
     share.waitsOn = SGKeyBugMark;
+    share.busyTitle = @"Preparing zip…";
+    share.busy = ^NSString *{ return sg_zipping ? sg_zipStep : nil; };
+    share.progress = ^NSNumber *{ return sg_zipping && sg_zipFraction >= 0 ? @(sg_zipFraction) : nil; };
     // With no mark kept there is nothing to share or delete (owner, 5 Dec 2026).
     share.visible = ^BOOL { return SGBugMarkHasMarks(); };
     SGModRow *reset = withSymbol(SGActionRow(@"Reset bug marks", @"Deletes the marks' screenshots, view trees and logs, and the zips made to share them",
                                              ^{ confirmResetBugMarks(); }), @"trash");
     reset.color = SGRed();
     reset.visible = ^BOOL { return SGBugMarkHasMarks(); };
+    reset.enabled = ^BOOL { return !sg_zipping; };
     SGModPage *page = [[SGModPage alloc] initWithTitle:@"Bug mark" intro:nil sections:@[SGSection(nil, @[mark, share, reset])] footer:nil];
     if (!sg_bugMarkPages) sg_bugMarkPages = [NSHashTable weakObjectsHashTable];
     [sg_bugMarkPages addObject:page];

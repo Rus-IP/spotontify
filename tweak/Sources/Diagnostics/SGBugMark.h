@@ -28,7 +28,9 @@ NSArray<NSURL *> *SGBugMarkFiles(void);
 // The kept marks in one zip in the temporary folder, vitrine-marks-<yyyyMMdd-HHmmss>.zip, holding a folder of that
 // name with mark-N.jpg, mark-N.txt and mark-N.log. `done` gets it on the main thread with the number of files that went in;
 // nil when there is no mark (files 0) or zipping failed. Each call first deletes the zips earlier calls made.
-void SGBugMarkZip(void (^done)(NSURL *zip, NSUInteger files));
+// `progress` (main thread, may be nil) tells each step in a line for the page, and how far the copying is (0 to 1;
+// -1 while iOS compresses, which tells nothing of how far it is).
+void SGBugMarkZip(void (^progress)(NSString *step, double fraction), void (^done)(NSURL *zip, NSUInteger files));
 // Whether any mark's files are kept: Share and Reset are offered only then.
 BOOL SGBugMarkHasMarks(void);
 // The Bug mark page in a sheet over the app (a long press on the flag). Declared here, defined in App/About/AboutSettings.m.

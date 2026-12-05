@@ -1,5 +1,6 @@
-// The Live Activity's face, one of three views: the line being sung with the next one under it, the
-// tracks up next, or the control menu, a tab bar over Controls, Queue and Timer. A tap reaches the
+// The Live Activity's face, one of four views: the line being sung with the next one under it, the
+// tracks up next, the control menu, a tab bar over Controls, Queue and Timer, or the strip, one row of where
+// the song plays from, repeat's three modes and the like. A tap reaches the
 // tweak as an intent and the new state takes over a second to render, so every on/off control is a
 // Toggle, whose look the system flips the moment it is tapped, and what only changes after the render
 // is marked invalidatable. iOS clips a lock screen Live Activity at 160 points, so every view is kept
@@ -49,20 +50,18 @@ private func color(hex: String?) -> Color? {
 }
 
 // The cover's color, RRGGBB, as the card's background, the old translucent black without one; under Plain
-// nil, the system's own background.
+// nil, the system's own background; under Glass clear, the lock screen's glass with the wallpaper through it.
 private func tint(_ state: State) -> Color? {
     if state.colors == 2 { return nil }
+    if state.colors == 3 { return .clear }
     return color(hex: state.tint) ?? Color.black.opacity(0.75)
 }
 
-// Spotify's green; under Artwork the cover's color, lightened by the tweak to keep 4.5:1 on the card; under
-// Plain white.
+// The page's Accent as the tweak sends it, RRGGBB; without one Colors' own: Spotify's green, under Glass too, and
+// under Plain white. Under Artwork with Accent on Auto the tweak sends the cover's color, lightened to keep 4.5:1.
 private func accentOf(_ state: State) -> Color {
-    switch state.colors {
-    case 1: color(hex: state.accent) ?? green
-    case 2: .white
-    default: green
-    }
+    if let accent = color(hex: state.accent) { return accent }
+    return state.colors == 2 ? .white : green
 }
 
 private extension View {
@@ -148,6 +147,7 @@ private func lyricsActivity<A: ActivityAttributes, Card: View>(
             .foregroundStyle(.white)
             .activityBackgroundTint(tint(context.state))
             .activitySystemActionForegroundColor(.white)
+            .widgetURL(contextURL(context.state))
     } dynamicIsland: { context in
         DynamicIsland {
             // The row beside the camera: a note, and the sleep timer or whether it plays.
@@ -260,6 +260,16 @@ private struct FamilyView: View {
     let state: State
 
     var body: some View {
+        if state.view == .strip {
+            StripView(state: state)
+                .padding(.vertical, 6)
+                .padding(.horizontal, 10)
+        } else {
+            card
+        }
+    }
+
+    private var card: some View {
         VStack(alignment: .leading, spacing: state.view == .panel ? 6 : 10) {
             HStack(alignment: .center, spacing: 12) {
                 if state.view != .panel, let image = coverImage(state) {
@@ -360,6 +370,7 @@ private struct ContentView: View {
         case .lyrics: LyricsView(state: state)
         case .queue: QueueView(state: state, upNext: upNext)
         case .panel: PanelView(state: state)
+        case .strip: StripView(state: state)
         }
     }
 }
@@ -523,6 +534,168 @@ private struct QueueView: View {
                 }
                 .buttonStyle(.plain)
             }
+        }
+    }
+}
+
+// MARK: - Strip
+
+// What a tap on the strip opens: the page the song plays from, nil in the other views or when it plays from none.
+// The card's widgetURL as well as the name's Link, since a Link on the lock screen is not sure to open anything.
+private func contextURL(_ state: State) -> URL? {
+    guard state.view == .strip, let uri = state.contextURI, state.contextName?.isEmpty == false else { return nil }
+    return URL(string: uri)
+}
+
+private func contextSymbol(_ uri: String) -> String {
+    if uri.contains(":collection") { return "heart.text.square" }
+    if uri.hasPrefix("spotify:album:") { return "square.stack" }
+    if uri.hasPrefix("spotify:artist:") { return "music.mic" }
+    if uri.hasPrefix("spotify:show:") { return "mic" }
+    return "music.note.list"
+}
+
+// One row about 48 points high: the page's name, then a button a repeat mode and the heart. Each button sets one
+// state rather than stepping to the next, so a tap does what it shows however late the card is. One not lit is a
+// Toggle, which the system lights the moment it is tapped; one lit is a button, which the system leaves lit.
+private struct StripView: View {
+    let state: State
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if let url = contextURL(state), let name = state.contextName, let uri = state.contextURI {
+                Link(destination: url) {
+                    HStack(spacing: 6) {
+                        Image(systemName: contextSymbol(uri))
+                            .font(.subheadline.weight(.semibold))
+                        StripName(name: name)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.white.opacity(0.5))
+                    }
+                    .padding(.leading, 8)
+                    .padding(.trailing, 4)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 36)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Open \(name)")
+                .invalidatableContent()
+            } else {
+                Spacer(minLength: 0)
+            }
+            ForEach(0..<3, id: \.self) { mode in
+                StripRepeat(mode: mode, current: state.repeatMode)
+            }
+            Rectangle()
+                .fill(.white.opacity(0.18))
+                .frame(width: 1, height: 20)
+                .padding(.horizontal, 2)
+            StripLike(liked: state.liked == true)
+        }
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+}
+
+// The page's name, faded out at its end as the mini player's title is, rather than cut with an ellipsis: the
+// whole name when it fits, else the name at its full length clipped to the room and fading over its last fifth.
+private struct StripName: View {
+    let name: String
+
+    private var text: some View {
+        Text(name)
+            .font(.footnote.weight(.semibold))
+            .lineLimit(1)
+            .fixedSize()
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            text
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: 20)
+                .overlay(alignment: .leading) { text }
+                .clipped()
+                .mask {
+                    LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.8),
+                                           .init(color: .clear, location: 1)],
+                                   startPoint: .leading, endPoint: .trailing)
+                }
+        }
+    }
+}
+
+private struct StripIcon: View {
+    let symbol: String
+    var slashed = false
+    let lit: Bool
+    @Environment(\.accent) private var accent
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.body.weight(.semibold))
+            // Off has no symbol of its own: repeat struck through.
+            .overlay {
+                if slashed {
+                    Capsule()
+                        .frame(width: 2, height: 24)
+                        .rotationEffect(.degrees(-45))
+                }
+            }
+            .frame(width: 44, height: 36)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(lit ? accent.opacity(0.22) : .clear))
+            .foregroundStyle(lit ? accent : .white.opacity(0.85))
+    }
+}
+
+private struct StripStyle: ToggleStyle {
+    let symbol: String
+    var onSymbol: String?
+    var slashed = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        StripIcon(symbol: configuration.isOn ? onSymbol ?? symbol : symbol, slashed: slashed, lit: configuration.isOn)
+    }
+}
+
+private struct StripRepeat: View {
+    let mode: Int
+    let current: Int
+
+    private var label: String { ["Repeat Off", "Repeat All", "Repeat One"][mode] }
+    private var symbol: String { mode == 2 ? "repeat.1" : "repeat" }
+    private var intent: SGLiveActivityActionIntent { SGLiveActivityActionIntent("repeat:\(mode)") }
+
+    var body: some View {
+        Group {
+            if mode == current {
+                Button(intent: intent) {
+                    StripIcon(symbol: symbol, slashed: mode == 0, lit: true)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Toggle(isOn: false, intent: intent) { Text(label) }
+                    .toggleStyle(StripStyle(symbol: symbol, slashed: mode == 0))
+            }
+        }
+        .accessibilityLabel(label)
+        .accessibilityValue(mode == current ? "Selected" : "Not selected")
+    }
+}
+
+// Adds to Liked Songs and never takes out, so once liked it is only a sign.
+private struct StripLike: View {
+    let liked: Bool
+
+    var body: some View {
+        if liked {
+            StripIcon(symbol: "heart.fill", lit: true)
+                .accessibilityLabel("In Liked Songs")
+        } else {
+            Toggle(isOn: false, intent: SGLiveActivityActionIntent("like")) { Text("Add to Liked Songs") }
+                .toggleStyle(StripStyle(symbol: "heart", onSymbol: "heart.fill"))
+                .accessibilityLabel("Add to Liked Songs")
         }
     }
 }

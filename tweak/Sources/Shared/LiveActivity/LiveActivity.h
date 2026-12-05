@@ -1,9 +1,9 @@
 // The Live Activity (Mod Settings > Live Activity), on the lock screen and in the Dynamic
-// Island (iOS 17+), under either look: it draws on no Spotify screen of its own. In one of three views: the line being sung with the next one under it, the tracks
+// Island (iOS 17+), under either look: it draws on no Spotify screen of its own. In one of four views: the line being sung with the next one under it, the tracks
 // up next (a tap on one skipping ahead to it), or the control menu, tabs of Controls (previous, play and
 // pause, next, shuffle, repeat), Queue and a sleep Timer of the mod's own (Shared/Player/SleepTimer.h)
 // that fades the sound out (over the page's Fade out choice) and pauses Spotify, at a time or at the end of
-// the track, album or playlist.
+// the track, album or playlist; or the strip, one row of the page the song plays from, repeat's three modes and the like.
 //
 //     LiveActivity.x              polls the player, sends the activity a new state when what it shows changes
 //     LiveActivityBridge.swift    ActivityKit, which is Swift only
@@ -54,6 +54,7 @@ typedef NS_ENUM(NSInteger, SGLiveActivityView) {
     SGLiveActivityLyrics = 0,
     SGLiveActivityQueue,
     SGLiveActivityPanel,   // the control menu
+    SGLiveActivityStrip,   // one row: where the song plays from, repeat's three modes and the like
 };
 
 // SGLyricsAttributes.ContentState's textSize; the widget gives each a text style.
@@ -81,7 +82,28 @@ typedef NS_ENUM(NSInteger, SGLiveActivityColors) {
     SGLiveActivityColorsSpotify = 0,
     SGLiveActivityColorsArtwork,
     SGLiveActivityColorsPlain,
+    SGLiveActivityColorsGlass,   // a clear card: the lock screen's glass, the wallpaper through it
 };
+
+// The lit buttons' and symbols' color, apart from the card's background: Auto is what Colors gives (Spotify's green,
+// the cover's under Artwork, white under Plain); Cover is the cover's color lightened, as under Artwork; Mod is the
+// accent the mod's own pages use in the look that runs; Custom is SGKeyLiveActivityAccentColor, 0xRRGGBB.
+#define SGKeyLiveActivityAccent @"spotifyglass.liveActivity.accent"
+#define SGKeyLiveActivityAccentColor @"spotifyglass.liveActivity.accentColor"
+typedef NS_ENUM(NSInteger, SGLiveActivityAccent) {
+    SGLiveActivityAccentAuto = 0,
+    SGLiveActivityAccentSpotify,
+    SGLiveActivityAccentCover,
+    SGLiveActivityAccentWhite,
+    SGLiveActivityAccentMod,
+    SGLiveActivityAccentCustom,
+};
+// The accent the card is sent, RRGGBB, for Colors `colors` and the cover's lightened color `cover` (nil while
+// unread); nil leaves it to the widget, which takes Colors' own.
+NSString *SGLiveActivityAccentHex(NSInteger colors, NSString *cover);
+// Where Mod's accent comes from, 0xRRGGBB: each look keeps its own, which Shared cannot read, so App/ hands the
+// running look's over at launch. Until then Mod is Spotify's green.
+void SGLiveActivitySetModAccent(NSInteger (*rgb)(void));
 
 // From the switch: starts following the player (and the activity, the app being in front) or ends both.
 void SGSetLiveActivityEnabled(BOOL on);

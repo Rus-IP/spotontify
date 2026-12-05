@@ -449,11 +449,23 @@ Shared:
                   (SGHeadMotionListen: Karaoke's spatial voice), and runs for them with the switch off, the detector then
                   unfed. The detector is
                   tested on the Mac against harness/head-gestures/, the hook and the page in the simulator against its sim/
-    LiveActivity/ a Live Activity on the lock screen and in the Dynamic Island in one of three views, the line being
-                  sung with the next one under it, the tracks up next (a tap on one skipping ahead to it), or a control
+    LiveActivity/ a Live Activity on the lock screen and in the Dynamic Island in one of four views, the line being
+                  sung with the next one under it, the tracks up next (a tap on one skipping ahead to it), a control
                   menu of tabs, Controls (previous, play and pause, next, shuffle, repeat), Queue and a sleep Timer of
                   the mod's own (Player/SleepTimer.m: 15 min, 30 min, 1 hour, End of track, End of album) that fades
-                  the sound out and pauses Spotify, and stays set when the card is switched off (LiveActivity.h lists its files): a timer polls the player and
+                  the sound out and pauses Spotify, and stays set when the card is switched off, or the strip, one row
+                  about 48 points high with nothing the system's player has: the playlist, album or artist the song plays
+                  from (the context's URI, its name from the state's contextMetadata context_description), which a tap
+                  opens through the card's widgetURL and a Link, then a button for each repeat mode (repeat:0|1|2, each
+                  setting its mode rather than stepping on) and a heart that only adds to Liked Songs. A button not lit
+                  is a Toggle, so the system lights it at the tap; a lit one is a plain button. Spotify's state shows a new
+                  repeat mode a moment late, so the card shows the mode tapped until the state agrees (30 s at most), or
+                  the button lit before stays lit beside the new one. The name has no fill behind it and fades out at its
+                  end when it does not fit. Whether the song is liked
+                  is asked of the collection platform's state provider (HeadGestures.x's SGTrackLiked) at each track and
+                  every 10 s, and a player state observer sends a new track to the strip at once. The log follows it: what
+                  the strip shows when it moves, each liked answer and how long it took, and the URL Spotify opens with
+                  (LiveActivity.h lists its files): a timer polls the player and
                   sends a new state only when what the view shows changes, local updates only, no push, and asks ActivityKit
                   only then. It ticks four times a second in the lyrics view and once a second in the others. The card
                   is tinted with the cover's color and shows the cover itself, a JPEG of a few dozen pixels inside
@@ -463,7 +475,9 @@ Shared:
                   ride in the state too, read on every tick, so they apply within a tick: the lines' alignment, what the
                   lyrics view shows on a track with no timed lyrics (a note under the track, or the track large), the
                   colors (Spotify's green; Artwork, the cover's color lightened to about the green's luminance in its
-                  place; Plain, white on the system's own background), and the progress bar. Artwork off sends no
+                  place; Plain, white on the system's own background; Glass, a clear card over the lock screen's glass),
+                  the accent apart from them (Auto, Colors' own; Spotify; Cover; White; Mod's accent, the running look's,
+                  which App/ModSettings.x hands over at launch; Custom), and the progress bar. Artwork off sends no
                   cover at all. The page's preview (SGLiveActivityPreview.m) is a mock of the card in UIKit, not the
                   widget, checked in the simulator against harness/live-activity-page/. Taps are
                   LiveActivityIntents run inside Spotify and take a second or two to show on the card. The widget is extension/LiveActivity; ActivityKit pairs the two
@@ -1090,13 +1104,13 @@ Follows, grayed out the same way, Everything (a tap on each kick and snare and a
 taps without the rumble) or Bass (the kicks' taps and the rumble); In the Background a Status row (Paused, Waiting,
 Checking, "Sent, iOS not playing yet", Playing or Unavailable) while it is on, or, while Music Haptics is off in Settings > Accessibility, a
 row saying so whose tap opens its ⓘ, all applying straight away. Live Activity, on iOS 17 and up under either look: its switch and which view it
-shows, Lyrics, Queue or Control menu, and for Lyrics its Without lyrics (Note or Track), Alignment (Center, or Left),
+shows, Lyrics, Queue, Control menu or Strip, and for Lyrics its Without lyrics (Note or Track), Alignment (Center, or Left),
 Translations (off until switched on) and Text size (Small, Medium or Large); then for every view a Card section of
-Artwork and Progress bar (both on until switched off) and Colors (Spotify, Artwork or Plain), with a note that the
+Artwork and Progress bar (both on until switched off; hidden for Strip, which has neither) and Colors (Spotify, Artwork or Plain), with a note that the
 card shows on a paired Apple Watch and in CarPlay too, all applying straight away, the row reading out the view or
 Off. At its top a preview, a slice of the lock screen with a mock of the card with a made-up song, follows the
 options as they change and steps every 3 s through the picked view, the lines being sung or the menu's tabs, with
-a crossfade; under Reduce Motion it rests and a tap moves it on, and it stops while the page is off screen. Audio effects, in either look (Shared/AudioEffects/AudioEffectsPage.m):
+a crossfade (the strip through its three repeat modes); under Reduce Motion it rests and a tap moves it on, and it stops while the page is off screen. Audio effects, in either look (Shared/AudioEffects/AudioEffectsPage.m):
 the effects' switch with what the engine is doing under it, Presets (built-in ones and your own, saved, loaded
 and deleted there) and Headphones (AutoEq's corrections, searched and applied to the Graphic EQ, with Use for <the
 output playing now> keeping the pick for that output and the remembered outputs listed, a swipe removing one), either of which

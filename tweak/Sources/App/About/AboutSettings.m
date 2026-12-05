@@ -178,6 +178,8 @@ UIViewController *SGAboutPage(void) {
             withSymbol(SGActionRow(@"Import settings", nil, ^{ SGImportSettings(); }), @"square.and.arrow.down"),
             withSymbol(SGActionRow(@"Share diagnostics", @"For a bug report: versions, ad counts, this launch's log and Spotify's config. Song names can show.",
                                    ^{ SGShareDiagnostics(); }), @"stethoscope"),
+            withSymbol(SGActionRow(@"Share full log", @"For a bug report: Spotify's whole log of the last 10 minutes, and what the last launch left if Spotify froze or was closed. Song names, links and account or device IDs can show.",
+                                   ^{ SGShareFullLog(); }), @"doc.text.magnifyingglass"),
         ]),
         SGSection(nil, @[withSymbol(SGPageRow(@"Bug mark", ^UIViewController *{ return bugMarkPage(); }), @"flag")]),
         SGSection(nil, @[clearKeys, reset]),

@@ -8,6 +8,8 @@
 #import "About.h"
 #import "Diagnostics/SGBugMark.h"
 #import "Redesigned/Player/Player.h"
+#import "Diagnostics/SGFreezeReport.h"
+#import "Diagnostics/SGProcessLog.h"
 
 // Every key under the prefix travels, the way the reset sweeps them, so a new switch needs nothing
 // here. What is left out belongs to this install rather than to its user's choices.
@@ -55,8 +57,8 @@ void SGExportSettings(void) {
     [top presentViewController:sheet animated:YES completion:nil];
 }
 
-void SGShareDiagnostics(void) {
-    NSMutableString *text = [NSMutableString string];
+// The first lines of both reports: what is running, on what, and the switches a bug report asks about first.
+static void appendVersions(NSMutableString *text) {
     struct utsname machine;
     uname(&machine);
     [text appendFormat:@"Vitrine %s, Spotify %@, iOS %@, %s\n", SG_VERSION,
@@ -65,6 +67,20 @@ void SGShareDiagnostics(void) {
     [text appendFormat:@"look %@, hide ads %d, hide upsells %d, spoof premium %d, EeveeSpotify %d\n\n",
         SGRedesignedUIStored() ? @"redesign" : @"native", SGHidden(SGKeyHideAds), SGHidden(SGKeyHideUpsells),
         SGHidden(SGKeyFakePremium), SGEeveeSpotifyInjected()];
+}
+
+static void shareFile(NSString *name, NSString *text) {
+    NSURL *url = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:name]];
+    [text writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    UIViewController *top = SGTopController();
+    UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
+    sheet.popoverPresentationController.sourceView = top.view;
+    [top presentViewController:sheet animated:YES completion:nil];
+}
+
+void SGShareDiagnostics(void) {
+    NSMutableString *text = [NSMutableString string];
+    appendVersions(text);
     [text appendString:@"== ads blocked (stopped of checked)\n"];
     for (NSString *label in SGAdBlockLabels()) {
         NSUInteger checked = SGAdBlockChecked(label);
@@ -90,13 +106,36 @@ void SGShareDiagnostics(void) {
     NSString *config = [NSString stringWithContentsOfURL:[caches URLByAppendingPathComponent:@"Vitrine/live-config.txt"]
                                                 encoding:NSUTF8StringEncoding error:nil];
     [text appendFormat:@"\n\n== config Spotify's server last sent\n%@", config ?: @"(none yet: Spoof Premium is off, or no fetch so far)\n"];
+    shareFile(@"vitrine-diagnostics.txt", text);
+}
 
-    NSURL *url = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"vitrine-diagnostics.txt"]];
-    [text writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    UIViewController *top = SGTopController();
-    UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
-    sheet.popoverPresentationController.sourceView = top.view;
-    [top presentViewController:sheet animated:YES completion:nil];
+// The whole log for a bug the mod's own lines do not explain (SGProcessLog): this launch's last ten minutes, and what
+// earlier launches left (SGFreezeReport), as a freeze that never ends is closed by the user and takes its log with
+// it. The newest kFullLogLines of the ten minutes; reading takes seconds, so off the main thread.
+static const NSUInteger kFullLogLines = 60000;
+
+void SGShareFullLog(void) {
+    // One read at a time: it takes seconds with nothing on screen, and a second tap would present over the first.
+    static BOOL reading;
+    if (reading) return;
+    reading = YES;
+    // The header on main: the switches come through the prefs memo, which is the main thread's.
+    NSMutableString *text = [NSMutableString string];
+    appendVersions(text);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *freeze = SGCurrentFreezeReport(), *previous = SGPreviousLaunchReport();
+        if (freeze) [text appendFormat:@"== this launch froze\n%@\n", freeze];
+        if (previous) [text appendString:previous];
+        NSUInteger total = 0;
+        NSString *log = SGProcessLog(600, kFullLogLines, &total);
+        [text appendFormat:@"\n== this launch's log, the last 10 minutes: %lu lines%@\n%@\n", (unsigned long)MIN(total, kFullLogLines),
+            total > kFullLogLines ? [NSString stringWithFormat:@" (the newest of %lu)", (unsigned long)total] : @"", log];
+        SGLog(@"full log: %lu lines, a freeze this launch %d, an earlier launch's files %d", (unsigned long)total, freeze != nil, previous != nil);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            reading = NO;
+            shareFile(@"vitrine-full-log.txt", text);
+        });
+    });
 }
 
 static Class kindOf(id value) {

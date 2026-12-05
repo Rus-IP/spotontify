@@ -149,6 +149,15 @@ static void appendVisible(UIView *view, UIWindow *window, CGRect visible, NSUInt
                                  NSStringFromClass(view.class), frame.origin.x, frame.origin.y, frame.size.width, frame.size.height];
         if (view.alpha < 1) [line appendFormat:@" a=%.2f", view.alpha];
         if (view.accessibilityIdentifier.length) [line appendFormat:@" id=%@", cut(view.accessibilityIdentifier)];
+        // A list's scroll state: where it is, how tall its content, and the room it keeps under and over it (its own
+        // inset, the inset UIKit adds for the safe area, the safe area), so empty space at a list's end is told apart
+        // from content that is not there (B5, 5 Dec 2026: ~120 pt under a playlist's last row).
+        if ([view isKindOfClass:UIScrollView.class]) {
+            UIScrollView *scroll = (UIScrollView *)view;
+            [line appendFormat:@" scroll=%.0f/%.0f inset t%.0f b%.0f adjusted t%.0f b%.0f safe b%.0f", scroll.contentOffset.y,
+                               scroll.contentSize.height, scroll.contentInset.top, scroll.contentInset.bottom,
+                               scroll.adjustedContentInset.top, scroll.adjustedContentInset.bottom, scroll.safeAreaInsets.bottom];
+        }
         // A label's or field's own text (never a secure field's); a control's or element's label, not a container's,
         // which the accessibility bundle builds from everything under it.
         NSString *text = nil;

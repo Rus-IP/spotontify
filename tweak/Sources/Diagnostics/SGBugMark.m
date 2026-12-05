@@ -181,74 +181,87 @@ static void askComment(UIWindowScene *scene, NSInteger number) {
     [top presentViewController:alert animated:YES completion:nil];
 }
 
-static void hideBadge(UIView *badge, UIVisualEffectView *glass, NSArray<UIView *> *content) {
+static void hideBadge(UIView *badge, NSArray<UIVisualEffectView *> *glasses, NSArray<UIView *> *content) {
     if (!badge.superview || !badge.userInteractionEnabled) return;
     badge.userInteractionEnabled = NO;
     [UIView animateWithDuration:0.3 animations:^{
-        glass.effect = nil;
+        for (UIVisualEffectView *glass in glasses) glass.effect = nil;
         for (UIView *view in content) view.alpha = 0;
     } completion:^(BOOL done) { [badge removeFromSuperview]; }];
 }
 
-// "Mark N" and a Comment button in a glass capsule near the top, gone after a few seconds unless Comment is tapped.
-// It comes and goes by its glass's effect and its content's alpha, never an alpha on the glass or above it, which
-// UIKit draws wrongly.
+// One glass capsule of the toast, `content` centred in it, `x` from the toast's leading edge.
+static UIVisualEffectView *capsule(UIView *toast, UIView *content, CGFloat x, CGSize size) {
+    UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:nil];
+    glass.frame = CGRectMake(x, 0, size.width, size.height);
+    glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    SGShapeGlass(glass, size.height / 2, YES);
+    content.center = CGPointMake(size.width / 2, size.height / 2);
+    content.alpha = 0;
+    [glass.contentView addSubview:content];
+    [toast addSubview:glass];
+    return glass;
+}
+
+// Two toasts side by side at the foot of the screen, above the tab bar and the now playing bar of either look
+// (owner, 5 Dec 2026; it was one capsule near the top): "Mark N", and Comment as a toast of its
+// own beside it. Gone after a few seconds unless Comment is tapped. They come and go by their glass's effect and
+// their content's alpha, never an alpha on the glass or above it, which UIKit draws wrongly.
+static const CGFloat kToastAboveBottom = 150; // the tallest foot of the two looks: tab bar and now playing bar
 static void showBadge(UIWindow *window, NSInteger number) {
     [sg_badge removeFromSuperview];
+    UIFont *font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
     UILabel *label = [UILabel new];
     label.text = [NSString stringWithFormat:@"Mark %ld", (long)number];
     label.textColor = UIColor.whiteColor;
-    label.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    label.font = font;
     [label sizeToFit];
     UIButtonConfiguration *look = [UIButtonConfiguration plainButtonConfiguration];
     look.image = [UIImage systemImageNamed:@"text.bubble" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightSemibold]];
     look.imagePadding = 5;
     look.contentInsets = NSDirectionalEdgeInsetsZero;
     look.baseForegroundColor = UIColor.whiteColor;
-    look.attributedTitle = [[NSAttributedString alloc] initWithString:@"Comment"
-                                                           attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold]}];
+    look.attributedTitle = [[NSAttributedString alloc] initWithString:@"Comment" attributes:@{NSFontAttributeName: font}];
     UIButton *comment = [UIButton buttonWithConfiguration:look primaryAction:nil];
     [comment sizeToFit];
-    CGFloat gap = 14, side = 16, height = 40;
-    CGSize size = CGSizeMake(side + label.bounds.size.width + gap + comment.bounds.size.width + side, height);
-    UIView *badge = [[UIView alloc] initWithFrame:CGRectMake((window.bounds.size.width - size.width) / 2,
-                                                             window.safeAreaInsets.top + 8, size.width, size.height)];
+    CGFloat gap = 8, side = 16, height = 40;
+    CGSize markSize = CGSizeMake(side + label.bounds.size.width + side, height);
+    // The whole capsule is the button's: a tap anywhere on the Comment toast counts.
+    CGSize commentSize = CGSizeMake(side + comment.bounds.size.width + side, height);
+    comment.bounds = CGRectMake(0, 0, commentSize.width, commentSize.height);
+    CGFloat width = markSize.width + gap + commentSize.width;
+    CGFloat bottom = window.bounds.size.height - MAX(window.safeAreaInsets.bottom, 0) - kToastAboveBottom;
+    UIView *badge = [[UIView alloc] initWithFrame:CGRectMake((window.bounds.size.width - width) / 2, bottom - height, width, height)];
     badge.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:nil];
-    glass.frame = badge.bounds;
-    glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    SGShapeGlass(glass, size.height / 2, YES);
-    [badge addSubview:glass];
-    label.center = CGPointMake(side + label.bounds.size.width / 2, size.height / 2);
-    comment.frame = CGRectMake(side + label.bounds.size.width + gap, 0, comment.bounds.size.width, size.height);
-    label.alpha = 0;
-    comment.alpha = 0;
-    [glass.contentView addSubview:label];
-    [glass.contentView addSubview:comment];
+    UIVisualEffectView *markGlass = capsule(badge, label, 0, markSize);
+    UIVisualEffectView *commentGlass = capsule(badge, comment, markSize.width + gap, commentSize);
     [window addSubview:badge];
     sg_badge = badge;
     UIWindowScene *scene = window.windowScene;
     __weak UIView *weakBadge = badge;
-    __weak UIVisualEffectView *weakGlass = glass;
+    __weak UIVisualEffectView *weakMarkGlass = markGlass, *weakCommentGlass = commentGlass;
     __weak UILabel *weakLabel = label;
     __weak UIButton *weakComment = comment;
+    void (^hide)(void) = ^{
+        UIVisualEffectView *a = weakMarkGlass, *b = weakCommentGlass;
+        UILabel *l = weakLabel;
+        UIButton *c = weakComment;
+        if (a && b && l && c) hideBadge(weakBadge, @[a, b], @[l, c]);
+    };
     [comment addAction:[UIAction actionWithHandler:^(UIAction *action) {
         SGLog(@"[diag:mark] %ld comment asked", (long)number);
-        hideBadge(weakBadge, weakGlass, @[weakLabel ?: [UIView new], weakComment ?: [UIView new]]);
+        hide();
         askComment(scene, number);
     }] forControlEvents:UIControlEventTouchUpInside];
     [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
-        glass.effect = SGGlassEffect();
+        markGlass.effect = SGGlassEffect();
+        commentGlass.effect = SGGlassEffect();
         label.alpha = 1;
         comment.alpha = 1;
     } completion:nil];
     // Gone a few seconds on, by a timer and not a delayed animation: a delayed animation sets the end values at once,
     // so the button was at alpha 0 to touches while still drawn, and its taps went through to nothing (4 Dec 2026).
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        UILabel *label = weakLabel;
-        UIButton *comment = weakComment;
-        if (label && comment) hideBadge(weakBadge, weakGlass, @[label, comment]);
-    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)), dispatch_get_main_queue(), hide);
 }
 
 // The window a mark names in the log: the scene's key window, or its topmost visible one of the app's.

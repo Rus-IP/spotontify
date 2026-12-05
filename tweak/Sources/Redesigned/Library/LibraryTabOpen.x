@@ -183,6 +183,14 @@ static void hold(UICollectionView *list) {
         sg_tappedAt = -1;
         return;
     }
+    // Playlists by You lands on Spotify's Library tab: a list already there comes back into the window holding a set,
+    // which no reload may follow. Only a new list, empty when it appears, is held (each open in the log was one).
+    NSInteger items = itemsIn(self);
+    if (items > 0) {
+        SGLog(@"redesign library: %@ list came back with %ld items, not held", sg_tappedURI, (long)items);
+        sg_tappedAt = -1;
+        return;
+    }
     hold(self);
 }
 // Every way the set arrives (reloadData, batch updates, a snapshot) lands in a layout pass.

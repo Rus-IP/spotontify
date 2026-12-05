@@ -1473,9 +1473,7 @@ static void insetFeed(UIScrollView *feed);
 // iOS 26's top edge effect blurred the feed under the header from the first frame, the first cards starting inside
 // its region, so at rest the page's top read as another color (mark 13, 4 Dec 2026). It comes on once the feed has
 // scrolled up under the header, and goes when it is back at rest; written only on a crossing, with a little hysteresis.
-static void logEdgeViews(UIScrollView *feed, NSInteger variant);
-static NSInteger sg_edgeVariantShown;
-static BOOL sg_edgeLogOnScroll;
+static void logEdge(UIScrollView *feed);
 
 static void gateTopEdge(UIScrollView *feed) {
     if (!feed) return;
@@ -1488,14 +1486,10 @@ static void gateTopEdge(UIScrollView *feed) {
             static NSUInteger logged;
             if (logged++ < 6) SGLog(@"[diag:home-top-blur] top edge %@ at %.1f", on ? @"on" : @"off", scrolled);
         }
-        if (on && sg_edgeLogOnScroll) {
-            sg_edgeLogOnScroll = NO;
-            __weak UIScrollView *weakFeed = feed;
-            NSInteger variant = sg_edgeVariantShown;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                UIScrollView *strongFeed = weakFeed;
-                if (strongFeed) logEdgeViews(strongFeed, variant);
-            });
+        static BOOL edgeLogged;
+        if (on && !edgeLogged) {
+            edgeLogged = YES;
+            logEdge(feed);
         }
     }
 }
@@ -1630,70 +1624,17 @@ static BOOL keepTitle(void) {
     return state == 1;
 }
 
-// [diag:home-top-blur] Where UIKit put the edge effect's views and layers, in the window, for the variant just set:
-// with the mark's screenshot, the line's place per variant says what shapes it (mark 55).
-static void logEdgeViews(UIScrollView *feed, NSInteger variant) {
-    NSMutableArray<NSString *> *parts = [NSMutableArray array];
-    UIWindow *window = feed.window;
-    if (!window) return;
-    UIView *headerView = sg_header, *belowView = headerView ? objc_getAssociatedObject(headerView, &kEdgeBelowKey) : nil;
-    CGRect header = headerView ? SGFrameIn(headerView, window) : CGRectZero;
-    CGRect below = belowView.superview ? SGFrameIn(belowView, window) : CGRectZero;
-    // Where the 97pt line comes from (Band test: at 97 whatever the container): every layer of the effect, to depth 4,
-    // with its mask and, for a gradient, the stops in window points, so the stop at 97 names its layer.
-    __block void (^describe)(CALayer *, NSUInteger);
-    __block __weak void (^weakDescribe)(CALayer *, NSUInteger);
-    describe = ^(CALayer *layer, NSUInteger depth) {
-        if (parts.count > 40) return;
-        CGRect r = [layer convertRect:layer.bounds toLayer:window.layer];
-        NSMutableString *line = [NSMutableString stringWithFormat:@"%*s%@ %@", (int)depth * 2, "", NSStringFromClass(layer.class),
-                                 NSStringFromCGRect(r)];
-        if (layer.filters.count) [line appendFormat:@" filters %lu", (unsigned long)layer.filters.count];
-        void (^stops)(CALayer *, NSString *) = ^(CALayer *g, NSString *label) {
-            if (![g isKindOfClass:CAGradientLayer.class]) return;
-            CAGradientLayer *grad = (CAGradientLayer *)g;
-            CGRect gr = [g convertRect:g.bounds toLayer:window.layer];
-            NSMutableArray<NSString *> *at = [NSMutableArray array];
-            for (NSNumber *loc in grad.locations)
-                [at addObject:[NSString stringWithFormat:@"%.1f", CGRectGetMinY(gr) + loc.doubleValue * gr.size.height]];
-            [line appendFormat:@" %@gradient %@->%@ stops y [%@] colors %lu", label, NSStringFromCGPoint(grad.startPoint),
-                               NSStringFromCGPoint(grad.endPoint), [at componentsJoinedByString:@","], (unsigned long)grad.colors.count];
-        };
-        stops(layer, @"");
-        if (layer.mask) {
-            [line appendFormat:@" mask %@ %@", NSStringFromClass(layer.mask.class),
-                               NSStringFromCGRect([layer.mask convertRect:layer.mask.bounds toLayer:window.layer])];
-            stops(layer.mask, @"mask ");
-        }
-        [parts addObject:line];
-        if (depth < 4) for (CALayer *sub in layer.sublayers) weakDescribe(sub, depth + 1);
-    };
-    weakDescribe = describe;
-    // A ScrollEdge view inside one already described had its layers walked with it: named, not walked again.
-    NSHashTable<UIView *> *walked = [NSHashTable weakObjectsHashTable];
-    SGForEachView(feed, ^(UIView *v) {
-        NSString *name = NSStringFromClass(v.class);
-        if (![name containsString:@"ScrollEdge"] || parts.count > 40) return;
-        [parts addObject:[NSString stringWithFormat:@"%@ %@ alpha %.2f hidden %d", name, NSStringFromCGRect(SGFrameIn(v, window)), v.alpha, v.hidden]];
-        for (UIView *up = v.superview; up; up = up.superview) if ([walked containsObject:up]) return;
-        [walked addObject:v];
-        describe(v.layer, 1);
-    });
+// [diag:home-top-blur] Where the band ends, once, the first time it shows: UIKit draws the hard edge to the feed's
+// safe-area top (marks 72-73: blur layers 428x97 and the hairline at 96.67 with a safe area of 97), so the line reads
+// the safe area, the inset and the page's extra safe area that put the band 20pt under the pills (bandRoom).
+static void logEdge(UIScrollView *feed) {
     UIViewController *owner = nil;
     for (UIResponder *r = feed.nextResponder; r && !owner; r = r.nextResponder)
         if ([r isKindOfClass:UIViewController.class]) owner = (UIViewController *)r;
-    [parts insertObject:[NSString stringWithFormat:@"feed %@ safe %@ inset %@ adjusted %@ behavior %ld, page %@ additional safe %@",
-                         NSStringFromCGRect(SGFrameIn(feed, window)), NSStringFromUIEdgeInsets(feed.safeAreaInsets),
-                         NSStringFromUIEdgeInsets(feed.contentInset), NSStringFromUIEdgeInsets(feed.adjustedContentInset),
-                         (long)feed.contentInsetAdjustmentBehavior, owner ? NSStringFromClass(owner.class) : @"none",
-                         owner ? NSStringFromUIEdgeInsets(owner.additionalSafeAreaInsets) : @"-"] atIndex:0];
-    BOOL edgeHidden = NO;
-    if (@available(iOS 26.0, *)) edgeHidden = feed.topEdgeEffect.hidden;
-    SGLog(@"[diag:home-top-blur] band test %ld: header %@, container %@, offset %.1f, edge hidden %d", (long)variant,
-          NSStringFromCGRect(header), NSStringFromCGRect(below), feed.contentOffset.y + feed.adjustedContentInset.top, edgeHidden);
-    // Split under the system log's size cap: a layer with gradient stops runs to a few hundred characters.
-    SGLogLong([NSString stringWithFormat:@"[diag:home-top-blur] band test %ld layers", (long)variant],
-              [parts componentsJoinedByString:@"\n"]);
+    SGLog(@"[diag:home-top-blur] band ends at %.1f: feed safe %@ inset %@ adjusted %@, page %@ additional safe %@",
+          feed.safeAreaInsets.top, NSStringFromUIEdgeInsets(feed.safeAreaInsets), NSStringFromUIEdgeInsets(feed.contentInset),
+          NSStringFromUIEdgeInsets(feed.adjustedContentInset), owner ? NSStringFromClass(owner.class) : @"none",
+          owner ? NSStringFromUIEdgeInsets(owner.additionalSafeAreaInsets) : @"-");
 }
 
 static void shapeEdge(UIScrollView *feed) {
@@ -1705,66 +1646,31 @@ static void shapeEdge(UIScrollView *feed) {
         // (mark 20). A clear view of the header's, its size and kEdgeBelow more, at the back, is the one container:
         // with the header one as well, the band still ended at the header's foot, 3pt under the pills, and the
         // 20pt more never showed (mark 27's tree: header to 97, edge view 137, the band's line at 97). Still at 97 with
-        // this one alone (mark 55): the Band test row tries what UIKit shapes the band from.
+        // this one alone, with a view inside, a faint fill or none at all (marks 60-63): the line is the feed's safe-area
+        // top, which bandRoom moves; the container stays for the glass over the edge.
         UIScrollEdgeElementContainerInteraction *edge = objc_getAssociatedObject(header, &kEdgeKey);
         if (edge) {
             [header removeInteraction:edge];
             objc_setAssociatedObject(header, &kEdgeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        NSInteger variant = SGInt(SGRKeyHomeEdgeTest, 0);
-        static NSInteger shownVariant = -1;
         UIView *below = objc_getAssociatedObject(header, &kEdgeBelowKey);
-        if (variant == 3) {
-            // Out of the window and let go of the feed, so no container is left to shape the band.
-            for (id<UIInteraction> interaction in below.interactions)
-                if ([interaction isKindOfClass:UIScrollEdgeElementContainerInteraction.class])
-                    ((UIScrollEdgeElementContainerInteraction *)interaction).scrollView = nil;
-            [below removeFromSuperview];
-        } else {
-            if (!below) {
-                below = [UIView new];
-                below.userInteractionEnabled = NO;
-                below.accessibilityElementsHidden = YES;
-                UIScrollEdgeElementContainerInteraction *more = [UIScrollEdgeElementContainerInteraction new];
-                more.edge = UIRectEdgeTop;
-                [below addInteraction:more];
-                objc_setAssociatedObject(header, &kEdgeBelowKey, below, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
-            if (below.superview != header) [header insertSubview:below atIndex:0];
-            CGRect frame = header.bounds;
-            frame.size.height = CGRectIsEmpty(frame) ? 0 : frame.size.height + kEdgeBelow;
-            if (!CGRectEqualToRect(below.frame, frame)) below.frame = frame;
-            for (id<UIInteraction> interaction in below.interactions) {
-                if (![interaction isKindOfClass:UIScrollEdgeElementContainerInteraction.class]) continue;
-                UIScrollEdgeElementContainerInteraction *more = (UIScrollEdgeElementContainerInteraction *)interaction;
-                if (more.scrollView != feed) more.scrollView = feed;
-            }
-            static char kFillKey;
-            UIView *fill = objc_getAssociatedObject(below, &kFillKey);
-            if (variant == 1 && !fill) {
-                fill = [[UIView alloc] initWithFrame:below.bounds];
-                fill.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-                fill.userInteractionEnabled = NO;
-                fill.backgroundColor = UIColor.clearColor;
-                [below addSubview:fill];
-                objc_setAssociatedObject(below, &kFillKey, fill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            } else if (variant != 1 && fill) {
-                [fill removeFromSuperview];
-                objc_setAssociatedObject(below, &kFillKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
-            UIColor *tint = variant == 2 ? [UIColor colorWithWhite:0 alpha:0.01] : nil;
-            if (below.backgroundColor != tint && ![below.backgroundColor isEqual:tint]) below.backgroundColor = tint;
+        if (!below) {
+            below = [UIView new];
+            below.userInteractionEnabled = NO;
+            below.accessibilityElementsHidden = YES;
+            UIScrollEdgeElementContainerInteraction *more = [UIScrollEdgeElementContainerInteraction new];
+            more.edge = UIRectEdgeTop;
+            [below addInteraction:more];
+            objc_setAssociatedObject(header, &kEdgeBelowKey, below, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        if (variant != shownVariant && !CGRectIsEmpty(header.bounds)) {
-            shownVariant = variant;
-            sg_edgeVariantShown = variant;
-            sg_edgeLogOnScroll = YES;
-            __weak UIScrollView *weakFeed = feed;
-            // A runloop later, once UIKit has shaped the effect for it; again once the band shows (gateTopEdge).
-            dispatch_async(dispatch_get_main_queue(), ^{
-                UIScrollView *strongFeed = weakFeed;
-                if (strongFeed) logEdgeViews(strongFeed, variant);
-            });
+        if (below.superview != header) [header insertSubview:below atIndex:0];
+        CGRect frame = header.bounds;
+        frame.size.height = CGRectIsEmpty(frame) ? 0 : frame.size.height + kEdgeBelow;
+        if (!CGRectEqualToRect(below.frame, frame)) below.frame = frame;
+        for (id<UIInteraction> interaction in below.interactions) {
+            if (![interaction isKindOfClass:UIScrollEdgeElementContainerInteraction.class]) continue;
+            UIScrollEdgeElementContainerInteraction *more = (UIScrollEdgeElementContainerInteraction *)interaction;
+            if (more.scrollView != feed) more.scrollView = feed;
         }
     }
 }
@@ -1819,6 +1725,32 @@ static const CGFloat kFeedGap = 24;
 // low), so it is worked out again on every pass and every scroll; Spotify's own part is what the inset holds less what
 // was added last, unless Spotify has set the inset again since (it is no longer the value written here): then all of
 // it is Spotify's, as LibraryHeader.x's raiseList reads it.
+// With the title kept, UIKit's hard edge ends at the feed's safe-area top, 97 (the status bar and the header), so the band
+// was cut close under the pills (marks 72-73). The feed's own page (Home's Evo page, under the controller that holds the
+// header, so the header stays put) gets kEdgeBelow more safe area at the top: the line moves to 117, and insetFeed takes
+// the same off the feed's inset, so the content stays at 121. Spotify's own extra safe area is kept under ours, as the
+// inset's is. YES once the page has it.
+static BOOL bandRoom(UIScrollView *feed) {
+    if (!keepTitle()) return NO;
+    UIViewController *page = nil;
+    for (UIResponder *r = feed.nextResponder; r && !page; r = r.nextResponder)
+        if ([r isKindOfClass:UIViewController.class]) page = (UIViewController *)r;
+    if (![NSStringFromClass(page.class) containsString:@"EvoLoadableResourceViewController"]) {
+        static BOOL told;
+        if (!told) SGLog(@"redesign home: the feed's page is %@, the band keeps its height", page ? NSStringFromClass(page.class) : @"none");
+        told = YES;
+        return NO;
+    }
+    static char kRoomKey;
+    UIEdgeInsets extra = page.additionalSafeAreaInsets;
+    NSNumber *written = objc_getAssociatedObject(page, &kRoomKey);
+    if (written && fabs(extra.top - written.doubleValue) < 0.5) return YES;
+    extra.top += kEdgeBelow;
+    objc_setAssociatedObject(page, &kRoomKey, @(extra.top), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    page.additionalSafeAreaInsets = extra;
+    return YES;
+}
+
 static void insetFeed(UIScrollView *feed) {
     if (!feed) return;
     // Below iOS 26 the gap waits for the container's lift (liftFeed), which sets sg_firstTop; on iOS 26 the container
@@ -1832,7 +1764,8 @@ static void insetFeed(UIScrollView *feed) {
     // The same gap in every look: Legacy's first cards, at Spotify's own first-content position, sat flush under the
     // title row as well (issue #9).
     CGFloat lift = sg_firstTop > 0 ? MAX(0, sg_firstTop - feed.safeAreaInsets.top) : 0;
-    CGFloat extra = lift + kFeedGap;
+    BOOL atRest = feed.contentOffset.y <= -feed.adjustedContentInset.top + 1;
+    CGFloat extra = lift + kFeedGap - (bandRoom(feed) ? kEdgeBelow : 0);
     CGFloat added = [objc_getAssociatedObject(feed, &kExtraKey) doubleValue];
     NSNumber *written = objc_getAssociatedObject(feed, &kWrittenKey);
     UIEdgeInsets inset = feed.contentInset;
@@ -1842,7 +1775,6 @@ static void insetFeed(UIScrollView *feed) {
         inside = NO;
         return;
     }
-    BOOL atRest = feed.contentOffset.y <= -feed.adjustedContentInset.top + 1;
     inset.top += extra - added;
     // What is written is noted before it is written, so that a pass that does run inside the write reads it as ours.
     objc_setAssociatedObject(feed, &kExtraKey, @(extra), OBJC_ASSOCIATION_RETAIN_NONATOMIC);

@@ -422,7 +422,8 @@ static NSAttributedString *nowPlaying(NSString *track) {
 @property (nonatomic, strong) UIView *panel, *glass, *rule;
 @property (nonatomic, strong) UIScrollView *carousel;
 @property (nonatomic, strong) UILabel *hint;
-@property (nonatomic, strong) UIActivityIndicatorView *spinner;
+@property (nonatomic, strong) SGRSkeleton *skeleton;
+@property (nonatomic, copy) NSString *skeletonKey;
 @property (nonatomic, strong) UIControl *drawerRow;
 - (void)showPanel:(BOOL)shown;
 - (void)dismiss;
@@ -462,10 +463,10 @@ static __weak SGRHomeFriendsPopover *sg_popover;
     _hint.numberOfLines = 3;
     _hint.hidden = YES;
     [_carousel addSubview:_hint];
-    _spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
-    _spinner.color = UIColor.whiteColor;
-    _spinner.hidesWhenStopped = YES;
-    [_carousel addSubview:_spinner];
+    _skeleton = [SGRSkeleton new];
+    _skeleton.shapeColor = [UIColor colorWithWhite:1 alpha:0.14];
+    _skeleton.hidden = YES;
+    [_carousel addSubview:_skeleton];
 
     _rule = [UIView new];
     _rule.backgroundColor = [UIColor colorWithWhite:1 alpha:0.12];
@@ -630,11 +631,26 @@ static __weak SGRHomeFriendsPopover *sg_popover;
         self.hint.hidden = YES;
     }
     if (waiting && !othersHidden) {
-        self.spinner.center = CGPointMake(x + 20, kItemRing / 2);
-        [self.spinner startAnimating];
-        x += 40 + kItemGap;
+        CGFloat avail = MAX(0, self.carousel.bounds.size.width - x - 14);
+        NSUInteger slots = MAX((NSUInteger)3, (NSUInteger)floor((avail + kItemGap) / (kItemWidth + kItemGap)));
+        CGFloat skWidth = (CGFloat)slots * kItemWidth + (CGFloat)(slots > 0 ? slots - 1 : 0) * kItemGap;
+        CGRect skFrame = CGRectMake(x, 0, skWidth, itemHeight());
+        NSString *key = [NSString stringWithFormat:@"%.0fx%.0f-%lu", skWidth, skFrame.size.height, (unsigned long)slots];
+        self.skeleton.hidden = NO;
+        if (!CGRectEqualToRect(self.skeleton.frame, skFrame)) self.skeleton.frame = skFrame;
+        if (!self.skeleton.drawn || ![key isEqualToString:self.skeletonKey]) {
+            [self.skeleton clear];
+            self.skeletonKey = key;
+            [self.skeleton addFriendSlotsFromX:0
+                                         count:slots
+                                     itemWidth:kItemWidth
+                                           gap:kItemGap
+                                      ringSize:kItemRing
+                                      faceSize:kItemFace];
+        }
+        x += skWidth + kItemGap;
     } else {
-        [self.spinner stopAnimating];
+        self.skeleton.hidden = YES;
     }
 
     if (!othersHidden) {

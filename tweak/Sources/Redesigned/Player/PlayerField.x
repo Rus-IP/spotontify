@@ -91,18 +91,41 @@ static void showArtwork(SGRArtworkField *field, BOOL animated) {
     followCover(image, identity);
 }
 
-// Fluid, Animated and the Visualizer are all the Fluid field. Black is set last: leaving it reads the artwork again
-// for the flags set before it.
+// Fluid, Animated and the Visualizer are all the Fluid field. Sets the target moving mode directly before disabling
+// the other so Colors <-> Fluid never passes through Still (avoiding a wasted backdrop blur render). Black/Photo
+// turns flows and fluid off inside setSolidBlack:.
 void SGRPlayerFieldSetBackground(SGRArtworkField *field, SGRPlayerBackgroundKind background) {
-    field.flows = background == SGRPlayerBackgroundColours;
-    field.fluid = background >= SGRPlayerBackgroundFluid && background < SGRPlayerBackgroundBlack;
+    if (!field) return;
+    BOOL isBlack = background >= SGRPlayerBackgroundBlack;
+    BOOL isColors = background == SGRPlayerBackgroundColours;
+    BOOL isFluid = background >= SGRPlayerBackgroundFluid && background < SGRPlayerBackgroundBlack;
     field.photo = background == SGRPlayerBackgroundPhoto ? SGRPlayerPhoto() : nil;
-    field.solidBlack = background >= SGRPlayerBackgroundBlack;
+    if (isBlack) {
+        field.solidBlack = YES;
+        return;
+    }
+    if (isColors) {
+        field.flows = YES;
+        field.fluid = NO;
+    } else if (isFluid) {
+        field.fluid = YES;
+        field.flows = NO;
+    } else {
+        field.flows = NO;
+        field.fluid = NO;
+    }
+    field.solidBlack = NO;
 }
 
 void SGRPlayerFieldApplyBackground(void) {
     SGRPlayerFieldSetBackground(sg_field, SGRPlayerBackground());
     SGRPlayerHoldField();
+}
+
+void SGRPlayerApplyBackground(void) {
+    SGRPlayerMotionFollowBackground();
+    SGRPlayerFieldApplyBackground();
+    SGRPlayerVisualiserUpdate();
 }
 
 static SGRArtworkField *fieldIn(UIView *plane) {

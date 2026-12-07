@@ -18,6 +18,7 @@
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Playlist.h"
+#import <objc/message.h>
 
 NSString *const SGRPlaylistListIdentifier = @"SPTFreeTierPlaylistTableView";
 
@@ -72,13 +73,103 @@ static SGRArtworkField *putFieldUnder(UIView *page) {
     return field;
 }
 
+static UIScrollView *playlistListIn(UIView *page) {
+    for (UIView *sub in page.subviews) {
+        if ([sub isKindOfClass:UIScrollView.class] && [sub.accessibilityIdentifier isEqualToString:SGRPlaylistListIdentifier]) {
+            return (UIScrollView *)sub;
+        }
+    }
+    return nil;
+}
+
+static UIScrollView *collectionArtistTableIn(UIView *page) {
+    for (UIView *sub in page.subviews) {
+        if ([sub isKindOfClass:UITableView.class] && [sub.accessibilityIdentifier isEqualToString:@"CollectionArtistView.tableView"]) {
+            return (UIScrollView *)sub;
+        }
+    }
+    return nil;
+}
+
+// Compact coverless playlists (Liked Songs, Your Episodes) read from SPTFreeTierPlaylistEncoreHeaderViewController's
+// defaultHeaderViewModel. Regular user playlists often have formatListType == nil or @"", so once the view model is
+// reached any non-compact value returns 0 (Media) without falling through to layout heuristics.
+// Returns: 1 = explicitly compact/artless, 0 = regular Media playlist, -1 = view model not attached yet.
+static NSInteger compactStateFromModel(UIViewController *vc) {
+    SEL controllerSel = NSSelectorFromString(@"headerController");
+    SEL modelSel = NSSelectorFromString(@"defaultHeaderViewModel");
+    SEL typeSel = NSSelectorFromString(@"formatListType");
+    for (UIViewController *child in vc.childViewControllers) {
+        if (![child respondsToSelector:controllerSel]) continue;
+        id controller = ((id (*)(id, SEL))objc_msgSend)(child, controllerSel);
+        if (![controller respondsToSelector:modelSel]) continue;
+        id model = ((id (*)(id, SEL))objc_msgSend)(controller, modelSel);
+        if (!model) continue;
+        if (![model respondsToSelector:typeSel]) return 0;
+        id type = ((id (*)(id, SEL))objc_msgSend)(model, typeSel);
+        if ([type isKindOfClass:NSString.class] &&
+            ([(NSString *)type isEqualToString:@"liked-songs"] || [(NSString *)type isEqualToString:@"your-episodes"])) {
+            return 1;
+        }
+        return 0;
+    }
+    return -1;
+}
+
+static BOOL isCompactPlaylist(UIViewController *vc, UIView *page, BOOL *outExplicitArtless) {
+    NSInteger state = compactStateFromModel(vc);
+    if (outExplicitArtless) *outExplicitArtless = (state == 1);
+    if (state >= 0) return state == 1;
+    // View model not attached yet: fall back only if PL.Header is already laid out short with no artwork view.
+    for (UIView *sub in page.subviews) {
+        if ([sub.accessibilityIdentifier isEqualToString:@"PL.Header"] &&
+            sub.bounds.size.height > 1 && sub.bounds.size.height < 320 &&
+            !SGRFindByIdentifier(sub, @"Components.Header.UI.ArtworkImage", NULL)) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static void drawPlaylistSkeleton(SGRArtworkField *field, UIView *page, BOOL compact) {
+    if (!field.holding || page.bounds.size.width < 1 || page.bounds.size.height < 1) return;
+    CGFloat safeTop = SGRSkeletonSafeTop(page);
+    BOOL fullBleed = SGRFullBleedCovers();
+    BOOL curationVisible = !compact && SGBelowiOS26();
+    CGFloat headerH = compact ? 0 : round(safeTop + page.bounds.size.width + 62);
+    NSString *key = [NSString stringWithFormat:@"playlist %.0fx%.0f s%.0f c%d fb%d cur%d",
+                     page.bounds.size.width, page.bounds.size.height, safeTop, compact, fullBleed, curationVisible];
+    [field drawSkeletonFor:key draw:^(SGRSkeleton *skeleton) {
+        CGFloat rowsTop = 0;
+        [skeleton drawHeader:compact ? SGRSkeletonHeaderCompact : SGRSkeletonHeaderMedia
+                     safeTop:safeTop
+                headerHeight:headerH
+                   fullBleed:fullBleed
+                  artistLogo:NO
+                   showsTabs:NO
+                   rowsStart:&rowsTop];
+        if (curationVisible) rowsTop += 52;
+        [skeleton addRowsFromY:rowsTop
+                     rowHeight:64
+                     thumbSize:48
+                   thumbRadius:SGRRadiusThumb
+                 leadingNumber:NO
+                      twoLines:YES];
+    }];
+}
+
 %hook _TtC35ListUXPlatform_FreeTierPlaylistImpl17FTPViewController
 - (void)viewDidLayoutSubviews {
     %orig;
     UIView *page = ((UIViewController *)self).viewIfLoaded;
     if (!page || page.bounds.size.height < 200) return;
-    // The page comes in whole once its cover has been read (Kit/SGRField.h).
-    [putFieldUnder(page) holdPage:page];
+    UIScrollView *list = playlistListIn(page);
+    SGRArtworkField *field = putFieldUnder(page);
+    [field holdPage:page list:list];
+    BOOL explicitArtless = NO;
+    BOOL compact = isCompactPlaylist((UIViewController *)self, page, &explicitArtless);
+    if (explicitArtless) [field showPage];
+    drawPlaylistSkeleton(field, page, compact);
 }
 
 // The page the repaint hook keeps clear is the one on screen; another playlist pushed over this one sets
@@ -91,12 +182,17 @@ static SGRArtworkField *putFieldUnder(UIView *page) {
 %end
 
 // The songs liked by one artist (CollectionArtistView: the list, then the 207pt header over it, as here).
-// No cover to wait for, so the page is not held.
+// Compact coverless header, held until its SPTTableView populates and settles.
 %hook _TtC27CollectionArtist_ArtistImpl30CollectionArtistViewController
 - (void)viewDidLayoutSubviews {
     %orig;
     UIView *page = ((UIViewController *)self).viewIfLoaded;
-    if (page && page.bounds.size.height >= 200) putFieldUnder(page);
+    if (!page || page.bounds.size.height < 200) return;
+    UIScrollView *table = collectionArtistTableIn(page);
+    SGRArtworkField *field = putFieldUnder(page);
+    [field holdPage:page list:table];
+    [field showPage];
+    drawPlaylistSkeleton(field, page, YES);
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -120,6 +216,7 @@ static SGRArtworkField *putFieldUnder(UIView *page) {
     for (UIView *sub in list.subviews) {
         if ([sub isMemberOfClass:UICollectionViewCell.class]) SGRClearCellPaint(sub);
     }
+    [fieldOn(list) attachHeldList:list];
 }
 %end
 
@@ -131,6 +228,7 @@ static SGRArtworkField *putFieldUnder(UIView *page) {
     UIView *list = (UIView *)self;
     if (![list.accessibilityIdentifier isEqualToString:@"CollectionArtistView.tableView"]) return;
     if (list.backgroundColor && SGIsBaseSurface(list.backgroundColor.CGColor)) list.backgroundColor = UIColor.clearColor;
+    if ([list isKindOfClass:UIScrollView.class]) [fieldOn(list) attachHeldList:(UIScrollView *)list];
 }
 %end
 

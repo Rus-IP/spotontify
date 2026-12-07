@@ -377,7 +377,7 @@ const char *const SGLanguage_fr[] = {
     "Flat", "Plat",
     "Floating chat", "Chat flottant",
     "Fluid", "Fluide",
-    "Fluid, Animated and Visualizer change with the next song. Still, Colors, Black, Photo, Hide on the player and Spotify's icons apply after you restart Spotify.", "Fluide, Animé et Visualiseur changent avec le titre suivant. Fixe, Couleurs, Noir, Photo, Masquer sur le lecteur et les Icônes Spotify s'appliquent après le redémarrage de Spotify.",
+    "Hide on the player and Spotify's icons apply after you restart Spotify.", "Masquer sur le lecteur et les Icônes Spotify s'appliquent après le redémarrage de Spotify.",
     "Follow", "Suivre",
     "Follow the cover", "Suivre la pochette",
     "Follows", "Abonnements",

@@ -67,6 +67,7 @@ static const NSTimeInterval kListLook = 0.05;   // how often a held list is look
     BOOL _shown;   // the page has been shown once, and is never held again
     BOOL _waitsForList;   // held with -holdPage:list:
     BOOL _artless;   // the page said it has no artwork (-showPage)
+    BOOL _seenInWindow;   // once YES, leaving the window while held stops ticking immediately
     __weak UIScrollView *_heldList;
     NSString *_listPrint;   // what the list held at the last look, and since when
     CFTimeInterval _listSince;
@@ -157,6 +158,15 @@ static const NSTimeInterval kListLook = 0.05;   // how often a held list is look
 
 #pragma mark - the moving field
 
+- (void)sgr_reloadArtwork {
+    if (_solidBlack || !_image) return;
+    UIImage *image = _image;
+    NSString *identity = _identity;
+    _image = nil;
+    _identity = nil;
+    [self setArtwork:image identity:identity animated:NO];
+}
+
 - (void)setFluid:(BOOL)fluid {
     if (fluid == _fluid) return;
     _fluid = fluid;
@@ -167,9 +177,13 @@ static const NSTimeInterval kListLook = 0.05;   // how often a held list is look
     }
     // The fluid field is the whole picture, as the moving one is.
     _fluidLayer.hidden = !fluid || _covered;
-    _black.hidden = fluid || _flows;
-    if (fluid) _backdrop.hidden = YES;
-    if (fluid && _image) [_fluidLayer setArtwork:_image animated:NO];
+    _black.hidden = _solidBlack || fluid || _flows;
+    if (fluid) {
+        _backdrop.hidden = YES;
+        if (_image) [_fluidLayer setArtwork:_image animated:NO];
+    } else if (!_solidBlack && !_flows) {
+        [self sgr_reloadArtwork];
+    }
     [self watch];
     [self updateMotion];
     [self setNeedsLayout];
@@ -185,9 +199,14 @@ static const NSTimeInterval kListLook = 0.05;   // how often a held list is look
         [self.layer insertSublayer:_flow above:_solid];
     }
     // The moving field is the whole picture: no still backdrop over it, no fade to black under it.
-    _black.hidden = flows;
-    if (flows) _backdrop.hidden = YES;
-    else _flow.hidden = YES;
+    _black.hidden = _solidBlack || flows || _fluid;
+    if (flows) {
+        _backdrop.hidden = YES;
+        if (!_solidBlack) [self sgr_reloadArtwork];
+    } else {
+        _flow.hidden = YES;
+        if (!_solidBlack && !_fluid) [self sgr_reloadArtwork];
+    }
     [self watch];
     [self updateMotion];
     [self setNeedsLayout];
@@ -209,13 +228,9 @@ static const NSTimeInterval kListLook = 0.05;   // how often a held list is look
     _solid.backgroundColor = black ? UIColor.blackColor.CGColor : _color.CGColor;
     _black.hidden = black || _fluid || _flows;
     if (black) _backdrop.hidden = YES;
+    if (_photoLayer) _photoLayer.hidden = !black || !_photo;
     [CATransaction commit];
-    if (black || !_image) return;
-    UIImage *image = _image;
-    NSString *identity = _identity;
-    _image = nil;
-    _identity = nil;
-    [self setArtwork:image identity:identity animated:NO];
+    if (!black) [self sgr_reloadArtwork];
 }
 
 - (void)setPhoto:(UIImage *)photo {
@@ -268,6 +283,10 @@ static const NSTimeInterval kListLook = 0.05;   // how often a held list is look
 }
 
 - (void)dealloc {
+    _onHoldTick = nil;
+    _heldList = nil;
+    [_veil removeFromSuperview];
+    _veil = nil;
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 
@@ -292,7 +311,12 @@ static const NSTimeInterval kListLook = 0.05;   // how often a held list is look
 
 - (void)didMoveToWindow {
     [super didMoveToWindow];
-    if (self.window) [self setNeedsLayout];
+    if (self.window) {
+        _seenInWindow = YES;
+        [self setNeedsLayout];
+    } else if (_seenInWindow && _veil) {
+        [self sgr_showPage:@"the page left the screen"];
+    }
     [self updateMotion];
 }
 
@@ -337,7 +361,16 @@ static const NSTimeInterval kListLook = 0.05;   // how often a held list is look
     if (_fluid) [_fluidLayer setArtwork:image animated:animated && self.window != nil];
     NSUInteger generation = ++_generation;
     SGRPaletteRequest request = {CGSizeZero, NO, YES, _flows, _mainColor};
-    if (_showsBackdrop && !_flows && !_fluid) request.backdropSize = CGSizeMake(self.bounds.size.width > 0 ? self.bounds.size.width : 402, [self backdropHeightNow]);
+    if (_showsBackdrop && !_flows && !_fluid) {
+        request.backdropSize = CGSizeMake(self.bounds.size.width > 0 ? self.bounds.size.width : 402, [self backdropHeightNow]);
+    } else {
+        // Clear any earlier track's blurred backdrop so switching back to Still never exposes stale artwork.
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _backdrop.contents = nil;
+        _backdrop.hidden = YES;
+        [CATransaction commit];
+    }
     __weak SGRArtworkField *weakSelf = self;
     [SGRPalette paletteForImage:image request:request completion:^(SGRPalette *palette) {
         SGRArtworkField *field = weakSelf;
@@ -348,6 +381,39 @@ static const NSTimeInterval kListLook = 0.05;   // how often a held list is look
 
 #pragma mark - holding a page
 
+// What a held list holds now: its content height and, for a collection view or table view, its sections and items.
+// Returns YES only once the list actually carries content (non-zero items or content height).
+static BOOL listState(UIScrollView *list, NSString **outPrint) {
+    if (!list) {
+        if (outPrint) *outPrint = @"none";
+        return NO;
+    }
+    NSInteger totalItems = 0;
+    NSMutableString *print = [NSMutableString stringWithFormat:@"%.0f", list.contentSize.height];
+    if ([list isKindOfClass:UICollectionView.class]) {
+        UICollectionView *cv = (UICollectionView *)list;
+        NSInteger sections = cv.numberOfSections;
+        [print appendFormat:@" c%ld", (long)sections];
+        for (NSInteger i = 0; i < sections; i++) {
+            NSInteger count = [cv numberOfItemsInSection:i];
+            totalItems += count;
+            [print appendFormat:@" %ld", (long)count];
+        }
+    } else if ([list isKindOfClass:UITableView.class]) {
+        UITableView *tv = (UITableView *)list;
+        NSInteger sections = tv.numberOfSections;
+        [print appendFormat:@" t%ld", (long)sections];
+        for (NSInteger i = 0; i < sections; i++) {
+            NSInteger count = [tv numberOfRowsInSection:i];
+            totalItems += count;
+            [print appendFormat:@" %ld", (long)count];
+        }
+    }
+    if (outPrint) *outPrint = print;
+    BOOL structured = [list isKindOfClass:UICollectionView.class] || [list isKindOfClass:UITableView.class];
+    return structured ? (totalItems > 0) : (list.contentSize.height > 1);
+}
+
 - (void)holdPage:(UIView *)page {
     [self sgr_holdPage:page list:nil waits:NO];
 }
@@ -356,13 +422,24 @@ static const NSTimeInterval kListLook = 0.05;   // how often a held list is look
     [self sgr_holdPage:page list:list waits:YES];
 }
 
+- (void)attachHeldList:(UIScrollView *)list {
+    if (_shown || !list || list == _heldList) return;
+    if (_heldList && listState(_heldList, NULL)) return;
+    _heldList = list;
+    _listPrint = nil;
+    _listSince = CACurrentMediaTime();
+}
+
 - (void)sgr_holdPage:(UIView *)page list:(UIScrollView *)list waits:(BOOL)waits {
-    // A page waiting for its list is held past its artwork; one that is not is never held once it is read.
-    if (_shown || !page || (_read && !_veil)) return;
-    if (list && !_heldList) _heldList = list;
+    // A page waiting for its list may still be held even if its artwork was already read before the hold began;
+    // one that does not wait for a list is never held once read.
+    if (_shown || !page || (!waits && _read && !_veil)) return;
+    if (self.window || page.window) _seenInWindow = YES;
+    if (list) [self attachHeldList:list];
     if (!_veil) {
         _veil = [[SGRFieldVeil alloc] initWithFrame:page.bounds];
         _heldSince = CACurrentMediaTime();
+        _listSince = _heldSince;
         _waitsForList = waits;
         NSTimeInterval limit = waits ? SGRFieldListLimit : SGRFieldHoldLimit;
         __weak SGRArtworkField *weakSelf = self;
@@ -372,16 +449,24 @@ static const NSTimeInterval kListLook = 0.05;   // how often a held list is look
         if (waits) [self sgr_lookAtList];
     }
     if (!CGRectEqualToRect(_veil.frame, page.bounds)) _veil.frame = page.bounds;
-    // On top of everything the page holds but its pinned ⋯, which brings itself to the front on the header's
-    // passes. Moved only when out of place: a move lays the page out again. The class is looked up by name so a
-    // screen that has a field and no action row (the player) does not have to link SGRActionRow.m.
+    // On top of everything the page holds except its pinned Back and ⋯ buttons (SGRMirrorButton), which stay
+    // visible above the skeleton during push. Moved only when out of place: a move lays the page out again.
     static Class pinned;
     if (!pinned) pinned = NSClassFromString(@"SGRMirrorButton");
     NSArray<UIView *> *subviews = page.subviews;
-    UIView *top = subviews.lastObject;
-    if (pinned && [top isKindOfClass:pinned]) {
-        if (subviews.count < 2 || subviews[subviews.count - 2] != _veil) [page insertSubview:_veil belowSubview:top];
-    } else if (top != _veil) {
+    UIView *below = nil;
+    if (pinned) {
+        for (NSInteger i = (NSInteger)subviews.count - 1; i >= 0; i--) {
+            UIView *sub = subviews[(NSUInteger)i];
+            if (sub == _veil) continue;
+            if ([sub isKindOfClass:pinned]) below = sub;
+            else break;
+        }
+    }
+    if (below) {
+        NSUInteger belowIndex = [subviews indexOfObjectIdenticalTo:below];
+        if (belowIndex == 0 || subviews[belowIndex - 1] != _veil) [page insertSubview:_veil belowSubview:below];
+    } else if (subviews.lastObject != _veil) {
         [page addSubview:_veil];
     }
 }
@@ -396,33 +481,35 @@ static const NSTimeInterval kListLook = 0.05;   // how often a held list is look
 
 - (NSString *)sgr_heldFor {
     if (!_read && !_artless) return @"the artwork took too long";
+    if (!_heldList) return @"no list found";
+    if (!listState(_heldList, NULL)) return @"the list stayed empty";
     return @"the list did not settle";
 }
 
-// What a held list holds now: its content height and, for a collection view, its sections and items.
-static NSString *listPrint(UIScrollView *list) {
-    if (!list) return @"none";
-    NSMutableString *print = [NSMutableString stringWithFormat:@"%.0f", list.contentSize.height];
-    if ([list isKindOfClass:UICollectionView.class]) {
-        UICollectionView *cv = (UICollectionView *)list;
-        NSInteger sections = cv.numberOfSections;
-        [print appendFormat:@" s%ld", (long)sections];
-        for (NSInteger i = 0; i < sections; i++) [print appendFormat:@" %ld", (long)[cv numberOfItemsInSection:i]];
-    }
-    return print;
-}
-
-// Looked at every kListLook while held: the page is shown once the artwork is read and the list has not
-// changed for SGRFieldListSettle. Driven by the list, not a clock; the hold's limit is the clock.
+// Looked at every kListLook while held: the page is shown once the artwork is read (or artless) and the list
+// carries content that has not changed for SGRFieldListSettle. Driven by the list, not a clock; the hold's
+// limit is the clock.
 - (void)sgr_lookAtList {
     if (_shown || !_veil) return;
+    if (self.window) _seenInWindow = YES;
+    else if (_seenInWindow) {
+        [self sgr_showPage:@"the page left the screen"];
+        return;
+    }
+    void (^tick)(void) = _onHoldTick;
+    if (tick) tick();
+    if (_shown || !_veil) return;
     CFTimeInterval now = CACurrentMediaTime();
-    NSString *print = listPrint(_heldList);
-    if (![print isEqualToString:_listPrint]) {
+    NSString *print = nil;
+    BOOL hasContent = listState(_heldList, &print);
+    if (!hasContent) {
+        _listPrint = nil;
+        _listSince = now;
+    } else if (![print isEqualToString:_listPrint]) {
         _listPrint = print;
         _listSince = now;
     }
-    if ((_read || _artless) && now - _listSince >= SGRFieldListSettle) {
+    if ((_read || _artless) && hasContent && now - _listSince >= SGRFieldListSettle) {
         [self sgr_showPage:[NSString stringWithFormat:@"its artwork was read and its list settled (%@)", print]];
         return;
     }
@@ -453,6 +540,8 @@ static NSString *listPrint(UIScrollView *list) {
 - (void)sgr_showPage:(NSString *)why {
     if (_shown) return;
     _shown = YES;
+    _onHoldTick = nil;
+    _heldList = nil;
     SGRFieldVeil *veil = _veil;
     _veil = nil;
     BOOL skeleton = _skeleton.drawn;

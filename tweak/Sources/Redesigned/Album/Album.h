@@ -64,12 +64,12 @@ void SGRAlbumSetArtwork(UIView *view, UIImage *image);
 // The color Spotify picked for the album, read off the wash it paints behind the header: the field shows it
 // until the cover's own main color has been read, and not after.
 void SGRAlbumSetSpotifyColor(UIView *view, UIColor *color);
-// The page comes in whole once its cover has been read (Kit/SGRField.h). Called from the album header's pass
-// only, so a podcast's episode page, the same template with no cover for the field to read, is never held.
-void SGRAlbumHoldPage(UIView *page, UIView *header);
-// Held with its list and a skeleton (Kit/SGRSkeleton.h): drawn once from where the header lays out, while held.
-@class SGRHeaderInfo;
-void SGRAlbumDrawSkeleton(UIView *page, UIView *header, SGRHeaderInfo *info, CGFloat pictureBottom);
+// The page comes in whole from a skeleton of itself once its cover has been read and its list has settled
+// (Kit/SGRField.h, Kit/SGRSkeleton.h). Called from the album header's pass only, so a podcast's episode page,
+// the same template with no CreativeWorkHeader, is never held. `tick` runs while held to catch KVO-swizzled
+// headers whose layoutSubviews cannot be observed directly.
+void SGRAlbumHoldPage(UIView *page, UIView *header, void (^tick)(void));
+void SGRAlbumDrawSkeleton(UIView *page);
 
 void SGRAlbumClearNavigationBar(UIView *page);
 

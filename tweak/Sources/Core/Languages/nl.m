@@ -377,7 +377,7 @@ const char *const SGLanguage_nl[] = {
     "Flat", "Vlak",
     "Floating chat", "Zwevende chat",
     "Fluid", "Vloeiend",
-    "Fluid, Animated and Visualizer change with the next song. Still, Colors, Black, Photo, Hide on the player and Spotify's icons apply after you restart Spotify.", "Vloeiend, Geanimeerd en Visualizer veranderen met het volgende nummer. Stilstaand, Kleuren, Zwart, Foto, Verberg op de speler en de pictogrammen van Spotify gelden nadat je Spotify opnieuw start.",
+    "Hide on the player and Spotify's icons apply after you restart Spotify.", "Verberg op de speler en de pictogrammen van Spotify gelden nadat je Spotify opnieuw start.",
     "Follow", "Volg",
     "Follow the cover", "Volg de hoes",
     "Follows", "Volgend",

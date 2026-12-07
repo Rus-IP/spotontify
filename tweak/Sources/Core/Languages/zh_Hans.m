@@ -377,7 +377,7 @@ const char *const SGLanguage_zh_Hans[] = {
     "Flat", "平直",
     "Floating chat", "悬浮聊天",
     "Fluid", "流动",
-    "Fluid, Animated and Visualizer change with the next song. Still, Colors, Black, Photo, Hide on the player and Spotify's icons apply after you restart Spotify.", "“流动”、“动画”和“可视化”会随下一首歌曲变化。“静止”、“配色”、“黑色”、“照片”、“在播放器上隐藏”和“Spotify 的图标”在重新启动 Spotify 后生效。",
+    "Hide on the player and Spotify's icons apply after you restart Spotify.", "“在播放器上隐藏”和“Spotify 的图标”在重新启动 Spotify 后生效。",
     "Follow", "关注",
     "Follow the cover", "跟随封面",
     "Follows", "关注",

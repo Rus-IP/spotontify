@@ -716,9 +716,9 @@ static BOOL beginTrack(NSString *track) {
 
 #pragma mark - the ⋯ menu's switch (Shared/Player/SpeedPitch.h)
 
-// Fluid, Animated, the Visualizer and Black share the field, so the menu moves between them without a restart
-// when the player launched on one of them. The other backgrounds are a field of another kind, chosen on the
-// Player page (PlayerSettings.m).
+// The player's ⋯ menu offers live switching between Fluid, Animated, the Visualizer and Black while one of
+// those four is active; Still, Colors and Photo are chosen on the Player page (PlayerSettings.m), which also
+// switches live without a restart.
 BOOL SGPlayerMenuOffersAnimatedArtwork(void) {
     SGRPlayerBackgroundKind kind = SGRPlayerBackground();
     return sg_follower && kind >= SGRPlayerBackgroundFluid && kind <= SGRPlayerBackgroundBlack;
@@ -738,10 +738,7 @@ void SGPlayerMenuSetAnimatedArtwork(BOOL on) {
     if (!SGPlayerMenuOffersAnimatedArtwork() || on == SGPlayerMenuAnimatedArtwork()) return;
     SGSetInt(SGRKeyPlayerBackground, on ? SGRPlayerBackgroundAnimated : SGRPlayerBackgroundFluid);
     SGLog(@"redesign player: animated artwork switched %@ from the menu", on ? @"on" : @"off");
-    SGRPlayerMotionFollowBackground();
-    // From the Visualizer, whose hills go, and from Black, whose field is Fluid again.
-    SGRPlayerVisualiserUpdate();
-    SGRPlayerFieldApplyBackground();
+    SGRPlayerApplyBackground();
 }
 
 %group SGRVideoSurfaces
@@ -781,10 +778,8 @@ void SGPlayerMenuSetAnimatedArtwork(BOOL on) {
 
 %ctor {
     if (!SGRedesignedUI()) return;
-    // Fluid, the Visualizer and Black launch with the follower idle (beginTrack wants Animated), so the menu
-    // can switch to Animated later. Still, Colors and Photo are a field of another kind: nothing to follow.
-    SGRPlayerBackgroundKind background = SGRPlayerBackground();
-    if (background < SGRPlayerBackgroundFluid || background > SGRPlayerBackgroundBlack) return;
+    // Always installed in Redesigned UI so switching live from Still, Colors or Photo to Animated starts playing
+    // immediately without a restart. The follower stays idle whenever beginTrack sees a non-Animated background.
     sg_videos = [NSHashTable weakObjectsHashTable];
     // Here rather than on the clip's view, which is gone while they hold it off: the track is walked again
     // as either changes. The power state is reported off the main thread, which must not wait for main

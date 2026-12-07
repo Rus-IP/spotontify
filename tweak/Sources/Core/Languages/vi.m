@@ -377,7 +377,7 @@ const char *const SGLanguage_vi[] = {
     "Flat", "Phẳng",
     "Floating chat", "Trò chuyện nổi",
     "Fluid", "Chất lỏng",
-    "Fluid, Animated and Visualizer change with the next song. Still, Colors, Black, Photo, Hide on the player and Spotify's icons apply after you restart Spotify.", "Chất lỏng, Động và Visualizer đổi ở bài tiếp theo. Tĩnh, Màu sắc, Đen, Ảnh, Ẩn trên trình phát và Biểu tượng của Spotify có hiệu lực sau khi bạn khởi động lại Spotify.",
+    "Hide on the player and Spotify's icons apply after you restart Spotify.", "Ẩn trên trình phát và Biểu tượng của Spotify có hiệu lực sau khi bạn khởi động lại Spotify.",
     "Follow", "Theo dõi",
     "Follow the cover", "Theo ảnh bìa",
     "Follows", "Đang theo dõi",

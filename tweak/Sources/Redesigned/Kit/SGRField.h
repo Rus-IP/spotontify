@@ -73,11 +73,16 @@
 - (void)holdPage:(UIView *)page;
 - (void)showPage;
 // A page held the way the sample loading screen holds one (owner, 5 Dec 2026): the veil carries a skeleton of
-// the page, and the page is shown once its artwork is read *and* `list` (its one list) has not changed for
-// SGRFieldListSettle, so the sections under the tracks are in when it comes, not after; then the veil goes in
-// one frame, no fade, and the skeleton with it. A list that does not settle is shown after SGRFieldListLimit.
-// `list` may be nil until the page has one.
+// the page, and the page is shown once its artwork is read *and* `list` (its one list) has non-empty content
+// that has not changed for SGRFieldListSettle, so the sections under the tracks are in when it comes, not after;
+// then the veil goes in one frame, no fade, and the skeleton with it. A list that does not settle is shown
+// after SGRFieldListLimit. `list` may be nil until the page has one (-attachHeldList:).
 - (void)holdPage:(UIView *)page list:(UIScrollView *)list;
+// Attaches or upgrades the list watched while held (replacing nil or an empty list once the real list appears).
+- (void)attachHeldList:(UIScrollView *)list;
+// Optional callback run on each settle tick while held (e.g. to catch KVO-swizzled headers whose layoutSubviews
+// cannot be observed directly). Automatically cleared when the page is shown or deallocated.
+@property (nonatomic, copy) void (^onHoldTick)(void);
 // Draws the skeleton while the page is held, again only when `key` (where the page lays out what it draws) has
 // changed since the last drawing; `draw` gets it at the veil's size, in the page's coordinates. Called from the
 // page's own pass.

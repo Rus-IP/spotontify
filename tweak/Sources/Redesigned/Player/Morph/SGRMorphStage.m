@@ -594,6 +594,7 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
 
     #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
     UIView *backdropProxy = nil;
+    SGRArtworkField *proxyField = nil;
     if (!presenting && liveField && liveField.window != nil && liveField.bounds.size.width > 1.0) {
         backdropProxy = [liveField snapshotViewAfterScreenUpdates:NO];
         if (backdropProxy) {
@@ -612,21 +613,16 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
                                liveField.fieldColor != nil &&
                                !CGColorEqualToColor(liveField.fieldColor.CGColor, SGRNeutralField().CGColor));
         if (liveFieldReady) {
-            SGRArtworkField *proxyField = SGRMorphMakeFieldCopy(containerBounds);
+            proxyField = SGRMorphMakeFieldCopy(containerBounds);
             [_backdropFillView addSubview:proxyField];
             [proxyField copyVisualStateFrom:liveField];
-            if (!container.window && proxyField.backdropHeight <= 0.0) {
-                proxyField.backdropHeight = containerBounds.size.height;
-            }
             _backdropSourceName = (liveField.solidBlack && playerBackground == SGRPlayerBackgroundPhoto && !liveField.photo)
                 ? @"estimate"
                 : @"field";
         } else if (solidBackground) {
-            SGRArtworkField *proxyField = SGRMorphMakeFieldCopy(containerBounds);
+            proxyField = SGRMorphMakeFieldCopy(containerBounds);
             [_backdropFillView addSubview:proxyField];
             SGRPlayerFieldSetBackground(proxyField, playerBackground);
-            [proxyField setNeedsLayout];
-            [proxyField layoutIfNeeded];
             _backdropSourceName = (playerBackground == SGRPlayerBackgroundPhoto && !proxyField.photo)
                 ? @"estimate"
                 : @"field";
@@ -721,6 +717,18 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
             [_sheetView addSubview:overlay];
         }
     }
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    if (proxyField) {
+        if (!proxyField.window && proxyField.backdropHeight <= 0.0) {
+            proxyField.backdropHeight = containerBounds.size.height;
+        }
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [proxyField setNeedsLayout];
+        [proxyField layoutIfNeeded];
+        [CATransaction commit];
+    }
+    #endif
 
     // 3d. Top-pinned mini-player content container cropped strictly to cardRect and horizontally centered.
     CGFloat barOriginX = (_sheetView.bounds.size.width - cardRect.size.width) * 0.5;

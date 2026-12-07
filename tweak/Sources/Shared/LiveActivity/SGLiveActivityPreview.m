@@ -388,7 +388,6 @@ static NSString *stepName(NSInteger view, NSInteger step) {
             return step < kLineCount ? [NSString stringWithFormat:SGL(@"Lyrics, line %ld of %ld"), (long)step + 1, (long)kLineCount]
                                      : SGL(@"Lyrics, a track with no synced lyrics");
         case SGLiveActivityPanel:
-        case SGLiveActivityPanel:
             return [NSString stringWithFormat:SGL(@"Control menu, %@"), SGL(step == 0 ? @"Controls tab" : step == 1 ? @"Queue tab" : @"Timer tab")];
         case SGLiveActivityStrip:
             return [NSString stringWithFormat:SGL(@"Strip, %@"), SGL(step == 0 ? @"repeat off" : step == 1 ? @"repeating the playlist, liked" : @"repeating the track, liked")];

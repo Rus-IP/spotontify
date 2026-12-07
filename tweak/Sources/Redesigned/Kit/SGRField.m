@@ -292,6 +292,7 @@ static const NSTimeInterval kListLook = 0.05;   // how often a held list is look
 
 - (void)didMoveToWindow {
     [super didMoveToWindow];
+    if (self.window) [self setNeedsLayout];
     [self updateMotion];
 }
 

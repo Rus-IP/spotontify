@@ -61,8 +61,10 @@ SGRArtworkField *SGRPlayerField(void);
 // Holds the field still, or lets it move, for what is over it now: a paused song, an Animated artwork clip, the
 // Visualizer (PlayerField.x).
 void SGRPlayerHoldField(void);
-// Sets the field up again for the background chosen, after the ⋯ menu switched it (PlayerField.x).
+// Sets the field up again for the background chosen (PlayerField.x).
 void SGRPlayerFieldApplyBackground(void);
+// Applies a newly chosen background live across motion clips, the artwork field and the visualizer (PlayerField.x).
+void SGRPlayerApplyBackground(void);
 // Sets a field up as `background`: Colors flows, the kinds from Fluid to the Visualizer are the Fluid field, Black is
 // plain and Photo is the stored picture over black (plain black while there is none).
 void SGRPlayerFieldSetBackground(SGRArtworkField *field, SGRPlayerBackgroundKind background);

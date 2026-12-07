@@ -377,7 +377,7 @@ const char *const SGLanguage_ko[] = {
     "Flat", "플랫",
     "Floating chat", "플로팅 채팅",
     "Fluid", "플루이드",
-    "Fluid, Animated and Visualizer change with the next song. Still, Colors, Black, Photo, Hide on the player and Spotify's icons apply after you restart Spotify.", "플루이드, 애니메이션, 비주얼라이저는 다음 곡에서 바뀌어요. 정지, 색상, 검은색, 사진, 플레이어에서 숨기기, Spotify 아이콘은 Spotify를 다시 시작하면 적용돼요.",
+    "Hide on the player and Spotify's icons apply after you restart Spotify.", "플레이어에서 숨기기, Spotify 아이콘은 Spotify를 다시 시작하면 적용돼요.",
     "Follow", "팔로우",
     "Follow the cover", "커버 따라가기",
     "Follows", "팔로잉",

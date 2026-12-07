@@ -589,6 +589,7 @@ static UIColor *gMockFieldColor = nil;
 - (void)setArtwork:(__unused UIImage *)image identity:(__unused NSString *)identity animated:(__unused BOOL)animated {}
 - (void)holdPage:(__unused UIView *)page {}
 - (void)holdPage:(__unused UIView *)page list:(__unused UIScrollView *)list {}
+- (void)attachHeldList:(__unused UIScrollView *)list {}
 - (void)drawSkeletonFor:(__unused NSString *)key draw:(__unused void (^)(SGRSkeleton *skeleton))draw {}
 - (void)showPage {}
 - (void)copyVisualStateFrom:(__unused SGRArtworkField *)source {}

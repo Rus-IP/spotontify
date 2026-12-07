@@ -117,52 +117,61 @@ void SGRAlbumSetSpotifyColor(UIView *view, UIColor *color) {
     if (color) [fieldOn(view) setProvisionalColor:color];
 }
 
-// The page's one list: the collection view the header scrolls in (CreativeWorkTemplateView: a header element over
-// one list), found up from the header.
-static UICollectionView *listOf(UIView *header, UIView *page) {
-    for (UIView *v = header.superview; v && v != page; v = v.superview) {
-        if ([v isKindOfClass:UICollectionView.class]) return (UICollectionView *)v;
-    }
-    static BOOL logged;
-    if (!logged && header) {
-        logged = YES;
-        SGLog(@"redesign album: no list found above the header, the page waits for its artwork only");
-    }
-    return nil;
-}
-
-void SGRAlbumHoldPage(UIView *page, UIView *header) {
-    [fieldOn(page) holdPage:page list:listOf(header, page)];
-}
-
-// The skeleton of an album page, where the page lays out: the cover's place down to `pictureBottom`, the header's
-// own parts where SGRHeaderInfo puts them (title, artist, length, shuffle, Play, add), then track rows (a title and
-// an artist line each) to the bottom of the screen, from Spotify's first row under the header when it has one, at
-// its height. Drawn again only when one of those moves.
-static const CGFloat kSkeletonRow = 56, kRowLow = 40, kRowHigh = 90;
-
-void SGRAlbumDrawSkeleton(UIView *page, UIView *header, SGRHeaderInfo *info, CGFloat pictureBottom) {
-    if (!fieldOn(page).holding) return;
-    if (!info.window || info.bounds.size.width < 1 || [info contentHeightForWidth:info.bounds.size.width] <= 0) return;
-    CGFloat rowTop = CGRectGetMaxY([header convertRect:header.bounds toView:page]), rowHeight = kSkeletonRow;
-    CGFloat firstRow = CGFLOAT_MAX;
-    for (UICollectionViewCell *cell in listOf(header, page).visibleCells) {
-        CGRect frame = [cell convertRect:cell.bounds toView:page];
-        if (frame.origin.y < rowTop - 1 || frame.size.height < kRowLow || frame.size.height > kRowHigh || frame.origin.y >= firstRow) continue;
-        firstRow = frame.origin.y;
-        rowHeight = frame.size.height;
-    }
-    if (firstRow < CGFLOAT_MAX) rowTop = firstRow;
-    NSString *key = [NSString stringWithFormat:@"%@ | %.0f %.0f %.0f", [info skeletonKeyIn:page], pictureBottom, rowTop, rowHeight];
-    [fieldOn(page) drawSkeletonFor:key draw:^(SGRSkeleton *skeleton) {
-        CGFloat width = page.bounds.size.width, side = SGRSideMargin;
-        [skeleton addPictureTo:pictureBottom];
-        [info drawSkeleton:skeleton in:page];
-        for (CGFloat y = rowTop; y < page.bounds.size.height; y += rowHeight) {
-            CGFloat middle = y + rowHeight / 2;
-            [skeleton addShape:CGRectMake(side, middle - 15, width * 0.55, 12) radius:6];
-            [skeleton addShape:CGRectMake(side, middle + 5, width * 0.35, 10) radius:5];
+// The page's one list: the collection view inside CreativeWorkTemplateListView (a sibling subtree of
+// CreativeWorkHeader under CreativeWorkTemplateView in Spotify 9.2.2).
+static UICollectionView *listIn(UIView *page) {
+    static Class listHost;
+    if (!listHost) listHost = NSClassFromString(@"_TtC32CreativeWorkPlatform_TemplateKit28CreativeWorkTemplateListView");
+    if (!page || !listHost) return nil;
+    __block UICollectionView *found = nil;
+    SGForEachView(page, ^(UIView *v) {
+        if (found || ![v isKindOfClass:listHost]) return;
+        for (UIView *sub in v.subviews) {
+            if ([sub isKindOfClass:UICollectionView.class]) {
+                found = (UICollectionView *)sub;
+                return;
+            }
         }
+    });
+    return found;
+}
+
+void SGRAlbumHoldPage(UIView *page, UIView *header, void (^tick)(void)) {
+    (void)header;
+    SGRArtworkField *field = fieldOn(page);
+    if (!field) return;
+    [field holdPage:page list:listIn(page)];
+    if (field.holding && tick && !field.onHoldTick) field.onHoldTick = tick;
+    SGRAlbumDrawSkeleton(page);
+}
+
+// The skeleton of an album page, drawn once from the page's size and active mod settings (full-bleed vs square
+// cover, track numbers, hidden repeated track artists) so it stands still from frame 0 until the 1-frame swap.
+void SGRAlbumDrawSkeleton(UIView *page) {
+    SGRArtworkField *field = fieldOn(page);
+    if (!field.holding || page.bounds.size.width < 1 || page.bounds.size.height < 1) return;
+    CGFloat safeTop = SGRSkeletonSafeTop(page);
+    BOOL fullBleed = SGRFullBleedCovers();
+    BOOL numbers = SGEnabled(SGRKeyAlbumTrackNumbers);
+    BOOL hideArtists = SGEnabled(SGRKeyAlbumHideTrackArtists);
+    CGFloat rowHeight = hideArtists ? 52 : 56;
+    NSString *key = [NSString stringWithFormat:@"album %.0fx%.0f s%.0f fb%d n%d h%d",
+                     page.bounds.size.width, page.bounds.size.height, safeTop, fullBleed, numbers, hideArtists];
+    [field drawSkeletonFor:key draw:^(SGRSkeleton *skeleton) {
+        CGFloat rowsTop = 0;
+        [skeleton drawHeader:SGRSkeletonHeaderMedia
+                     safeTop:safeTop
+                headerHeight:0
+                   fullBleed:fullBleed
+                  artistLogo:NO
+                   showsTabs:NO
+                   rowsStart:&rowsTop];
+        [skeleton addRowsFromY:rowsTop
+                     rowHeight:rowHeight
+                     thumbSize:0
+                   thumbRadius:0
+                 leadingNumber:numbers
+                      twoLines:!hideArtists];
     }];
 }
 
@@ -200,10 +209,12 @@ static SGRArtworkField *fieldIn(UIView *page) {
 - (void)layoutSubviews {
     %orig;
     UIView *list = (UIView *)self;
-    if (!SGRAlbumPageOf(list)) return;
+    UIView *page = SGRAlbumPageOf(list);
+    if (!page) return;
     if (list.backgroundColor && SGIsBaseSurface(list.backgroundColor.CGColor)) list.backgroundColor = UIColor.clearColor;
     for (UIView *sub in list.subviews) {
         if (sub.backgroundColor && SGIsBaseSurface(sub.backgroundColor.CGColor)) sub.backgroundColor = UIColor.clearColor;
+        if ([sub isKindOfClass:UICollectionView.class]) [fieldOn(page) attachHeldList:(UICollectionView *)sub];
     }
 }
 %end

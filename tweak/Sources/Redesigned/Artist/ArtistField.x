@@ -64,6 +64,53 @@ static SGRArtworkField *fieldIn(UIView *page) {
     return field;
 }
 
+// The on-screen leading tab's list (Music): an artist page holds one CreativeWorkTemplateListView per tab
+// (Music, Video, Merch) inside a horizontal paging scroll view, so off-screen tabs at x >= width*0.5 are skipped.
+static UICollectionView *artistListIn(UIView *page) {
+    static Class listHost;
+    if (!listHost) listHost = NSClassFromString(@"_TtC32CreativeWorkPlatform_TemplateKit28CreativeWorkTemplateListView");
+    if (!page || !listHost) return nil;
+    CGFloat halfWidth = page.bounds.size.width * 0.5;
+    __block UICollectionView *found = nil;
+    SGForEachView(page, ^(UIView *v) {
+        if (found || ![v isKindOfClass:listHost]) return;
+        CGFloat x = [v convertPoint:CGPointZero toView:page].x;
+        if (x < -1 || x >= halfWidth) return;
+        for (UIView *sub in v.subviews) {
+            if ([sub isKindOfClass:UICollectionView.class]) {
+                found = (UICollectionView *)sub;
+                return;
+            }
+        }
+    });
+    return found;
+}
+
+static void drawArtistSkeleton(SGRArtworkField *field, UIView *page) {
+    if (!field.holding || page.bounds.size.width < 1 || page.bounds.size.height < 1) return;
+    CGFloat safeTop = SGRSkeletonSafeTop(page);
+    BOOL showsTabs = !hideTabs;
+    BOOL artistLogo = SGEnabled(SGRKeyArtistLogo);
+    NSString *key = [NSString stringWithFormat:@"artist %.0fx%.0f s%.0f t%d l%d",
+                     page.bounds.size.width, page.bounds.size.height, safeTop, showsTabs, artistLogo];
+    [field drawSkeletonFor:key draw:^(SGRSkeleton *skeleton) {
+        CGFloat rowsTop = 0;
+        [skeleton drawHeader:SGRSkeletonHeaderArtist
+                     safeTop:safeTop
+                headerHeight:0
+                   fullBleed:YES
+                  artistLogo:artistLogo
+                   showsTabs:showsTabs
+                   rowsStart:&rowsTop];
+        [skeleton addRowsFromY:rowsTop
+                     rowHeight:64
+                     thumbSize:48
+                   thumbRadius:SGRRadiusThumb
+                 leadingNumber:NO
+                      twoLines:YES];
+    }];
+}
+
 %hook _TtC32CreativeWorkPlatform_TemplateKit12TemplateView
 - (void)layoutSubviews {
     %orig;
@@ -75,8 +122,9 @@ static SGRArtworkField *fieldIn(UIView *page) {
     if (field.superview != page) [page insertSubview:field atIndex:0];
     else if (page.subviews.firstObject != field) [page sendSubviewToBack:field];
     if (!CGRectEqualToRect(field.frame, page.bounds)) field.frame = page.bounds;
-    // The page comes in whole once its photo has been read (Kit/SGRField.h).
-    [field holdPage:page];
+    // The page comes in whole from a skeleton of itself once its photo is read and its Music list settles.
+    [field holdPage:page list:artistListIn(page)];
+    drawArtistSkeleton(field, page);
 }
 %end
 
@@ -87,10 +135,14 @@ static SGRArtworkField *fieldIn(UIView *page) {
 - (void)layoutSubviews {
     %orig;
     UIView *list = (UIView *)self;
-    if (!SGRArtistPageOf(list)) return;
+    UIView *page = SGRArtistPageOf(list);
+    if (!page) return;
     if (list.backgroundColor && SGIsBaseSurface(list.backgroundColor.CGColor)) list.backgroundColor = UIColor.clearColor;
+    CGFloat x = [list convertPoint:CGPointZero toView:page].x;
+    BOOL leadingTab = (x >= -1 && x < page.bounds.size.width * 0.5);
     for (UIView *sub in list.subviews) {
         if (sub.backgroundColor && SGIsBaseSurface(sub.backgroundColor.CGColor)) sub.backgroundColor = UIColor.clearColor;
+        if (leadingTab && [sub isKindOfClass:UICollectionView.class]) [fieldOn(page) attachHeldList:(UICollectionView *)sub];
     }
 }
 %end

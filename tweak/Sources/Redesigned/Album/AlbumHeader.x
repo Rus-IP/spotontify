@@ -106,11 +106,14 @@ static UIView *rowOf(UIView *button, UIView *header) {
     return nil;
 }
 
-// Installs `laidOut` on the view's own pass once, under `key`.
-static void watch(UIView *view, const void *key, void (^laidOut)(UIView *view)) {
-    if (!view || objc_getAssociatedObject(view, key)) return;
+// Installs `laidOut` on the view's own pass once, under `key`. Returns NO when the view cannot be observed
+// (for example, a KVO-swizzled NSKVONotifying_UIView).
+static BOOL watch(UIView *view, const void *key, void (^laidOut)(UIView *view)) {
+    if (!view) return NO;
+    if (objc_getAssociatedObject(view, key)) return YES;
+    if (!SGRObserveLayout(view, laidOut)) return NO;
     objc_setAssociatedObject(view, key, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    SGRObserveLayout(view, laidOut);
+    return YES;
 }
 
 #pragma mark - the cover, full bleed
@@ -567,7 +570,7 @@ static void *kReadyContext = &kReadyContext;
 // and not one of the header's passes, is what filled the hero.
 - (void)takeCover:(UIImageView *)source late:(BOOL)late {
     UIImage *image = _own ?: source.image;
-    if (!image || source.bounds.size.width < kMinCover || _picture.image == image) return;
+    if (!image || (!_own && source.bounds.size.width < kMinCover) || _picture.image == image) return;
     _picture.image = image;
     // The page's field takes its color from the same picture.
     SGRAlbumSetArtwork(self, image);
@@ -850,7 +853,6 @@ static void applyWash(UIView *page) {
 
 static void applyHeader(UIView *header, UIView *page) {
     if (!SGRFindByIdentifier(header, @"CreativeWorkPlatform.Components.UI.TitleRow", &kTitleKey)) return;
-    SGRAlbumHoldPage(page, header);
     applyWash(page);
     NSString *artist, *album;
     SGRHeaderInfo *info = applyInfo(header, page, &artist, &album);
@@ -866,7 +868,6 @@ static void applyHeader(UIView *header, UIView *page) {
     }
     if (rest <= 0) rest = header.bounds.size.height;
     CGFloat bottom = rest - SGRHeaderInfoBottom - [info contentHeightForWidth:header.bounds.size.width] + SGRHeaderInfoTitleRise;
-    SGRAlbumDrawSkeleton(page, header, info, [header convertPoint:CGPointMake(0, bottom) toView:page].y);
     UIView *cover = SGRFindByIdentifier(header, @"CreativeWorkPlatform.Components.UI.ArtWorkElement.WithCoverArt", &kCoverKey);
     if (cover) applyHero(header, cover, bottom);
     hero = objc_getAssociatedObject(header, &kHeroKey);
@@ -905,14 +906,32 @@ static void applyPage(UIView *page) {
     applyWash(page);
     UIView *header = SGRFindByIdentifier(page, @"CreativeWorkPlatform.Components.UI.CreativeWorkHeader", &kHeaderKey);
     if (!header) return;
+    // Hold as soon as CreativeWorkHeader exists (before TitleRow/cover arrive), excluding Podcast Episode pages
+    // which do not have CreativeWorkHeader. While held, onHoldTick re-runs applyHeader so a KVO-swizzled header
+    // (NSKVONotifying_UIView) cannot miss ArtWorkElement.WithCoverArt arriving ~100 ms later.
+    __weak UIView *weakPage = page, *weakHeader = header;
+    SGRAlbumHoldPage(page, header, ^{
+        UIView *p = weakPage, *h = weakHeader;
+        if (p && h) applyHeader(h, p);
+    });
     applyHeader(header, page);
     glassAlbumToolbar(page);
     // The header lays itself out again whenever its cover, its artist or its buttons arrive, which the
-    // page's own pass does not hear about. It is a plain UIView, so its pass can be watched.
-    watch(header, &kHeaderWatchedKey, ^(UIView *view) {
+    // page's own pass does not hear about. When Spotify KVO-observes the header (NSKVONotifying_UIView),
+    // watch its plain column-wrapper child instead so post-reveal updates still reach applyHeader.
+    void (^onHeaderLayout)(UIView *) = ^(UIView *view) {
         UIView *owner = SGRAlbumPageOf(view);
-        if (owner) applyHeader(view, owner);
-    });
+        UIView *h = owner ? SGRFindByIdentifier(owner, @"CreativeWorkPlatform.Components.UI.CreativeWorkHeader", &kHeaderKey) : nil;
+        if (owner && h) applyHeader(h, owner);
+    };
+    if (!watch(header, &kHeaderWatchedKey, onHeaderLayout)) {
+        SGRHeaderInfo *info = objc_getAssociatedObject(header, &kInfoKey);
+        SGRAlbumHero *hero = objc_getAssociatedObject(header, &kHeroKey);
+        for (UIView *sub in header.subviews) {
+            if (sub == info || sub == hero) continue;
+            if (watch(sub, &kHeaderWatchedKey, onHeaderLayout)) break;
+        }
+    }
 }
 
 %hook _TtC28CreativeWorkPlatform_PageKit24CreativeWorkTemplateView

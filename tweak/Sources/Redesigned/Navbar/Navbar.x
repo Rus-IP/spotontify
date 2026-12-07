@@ -22,6 +22,7 @@
 #import "Navbar.h"
 #import "Shared/Navigation/Links.h"
 #import "Shared/Navigation/TabIcons.h"
+#import "Redesigned/Library/Library.h"
 #import <objc/message.h>
 
 static const CGFloat kIconSize = 24;
@@ -59,6 +60,55 @@ static BOOL tabPageShowing(void) {
     UIViewController *page = sg_tabPage;
     UINavigationController *nav = page.navigationController;
     return sg_pageTab && nav.viewIfLoaded.window && [nav.viewControllers containsObject:page];
+}
+
+// The Your Library page on screen: a view in the window, shown all the way up, whose controller is the library's and
+// sits in a navigation stack; the largest when there are several. Found from the views rather than down Spotify's
+// containers, which are not a UITabBarController and hold bars and overlays beside the page (Diagnostics/Driver.m).
+static UIViewController *visibleLibraryPage(UIWindow *window) {
+    UIViewController *found = nil;
+    CGFloat area = 0;
+    NSMutableArray<UIView *> *level = window ? [NSMutableArray arrayWithObject:window] : [NSMutableArray array];
+    for (NSUInteger depth = 0; depth < 14 && level.count; depth++) {
+        NSMutableArray<UIView *> *next = [NSMutableArray array];
+        for (UIView *view in level) {
+            if (view.hidden || view.alpha < 0.01) continue;
+            UIResponder *owner = view.nextResponder;
+            if ([owner isKindOfClass:UIViewController.class] && [NSStringFromClass(owner.class) containsString:@"YourLibraryViewController"]) {
+                UIViewController *page = (UIViewController *)owner;
+                CGFloat size = view.bounds.size.width * view.bounds.size.height;
+                if (page.navigationController && size > area) {
+                    found = page;
+                    area = size;
+                }
+                continue;
+            }
+            [next addObjectsFromArray:view.subviews];
+        }
+        level = next;
+    }
+    return found;
+}
+
+// A tab whose link pushes no page but lands on Spotify's own Your Library, filtered (Playlists, Playlists by You):
+// Spotify switches to its Library tab and sets the filter, so the push the light waits for never comes and the
+// light went back to Library (mark 54; marks 3 of 204451 and 1 of 205319, 5 Dec). The library page it landed on
+// is then the tab's page, lit while it is in its stack, as a pushed one is; until one of Spotify's tabs is tapped
+// (TabBar.x) or a filter chip on it changes the filter (UIControl hook below).
+static void adoptLibraryPage(UIView *tab, NSString *uri) {
+    // Only the links that open Your Library filtered (the ones Library/LibraryTabOpen.x knows): any other link that
+    // pushed nothing (a track, a sheet, "Couldn't open link") leaves the light where Spotify has it.
+    if (![uri isEqualToString:@"spotify:playlists"] && ![uri isEqualToString:@"spotify:playlists:by-you"]) return;
+    UIViewController *page = visibleLibraryPage(tab.window);
+    NSString *name = page ? NSStringFromClass(page.class) : @"nothing";
+    if (!page) {
+        SGLog(@"navbar: %@ pushed no page and no library page is up, the light stays Spotify's", uri);
+        return;
+    }
+    sg_pageTab = tab;
+    sg_tabPage = page;
+    sg_tappedTab = nil;
+    SGLog(@"navbar: %@ is the tab's page (Spotify's own Library tab, no push)", name);
 }
 
 #pragma mark - the mod's own items
@@ -142,8 +192,11 @@ static UIView *iconView(NSDictionary *entry) {
     }
     sg_tappedTab = self;
     sg_tappedAt = CACurrentMediaTime();
-    // A link that pushes no page leaves the light where Spotify has it.
+    // A link that pushes no page leaves the light where Spotify has it, unless it landed on Your Library.
+    __weak SGRTabItemView *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((kTabPush + 0.05) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        SGRTabItemView *tab = weakSelf;
+        if (tab && sg_tappedTab == tab) adoptLibraryPage(tab, SGRNavbarTabURL(tab.uri).absoluteString);
         SGRRefreshTabBar();
     });
     NSURL *url = SGRNavbarTabURL(self.uri);
@@ -151,6 +204,8 @@ static UIView *iconView(NSDictionary *entry) {
     SGLinkRoute route = SGSpotifyURIRoute(url, &via);
     SGLog(@"navbar: open %@ -> %@", url.absoluteString ?: self.uri,
           route == SGLinkRouteOpens ? via : route == SGLinkRouteNone ? @"no handler" : @"unknown");
+    // A filtered library's list comes in once it holds the filtered set (Library/LibraryTabOpen.x).
+    SGRLibraryTabOpening(url.absoluteString);
     if (!SGOpenSpotifyURI(url)) SGLog(@"navbar: cannot open %@, dispatcher %@", self.uri, SGLinkDispatcher());
 }
 
@@ -433,6 +488,40 @@ void SGRNavbarForgetTab(void) {
 - (void)navigationController:(UINavigationController *)controller didShowViewController:(UIViewController *)page animated:(BOOL)animated {
     %orig;
     if (sg_pageTab) SGRRefreshTabBar();
+}
+%end
+
+// A filter chip tapped on the library page a tab of the mod's own lit: the page shows another filter now, so
+// the light goes back to Spotify's Library. Decided before the tap is handled, as Spotify may rebuild the chip row
+// on it; both paths a control fires by (a target's action, a UIAction) come here. Spotify's own setting of the
+// filter, before the page is adopted, comes with no page lit.
+static BOOL isLitLibraryChip(UIControl *control) {
+    UIViewController *page = sg_tabPage;
+    if (!sg_pageTab || ![NSStringFromClass(page.class) containsString:@"YourLibrary"]) return NO;
+    UIView *root = page.viewIfLoaded;
+    if (!root || ![control isDescendantOfView:root]) return NO;
+    for (UIView *v = control; v && v != root; v = v.superview) {
+        if ([NSStringFromClass(v.class) containsString:@"Filters"]) return YES;
+    }
+    return NO;
+}
+
+static void releaseForChip(void) {
+    SGLog(@"navbar: a filter chip changed the tab's library page, the light goes back to Library");
+    SGRNavbarForgetTab();
+    SGRRefreshTabBar();
+}
+
+%hook UIControl
+- (void)sendAction:(SEL)action to:(id)target forEvent:(UIEvent *)event {
+    BOOL chip = event && isLitLibraryChip(self);
+    %orig;
+    if (chip) releaseForChip();
+}
+- (void)sendAction:(UIAction *)action {
+    BOOL chip = isLitLibraryChip(self);
+    %orig;
+    if (chip) releaseForChip();
 }
 %end
 

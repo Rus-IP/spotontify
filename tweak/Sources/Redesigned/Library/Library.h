@@ -7,6 +7,8 @@
 //                       controls kept
 //     LibraryRows.x     every row and grid card: the artwork at the Kit's radius with continuous corners, a
 //                       circular one left round, and a hairline between the rows
+//     LibraryTabOpen.x  a tab that opens the library filtered shows its list only once the filtered set is in, with a
+//                       skeleton of the rows when that takes longer than 300 ms
 //     LibrarySearch.x   the search inside the library: its field a glass capsule, the way the Search tab's is
 //                       (Redesigned/Navbar/SearchField.x)
 //
@@ -21,3 +23,7 @@ extern NSString *const SGRLibraryListIdentifier;
 // (Kit/SGREdgeEffect.x) is what keeps the header clear of the list under it. A header without one is left
 // alone; the folder's has none.
 void SGRLibraryClearScrim(UIView *header);
+
+// LibraryTabOpen.x. The bar's tab is opening `uri`: Playlists and Playlists by You hold the new page's list until the
+// filtered set is in. Any other URI is let through.
+void SGRLibraryTabOpening(NSString *uri);

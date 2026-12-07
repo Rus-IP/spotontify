@@ -13,13 +13,17 @@
 //   [diag:home-end]    where a scroll comes to rest near the end of the feed: the content, the offset, the last sections
 //                      with their kinds and heights, and the relayouts and re-measurings since the last such line
 #import <objc/runtime.h>
+#import <stdlib.h>
+#import <string.h>
 #import "Core/SGCore.h"
+#import "Diagnostics/SGBugMark.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Home.h"
 
 // HomeFeed.swift.
 @interface SGRHomeFeed : NSObject
 + (NSArray *)kindsOf:(id)page;
++ (NSString *)shelfProbeOf:(id)page;
 @end
 
 static const CGFloat kSizeChange = 40;
@@ -121,11 +125,107 @@ static void noteRelayout(UICollectionView *list, NSString *what) {
           sg_cause ? [@"the mod: " stringByAppendingString:sg_cause] : callers(), where(list));
 }
 
+#pragma mark - one-shot cover preload probe (#8)
+
+static BOOL hasAttr(const char *attrs, const char *token) {
+    size_t tlen = strlen(token);
+    const char *hit = strstr(attrs, token);
+    while (hit) {
+        const char *end = hit + tlen;
+        if (*end == ',' || *end == '\0') return YES;
+        hit = strstr(end, token);
+    }
+    return NO;
+}
+
+static BOOL isStrongPropertyIvar(Class cls, const char *name) {
+    if (!cls || !name) return NO;
+    const char *propName = name[0] == '_' ? name + 1 : name;
+    objc_property_t prop = class_getProperty(cls, propName) ?: class_getProperty(cls, name);
+    const char *attrs = prop ? property_getAttributes(prop) : NULL;
+    if (!attrs || hasAttr(attrs, ",W")) return NO;
+    return hasAttr(attrs, ",&") || hasAttr(attrs, ",C");
+}
+
+static NSString *safeIvarSummary(id object) {
+    if (!object) return @"none";
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    Class cls = object_getClass(object);
+    for (NSUInteger depth = 0; depth < 2 && cls && cls != UIView.class && cls != NSObject.class && parts.count < 20; depth++, cls = class_getSuperclass(cls)) {
+        unsigned int count = 0;
+        Ivar *ivars = class_copyIvarList(cls, &count);
+        for (unsigned int i = 0; i < count && parts.count < 20; i++) {
+            const char *name = ivar_getName(ivars[i]);
+            const char *enc = ivar_getTypeEncoding(ivars[i]);
+            if (enc && enc[0] == '@' && isStrongPropertyIvar(cls, name)) {
+                id val = object_getIvar(object, ivars[i]);
+                [parts addObject:[NSString stringWithFormat:@"%s:%s=%@", name ?: "?", enc, val ? NSStringFromClass(object_getClass(val)) : @"nil"]];
+            } else {
+                [parts addObject:[NSString stringWithFormat:@"%s:%s", name ?: "?", (enc && enc[0]) ? enc : "?"]];
+            }
+        }
+        if (ivars) free(ivars);
+    }
+    return [parts componentsJoinedByString:@", "];
+}
+
+// Runs once per launch when Bug mark is on and at least one Home shelf cell with a visible card is mounted.
+static void probePreloadOnce(UICollectionView *list) {
+    static BOOL probed;
+    if (probed || !list || !SGHidden(SGKeyBugMark)) return;
+    static Class shelfClass;
+    if (!shelfClass) shelfClass = NSClassFromString(@"_TtC16Home_CarouselKit29TouchCancellingCollectionView");
+    if (!shelfClass) return;
+    UICollectionView *shelf = nil;
+    UICollectionViewCell *cardCell = nil;
+    for (UICollectionViewCell *cell in list.visibleCells) {
+        UIView *root = cell.contentView.subviews.firstObject.subviews.firstObject;
+        if (![root isKindOfClass:shelfClass]) continue;
+        UICollectionView *candidate = (UICollectionView *)root;
+        if (candidate.visibleCells.count > 0) {
+            shelf = candidate;
+            cardCell = candidate.visibleCells.firstObject;
+            break;
+        }
+    }
+    if (!shelf || !cardCell) return;
+    probed = YES;
+    SGLog(@"[diag:home-preload] outer prefetch=%d prefetchDS=%@ delegate=%@ sections=%ld visible=%lu",
+          list.isPrefetchingEnabled,
+          list.prefetchDataSource ? NSStringFromClass(object_getClass(list.prefetchDataSource)) : @"nil",
+          list.delegate ? NSStringFromClass(object_getClass(list.delegate)) : @"nil",
+          (long)list.numberOfSections, (unsigned long)list.visibleCells.count);
+    NSInteger shelfItems = shelf.numberOfSections > 0 ? [shelf numberOfItemsInSection:0] : 0;
+    SGLog(@"[diag:home-preload] shelf prefetch=%d prefetchDS=%@ items=%ld visible=%lu",
+          shelf.isPrefetchingEnabled,
+          shelf.prefetchDataSource ? NSStringFromClass(object_getClass(shelf.prefetchDataSource)) : @"nil",
+          (long)shelfItems, (unsigned long)shelf.visibleCells.count);
+    __block UIView *encoreImage = nil;
+    __block UIView *fallbackImage = nil;
+    SGForEachView(cardCell.contentView, ^(UIView *v) {
+        if (encoreImage) return;
+        if ([v.accessibilityIdentifier isEqualToString:@"Encore.ImageView"]) {
+            encoreImage = v;
+        } else if (!fallbackImage && ![v isKindOfClass:UIImageView.class] && [NSStringFromClass(object_getClass(v)) containsString:@"ImageView"]) {
+            fallbackImage = v;
+        }
+    });
+    UIView *target = encoreImage ?: fallbackImage;
+    SGLog(@"[diag:home-preload] imageView=%@ ivars=[%@]",
+          target ? NSStringFromClass(object_getClass(target)) : @"nil",
+          safeIvarSummary(target));
+    NSString *modelSummary = [SGRHomeFeed shelfProbeOf:list.delegate];
+    SGLog(@"[diag:home-preload] model=%@", modelSummary ?: @"nil");
+}
+
 %hook UICollectionViewCompositionalLayout
 - (void)prepareLayout {
     %orig;
     UICollectionView *list = ((UICollectionViewLayout *)self).collectionView;
-    if (isHomeList(list)) noteModel(list);
+    if (isHomeList(list)) {
+        noteModel(list);
+        probePreloadOnce(list);
+    }
 }
 
 - (void)invalidateLayout {
@@ -183,6 +283,7 @@ void SGRHomeDiagDropped(UICollectionView *list, NSInteger section, BOOL dropped)
 // kept 333 (combined #7, 5 Dec 2026), and a real move of the feed was lost among them.
 void SGRHomeDiagSized(UICollectionView *list, UICollectionViewLayoutAttributes *before, CGFloat height) {
     if (!isHomeList(list) || !before.indexPath) return;
+    probePreloadOnce(list);
     NSInteger section = before.indexPath.section;
     if (!sg_heights) sg_heights = [NSMutableDictionary dictionary];
     NSNumber *measured = sg_heights[@(section)];

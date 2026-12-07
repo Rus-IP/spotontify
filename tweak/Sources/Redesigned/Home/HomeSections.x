@@ -66,14 +66,27 @@ static BOOL isHomeList(UICollectionView *list) {
     return list && page && [(id)list.delegate isKindOfClass:page];
 }
 
-// The model as last read, [kind, heading] per section, and whether a change of the list's data may have moved it on.
+// The model as last read, [kind, heading] per section, the list it belongs to, and whether a change of the list's
+// data may have moved it on. `sg_modelAttemptedSections` prevents repeating the Swift Mirror walk N times within one
+// layout pass when the snapshot count transiently disagrees with list.numberOfSections.
+static __weak UICollectionView *sg_modelList;
 static NSArray<NSArray *> *sg_model;
 static BOOL sg_modelStale = YES;
+static NSInteger sg_modelAttemptedSections = -1;
+static BOOL sg_inKeepingPlace;
 
 static NSArray *modelEntry(UICollectionView *list, NSInteger section) {
+    if (!list) return nil;
+    if (list != sg_modelList) {
+        sg_modelList = list;
+        sg_model = nil;
+        sg_modelStale = YES;
+        sg_modelAttemptedSections = -1;
+    }
     NSInteger sections = list.numberOfSections;
-    if (sg_modelStale || (NSInteger)sg_model.count != sections) {
+    if (sg_modelStale || ((NSInteger)sg_model.count != sections && sg_modelAttemptedSections != sections)) {
         sg_modelStale = NO;
+        sg_modelAttemptedSections = sections;
         NSArray *model = [SGRHomeFeed sectionsOf:list.delegate];
         sg_model = (NSInteger)model.count == sections ? model : nil;
         for (NSArray *entry in sg_model) {
@@ -94,6 +107,22 @@ static NSString *payloadOf(NSArray *entry) {
 static NSString *headingOf(NSArray *entry) {
     id heading = entry.count > 1 ? entry[1] : nil;
     return [heading isKindOfClass:NSArray.class] && [heading count] == 2 ? SGRHomeShelfIdentityFrom(heading[0], heading[1]) : nil;
+}
+
+// Raw "small|title" heading (preserving the specific artist name, unlike headingOf which collapses "More like …").
+static NSString *rawHeadingOf(NSArray *entry) {
+    id heading = entry.count > 1 ? entry[1] : nil;
+    if (![heading isKindOfClass:NSArray.class] || [heading count] != 2) return nil;
+    NSString *small = [heading[0] isKindOfClass:NSString.class] ? heading[0] : @"";
+    NSString *title = [heading[1] isKindOfClass:NSString.class] ? heading[1] : @"";
+    if (!small.length && !title.length) return nil;
+    return [NSString stringWithFormat:@"%@|%@", small, title];
+}
+
+static BOOL isSingletonPayload(NSString *payload) {
+    return [payload isEqualToString:@"ShortcutsData"] ||
+           [payload isEqualToString:@"RecentsData"] ||
+           [payload isEqualToString:@"YourDJData"];
 }
 
 // The kinds the redesign never shows (the cells' allow list below drops them too, once measured): video, ads, promos,
@@ -130,27 +159,49 @@ static SGRHomeModelCall modelCall(NSArray *entry) {
     return [alwaysHidden() containsObject:payload] ? SGRHomeModelHide : SGRHomeModelOpen;
 }
 
-// The heights measured, by the section's place and what it holds, so a section is not taken for another one the feed
-// moved into its place (a filter, a refresh).
+BOOL SGRHomeSectionCanBeTopPicks(UICollectionView *list, NSInteger section, NSString **identityOut) {
+    if (identityOut) *identityOut = nil;
+    if (!isHomeList(list)) return YES;
+    NSArray *entry = modelEntry(list, section);
+    if (!entry) return YES;
+    NSString *identity = headingOf(entry);
+    if (identityOut) *identityOut = identity;
+    if (!SGRHomeFollowingFeed(list) && modelCall(entry) == SGRHomeModelHide) return NO;
+    NSString *payload = payloadOf(entry);
+    return [payload isEqualToString:@"ShelfData"] || [payload isEqualToString:@"RecentsData"];
+}
+
+// The heights measured, keyed by Top picks state + kind + raw heading (surviving section index shifts on background
+// refreshes without collapsing distinct "More like <Artist>" shelves or letting Top picks contaminate normal shelves).
+// Unnamed non-singleton sections still key by section index. Following feed neither reads nor writes this cache.
 static NSMutableDictionary<NSString *, NSNumber *> *sg_measured;
 
-static NSString *measuredKey(NSInteger section, NSArray *entry) {
-    return [NSString stringWithFormat:@"%ld %@ %@", (long)section, entry.firstObject ?: @"", headingOf(entry) ?: @""];
+static NSString *measuredKey(UICollectionView *list, NSInteger section, NSArray *entry) {
+    NSString *kind = entry.firstObject ?: @"";
+    NSString *payload = payloadOf(entry);
+    NSString *raw = rawHeadingOf(entry);
+    BOOL topPicks = SGRHomeIsTopPicksSection(list, section);
+    if (raw.length) return [NSString stringWithFormat:@"%d %@ %@", topPicks, kind, raw];
+    if (isSingletonPayload(payload)) return [NSString stringWithFormat:@"%d %@", topPicks, kind];
+    return [NSString stringWithFormat:@"%d %ld %@", topPicks, (long)section, kind];
 }
 
 static void noteMeasured(UICollectionView *list, NSInteger section, CGFloat height) {
+    if (SGRHomeFollowingFeed(list)) return;
     NSArray *entry = modelEntry(list, section);
     if (!entry) return;
     if (!sg_measured) sg_measured = [NSMutableDictionary dictionary];
     if (sg_measured.count > 400) [sg_measured removeAllObjects];
-    sg_measured[measuredKey(section, entry)] = @(height);
+    sg_measured[measuredKey(list, section, entry)] = @(height);
 }
 
 // The estimate for a section: what it measured last, else one near what its kind measures (5 Dec 2026, Spotify 9.2.2);
 // 0 to leave Spotify's. A section the cells hid measured 0, which no estimate may be: 1, so it is still measured.
-static CGFloat estimateFor(UICollectionView *list, NSInteger section, NSArray *entry) {
-    NSNumber *measured = entry ? sg_measured[measuredKey(section, entry)] : nil;
-    if (measured) return MAX(1, measured.doubleValue);
+static CGFloat estimateFor(UICollectionView *list, NSInteger section, NSArray *entry, BOOL following) {
+    if (!following) {
+        NSNumber *measured = entry ? sg_measured[measuredKey(list, section, entry)] : nil;
+        if (measured) return MAX(1, measured.doubleValue);
+    }
     NSString *payload = payloadOf(entry);
     if ([payload isEqualToString:@"ShelfData"]) return 270;
     if ([payload isEqualToString:@"ShortcutsData"]) return 216;
@@ -158,13 +209,21 @@ static CGFloat estimateFor(UICollectionView *list, NSInteger section, NSArray *e
     return 0;
 }
 
-// A hidden section: one item of no height, no insets, nothing around it. The list never puts it on screen, so its
-// cell is never made nor measured (checked on Mac Catalyst: such a section takes no room and has no cell on screen).
+// A hidden section: a custom group of valid positive height (0.001pt; 10 hidden sections = 0.01pt = 0px) whose single
+// item has CGRectZero. UIKit on iOS 26 rejects absoluteDimension:0 with CollectionViewCore/UIKitCore layout errors on
+// every pass; CGRectZero never intersects any visible rect, so no hidden cell is dequeued or measured.
 static NSCollectionLayoutSection *hiddenSection(void) {
     NSCollectionLayoutSize *size = [NSCollectionLayoutSize sizeWithWidthDimension:[NSCollectionLayoutDimension fractionalWidthDimension:1]
-                                                                  heightDimension:[NSCollectionLayoutDimension absoluteDimension:0]];
-    NSCollectionLayoutItem *item = [NSCollectionLayoutItem itemWithLayoutSize:size];
-    return [NSCollectionLayoutSection sectionWithGroup:[NSCollectionLayoutGroup verticalGroupWithLayoutSize:size subitems:@[item]]];
+                                                                  heightDimension:[NSCollectionLayoutDimension absoluteDimension:0.001]];
+    NSCollectionLayoutGroup *group = [NSCollectionLayoutGroup customGroupWithLayoutSize:size
+        itemProvider:^NSArray<NSCollectionLayoutGroupCustomItem *> *(id<NSCollectionLayoutEnvironment> environment) {
+            (void)environment;
+            return @[[NSCollectionLayoutGroupCustomItem customItemWithFrame:CGRectZero]];
+        }];
+    NSCollectionLayoutSection *section = [NSCollectionLayoutSection sectionWithGroup:group];
+    section.contentInsets = NSDirectionalEdgeInsetsZero;
+    section.interGroupSpacing = 0;
+    return section;
 }
 
 // The estimate the section being made takes, while Spotify's provider makes it; 0 outside one.
@@ -199,7 +258,7 @@ static UICollectionViewCompositionalLayoutSectionProvider withoutDroppedInsets(U
         if (entry) logModelOnce(list);
         if (!following && modelCall(entry) == SGRHomeModelHide) return hiddenSection();
         CGFloat outer = sg_estimate;
-        sg_estimate = entry ? estimateFor(list, section, entry) : 0;
+        sg_estimate = entry ? estimateFor(list, section, entry, following) : 0;
         NSCollectionLayoutSection *made = inner(section, environment);
         sg_estimate = outer;
         NSIndexSet *dropped = !following && owner ? objc_getAssociatedObject(owner, &kDroppedKey) : nil;
@@ -249,9 +308,26 @@ static UICollectionViewCompositionalLayoutSectionProvider withoutDroppedInsets(U
 }
 
 // The list's data changing is the model changing: it is read again at the next section asked for.
+- (void)prepareLayout {
+    if (isHomeList(((UICollectionViewLayout *)self).collectionView)) sg_modelAttemptedSections = -1;
+    %orig;
+}
+
+- (void)prepareForCollectionViewUpdates:(NSArray<UICollectionViewUpdateItem *> *)updateItems {
+    UICollectionView *list = ((UICollectionViewLayout *)self).collectionView;
+    if (updateItems.count > 0 && isHomeList(list)) {
+        sg_modelStale = YES;
+        sg_modelAttemptedSections = -1;
+        objc_setAssociatedObject(self, &kDroppedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    %orig;
+}
+
 - (void)invalidateLayoutWithContext:(UICollectionViewLayoutInvalidationContext *)context {
     if ((context.invalidateEverything || context.invalidateDataSourceCounts) && isHomeList(((UICollectionViewLayout *)self).collectionView)) {
         sg_modelStale = YES;
+        sg_modelAttemptedSections = -1;
+        if (!sg_inKeepingPlace) objc_setAssociatedObject(self, &kDroppedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     %orig;
 }
@@ -278,9 +354,11 @@ static void relayoutKeepingPlace(UICollectionView *list) {
             if (CGRectGetMaxY(frame) <= top) continue;
             if (!anchor || frame.origin.y < before) { anchor = path; before = frame.origin.y; }
         }
+        sg_inKeepingPlace = YES;
         SGRHomeDiagCause(@"relayoutKeepingPlace (a section hidden or shown)");
         [list.collectionViewLayout invalidateLayout];
         SGRHomeDiagCause(nil);
+        sg_inKeepingPlace = NO;
         if (!anchor) return;
         [list layoutIfNeeded];
         if (anchor.section >= list.numberOfSections || anchor.item >= [list numberOfItemsInSection:anchor.section]) return;
@@ -558,11 +636,26 @@ static void expand(UICollectionViewCell *cell) {
     return result;
 }
 
-// The cell's own passes may size the content to the cell again.
+// The cell's own passes may size the content to the cell again. Also guard against a model-hidden section cell ever
+// being dequeued at < 1pt height without passing through preferredLayoutAttributesFittingAttributes:.
 - (void)layoutSubviews {
     %orig;
-    NSNumber *natural = objc_getAssociatedObject(self, &kCollapsedKey);
-    if (natural) collapse((UICollectionViewCell *)self, natural.doubleValue);
+    UICollectionViewCell *cell = (UICollectionViewCell *)self;
+    NSNumber *natural = objc_getAssociatedObject(cell, &kCollapsedKey);
+    if (natural) {
+        collapse(cell, natural.doubleValue);
+        return;
+    }
+    if (cell.bounds.size.height < 1 && isSection(cell.contentView)) {
+        UIView *v = cell.superview;
+        while (v && ![v isKindOfClass:UICollectionView.class]) v = v.superview;
+        UICollectionView *list = (UICollectionView *)v;
+        NSIndexPath *path = isHomeList(list) ? [list indexPathForCell:cell] : nil;
+        if (path && !SGRHomeFollowingFeed(list)) {
+            NSArray *entry = modelEntry(list, path.section);
+            if (modelCall(entry) == SGRHomeModelHide) collapse(cell, 1);
+        }
+    }
 }
 
 - (void)prepareForReuse {

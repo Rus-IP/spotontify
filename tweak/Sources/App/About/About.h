@@ -76,5 +76,9 @@ void SGImportSettings(void);
 // log lines and the config Spotify's server last sent (Shared/AdBlock/Premium.m). No account details or settings
 // values beyond the switches named; the log can name songs played.
 void SGShareDiagnostics(void);
+// The whole log of this process for the last ten minutes, Spotify's and the system frameworks' lines with the mod's,
+// for a bug the mod's own lines do not explain, with the freeze report and last log earlier launches left
+// (Diagnostics/SGFreezeReport.h). Song names can show.
+void SGShareFullLog(void);
 
 UIViewController *SGAboutPage(void);   // the Mod page

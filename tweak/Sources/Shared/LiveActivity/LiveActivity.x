@@ -135,7 +135,7 @@ static NSDate *sg_ageCheckedAt;
 static BOOL sg_enteringForeground;
 // Background pause-end monitor: holds a background task while idle in the background so the card is ended cleanly
 // right before iOS suspends Spotify (issue #21), rather than outliving the system lock screen player.
-static UIBackgroundTaskIdentifier sg_pauseTask = UIBackgroundTaskInvalid;
+static UIBackgroundTaskIdentifier sg_pauseTask;
 static NSUInteger sg_pauseTaskGen;
 static NSDate *sg_pausedInBgSince;
 static BOOL sg_pauseEnding;
@@ -1109,6 +1109,7 @@ void SGSetLiveActivityEnabled(BOOL on) {
 
 %ctor {
     if (@available(iOS 17.0, *)) {
+        sg_pauseTask = UIBackgroundTaskInvalid;
         // It was the redesign's alone until it moved to Shared/; whoever had it on keeps it on.
         SGMigrateKey(SGKeyLiveActivityWas, SGKeyLiveActivity);
         SGMigrateKey(SGKeyLiveActivityViewWas, SGKeyLiveActivityView);

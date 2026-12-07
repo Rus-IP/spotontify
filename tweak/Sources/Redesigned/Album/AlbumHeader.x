@@ -639,7 +639,7 @@ static void applyWash(UIView *page) {
 
 static void applyHeader(UIView *header, UIView *page) {
     if (!SGRFindByIdentifier(header, @"CreativeWorkPlatform.Components.UI.TitleRow", &kTitleKey)) return;
-    SGRAlbumHoldPage(page);
+    SGRAlbumHoldPage(page, header);
     applyWash(page);
     NSString *artist, *album;
     SGRHeaderInfo *info = applyInfo(header, page, &artist, &album);
@@ -655,6 +655,7 @@ static void applyHeader(UIView *header, UIView *page) {
     }
     if (rest <= 0) rest = header.bounds.size.height;
     CGFloat bottom = rest - SGRHeaderInfoBottom - [info contentHeightForWidth:header.bounds.size.width] + SGRHeaderInfoTitleRise;
+    SGRAlbumDrawSkeleton(page, header, info, [header convertPoint:CGPointMake(0, bottom) toView:page].y);
     UIView *cover = SGRFindByIdentifier(header, @"CreativeWorkPlatform.Components.UI.ArtWorkElement.WithCoverArt", &kCoverKey);
     if (cover) applyHero(header, cover, bottom);
     hero = objc_getAssociatedObject(header, &kHeroKey);

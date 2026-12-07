@@ -26,6 +26,8 @@ extern const CGFloat SGRHeaderInfoTitleRise;  // 56, of the content over the pic
 #define SGRKeyFullBleedCovers @"spotifyglass.redesign.fullBleedCovers"
 BOOL SGRFullBleedCovers(void);
 
+@class SGRSkeleton;
+
 @interface SGRHeaderInfo : UIView
 // YES when anything shown changed. nil or empty hides that line.
 - (BOOL)showTitle:(NSString *)title creator:(NSString *)creator length:(NSString *)length about:(NSString *)about;
@@ -55,6 +57,11 @@ BOOL SGRFullBleedCovers(void);
 - (void)showTitleImage:(UIImage *)image;
 // The height the content wants at `width`, from the top of the title to the bottom of the description.
 - (CGFloat)contentHeightForWidth:(CGFloat)width;
+// Its parts as a skeleton (SGRSkeleton.h), where they lay out now, in `view`'s coordinates: a bar for each line of
+// text at that line's width, the Play capsule and the round buttons. The key names those places, the same while they
+// stay where they are, so a skeleton is drawn again only when they move.
+- (NSString *)skeletonKeyIn:(UIView *)view;
+- (void)drawSkeleton:(SGRSkeleton *)skeleton in:(UIView *)view;
 // Where the content starts, from the top; 0 keeps it on the bottom edge. Content that would then run past the
 // bottom goes back on the bottom edge.
 @property (nonatomic) CGFloat pinnedTop;

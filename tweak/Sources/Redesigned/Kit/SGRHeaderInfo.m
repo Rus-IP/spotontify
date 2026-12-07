@@ -5,6 +5,7 @@
 #import "SGRActionRow.h"
 #import "SGRRestyle.h"
 #import "SGRTokens.h"
+#import "SGRSkeleton.h"
 
 const CGFloat SGRHeaderInfoBottom = 14;
 const CGFloat SGRHeaderInfoTitleRise = 56;
@@ -345,6 +346,50 @@ UIImageView *SGRCreatorPicture(UIView *root) {
         y += kAboutAbove;
         _about.frame = CGRectMake(kSide, y, text, ceil([_about sizeThatFits:CGSizeMake(text, CGFLOAT_MAX)].height));
     }
+}
+
+#pragma mark - skeleton
+
+// The parts shown, laid out now, with each one's corner radius: a text line's bar at the line's width, a little
+// under its height, on its first line; the buttons as they are.
+- (NSArray<NSValue *> *)sgr_skeletonPartsIn:(UIView *)view radii:(NSMutableArray<NSNumber *> *)radii {
+    [self layoutIfNeeded];
+    NSMutableArray<NSValue *> *parts = [NSMutableArray array];
+    for (UILabel *label in @[_title, _creator, _length]) {
+        CGSize box = label.bounds.size;
+        if (label.hidden || box.width < 1 || box.height < 1) continue;
+        CGFloat width = MIN(box.width, ceil([label sizeThatFits:CGSizeMake(box.width, CGFLOAT_MAX)].width));
+        if (width < 1) continue;
+        CGFloat line = MIN(label.font.lineHeight, box.height), bar = round(line * 0.62);
+        CGRect frame = CGRectMake(round((box.width - width) / 2), round((line - bar) / 2), width, bar);
+        [parts addObject:[NSValue valueWithCGRect:[label convertRect:frame toView:view]]];
+        [radii addObject:@(bar / 2)];
+    }
+    NSMutableArray<UIView *> *buttons = [NSMutableArray array];
+    if (_shuffle) [buttons addObject:_shuffle];
+    if (_play) [buttons addObject:_play];
+    if (_trailing) [buttons addObject:_trailing];
+    for (UIView *button in buttons) {
+        if (button.hidden || button.alpha < 0.01 || button.bounds.size.width < 1) continue;
+        [parts addObject:[NSValue valueWithCGRect:[button convertRect:button.bounds toView:view]]];
+        [radii addObject:@(button.bounds.size.height / 2)];
+    }
+    return parts;
+}
+
+- (NSString *)skeletonKeyIn:(UIView *)view {
+    NSMutableArray<NSString *> *places = [NSMutableArray array];
+    for (NSValue *part in [self sgr_skeletonPartsIn:view radii:[NSMutableArray array]]) {
+        CGRect r = part.CGRectValue;
+        [places addObject:[NSString stringWithFormat:@"%.0f,%.0f,%.0f,%.0f", r.origin.x, r.origin.y, r.size.width, r.size.height]];
+    }
+    return [places componentsJoinedByString:@" "];
+}
+
+- (void)drawSkeleton:(SGRSkeleton *)skeleton in:(UIView *)view {
+    NSMutableArray<NSNumber *> *radii = [NSMutableArray array];
+    NSArray<NSValue *> *parts = [self sgr_skeletonPartsIn:view radii:radii];
+    for (NSUInteger i = 0; i < parts.count; i++) [skeleton addShape:parts[i].CGRectValue radius:radii[i].doubleValue];
 }
 
 @end

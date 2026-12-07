@@ -117,8 +117,53 @@ void SGRAlbumSetSpotifyColor(UIView *view, UIColor *color) {
     if (color) [fieldOn(view) setProvisionalColor:color];
 }
 
-void SGRAlbumHoldPage(UIView *page) {
-    [fieldOn(page) holdPage:page];
+// The page's one list: the collection view the header scrolls in (CreativeWorkTemplateView: a header element over
+// one list), found up from the header.
+static UICollectionView *listOf(UIView *header, UIView *page) {
+    for (UIView *v = header.superview; v && v != page; v = v.superview) {
+        if ([v isKindOfClass:UICollectionView.class]) return (UICollectionView *)v;
+    }
+    static BOOL logged;
+    if (!logged && header) {
+        logged = YES;
+        SGLog(@"redesign album: no list found above the header, the page waits for its artwork only");
+    }
+    return nil;
+}
+
+void SGRAlbumHoldPage(UIView *page, UIView *header) {
+    [fieldOn(page) holdPage:page list:listOf(header, page)];
+}
+
+// The skeleton of an album page, where the page lays out: the cover's place down to `pictureBottom`, the header's
+// own parts where SGRHeaderInfo puts them (title, artist, length, shuffle, Play, add), then track rows (a title and
+// an artist line each) to the bottom of the screen, from Spotify's first row under the header when it has one, at
+// its height. Drawn again only when one of those moves.
+static const CGFloat kSkeletonRow = 56, kRowLow = 40, kRowHigh = 90;
+
+void SGRAlbumDrawSkeleton(UIView *page, UIView *header, SGRHeaderInfo *info, CGFloat pictureBottom) {
+    if (!fieldOn(page).holding) return;
+    if (!info.window || info.bounds.size.width < 1 || [info contentHeightForWidth:info.bounds.size.width] <= 0) return;
+    CGFloat rowTop = CGRectGetMaxY([header convertRect:header.bounds toView:page]), rowHeight = kSkeletonRow;
+    CGFloat firstRow = CGFLOAT_MAX;
+    for (UICollectionViewCell *cell in listOf(header, page).visibleCells) {
+        CGRect frame = [cell convertRect:cell.bounds toView:page];
+        if (frame.origin.y < rowTop - 1 || frame.size.height < kRowLow || frame.size.height > kRowHigh || frame.origin.y >= firstRow) continue;
+        firstRow = frame.origin.y;
+        rowHeight = frame.size.height;
+    }
+    if (firstRow < CGFLOAT_MAX) rowTop = firstRow;
+    NSString *key = [NSString stringWithFormat:@"%@ | %.0f %.0f %.0f", [info skeletonKeyIn:page], pictureBottom, rowTop, rowHeight];
+    [fieldOn(page) drawSkeletonFor:key draw:^(SGRSkeleton *skeleton) {
+        CGFloat width = page.bounds.size.width, side = SGRSideMargin;
+        [skeleton addPictureTo:pictureBottom];
+        [info drawSkeleton:skeleton in:page];
+        for (CGFloat y = rowTop; y < page.bounds.size.height; y += rowHeight) {
+            CGFloat middle = y + rowHeight / 2;
+            [skeleton addShape:CGRectMake(side, middle - 15, width * 0.55, 12) radius:6];
+            [skeleton addShape:CGRectMake(side, middle + 5, width * 0.35, 10) radius:5];
+        }
+    }];
 }
 
 static SGRArtworkField *fieldIn(UIView *page) {

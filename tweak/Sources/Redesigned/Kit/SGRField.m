@@ -30,6 +30,9 @@ static NSDictionary *noActions(void) {
 }
 
 const NSTimeInterval SGRFieldHoldLimit = 1.0;
+const NSTimeInterval SGRFieldListSettle = 0.25;
+const NSTimeInterval SGRFieldListLimit = 2.0;
+static const NSTimeInterval kListLook = 0.05;   // how often a held list is looked at
 
 // The veil over a held page: black, the redesign's field before a color arrives (SGRAmoled.x), painted on a
 // sublayer for the reason the field is, so the repaint hook does not take it for Spotify's base surface.
@@ -62,6 +65,13 @@ const NSTimeInterval SGRFieldHoldLimit = 1.0;
     SGRFieldVeil *_veil;
     CFTimeInterval _heldSince;
     BOOL _shown;   // the page has been shown once, and is never held again
+    BOOL _waitsForList;   // held with -holdPage:list:
+    BOOL _artless;   // the page said it has no artwork (-showPage)
+    __weak UIScrollView *_heldList;
+    NSString *_listPrint;   // what the list held at the last look, and since when
+    CFTimeInterval _listSince;
+    SGRSkeleton *_skeleton;
+    NSString *_skeletonKey;
     CALayer *_solid;
     CAGradientLayer *_black;
     CALayer *_backdrop;
@@ -282,14 +292,27 @@ const NSTimeInterval SGRFieldHoldLimit = 1.0;
 #pragma mark - holding a page
 
 - (void)holdPage:(UIView *)page {
-    if (_shown || _read || !page) return;
+    [self sgr_holdPage:page list:nil waits:NO];
+}
+
+- (void)holdPage:(UIView *)page list:(UIScrollView *)list {
+    [self sgr_holdPage:page list:list waits:YES];
+}
+
+- (void)sgr_holdPage:(UIView *)page list:(UIScrollView *)list waits:(BOOL)waits {
+    // A page waiting for its list is held past its artwork; one that is not is never held once it is read.
+    if (_shown || !page || (_read && !_veil)) return;
+    if (list && !_heldList) _heldList = list;
     if (!_veil) {
         _veil = [[SGRFieldVeil alloc] initWithFrame:page.bounds];
         _heldSince = CACurrentMediaTime();
+        _waitsForList = waits;
+        NSTimeInterval limit = waits ? SGRFieldListLimit : SGRFieldHoldLimit;
         __weak SGRArtworkField *weakSelf = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(SGRFieldHoldLimit * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [weakSelf sgr_showPage:@"the artwork took too long"];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(limit * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf sgr_showPage:[weakSelf sgr_heldFor]];
         });
+        if (waits) [self sgr_lookAtList];
     }
     if (!CGRectEqualToRect(_veil.frame, page.bounds)) _veil.frame = page.bounds;
     // On top of everything the page holds but its pinned ⋯, which brings itself to the front on the header's
@@ -307,7 +330,67 @@ const NSTimeInterval SGRFieldHoldLimit = 1.0;
 }
 
 - (void)showPage {
+    // A page with no artwork has nothing to read; one held with its list still waits for the list.
+    _artless = YES;
+    // The look started with the hold goes on and shows it.
+    if (_waitsForList && _veil) return;
     [self sgr_showPage:@"it has no artwork"];
+}
+
+- (NSString *)sgr_heldFor {
+    if (!_read && !_artless) return @"the artwork took too long";
+    return @"the list did not settle";
+}
+
+// What a held list holds now: its content height and, for a collection view, its sections and items.
+static NSString *listPrint(UIScrollView *list) {
+    if (!list) return @"none";
+    NSMutableString *print = [NSMutableString stringWithFormat:@"%.0f", list.contentSize.height];
+    if ([list isKindOfClass:UICollectionView.class]) {
+        UICollectionView *cv = (UICollectionView *)list;
+        NSInteger sections = cv.numberOfSections;
+        [print appendFormat:@" s%ld", (long)sections];
+        for (NSInteger i = 0; i < sections; i++) [print appendFormat:@" %ld", (long)[cv numberOfItemsInSection:i]];
+    }
+    return print;
+}
+
+// Looked at every kListLook while held: the page is shown once the artwork is read and the list has not
+// changed for SGRFieldListSettle. Driven by the list, not a clock; the hold's limit is the clock.
+- (void)sgr_lookAtList {
+    if (_shown || !_veil) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    NSString *print = listPrint(_heldList);
+    if (![print isEqualToString:_listPrint]) {
+        _listPrint = print;
+        _listSince = now;
+    }
+    if ((_read || _artless) && now - _listSince >= SGRFieldListSettle) {
+        [self sgr_showPage:[NSString stringWithFormat:@"its artwork was read and its list settled (%@)", print]];
+        return;
+    }
+    __weak SGRArtworkField *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kListLook * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf sgr_lookAtList];
+    });
+}
+
+- (BOOL)holding {
+    return _veil != nil;
+}
+
+- (void)drawSkeletonFor:(NSString *)key draw:(void (^)(SGRSkeleton *skeleton))draw {
+    if (!draw || !_veil || (_skeleton.drawn && [key isEqualToString:_skeletonKey])) return;
+    if (!_skeleton) {
+        _skeleton = [[SGRSkeleton alloc] initWithFrame:_veil.bounds];
+        _skeleton.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [_veil addSubview:_skeleton];
+    }
+    if (_veil.bounds.size.width < 1 || _veil.bounds.size.height < 1) return;
+    _skeleton.frame = _veil.bounds;
+    [_skeleton clear];
+    _skeletonKey = [key copy];
+    draw(_skeleton);
 }
 
 - (void)sgr_showPage:(NSString *)why {
@@ -315,10 +398,15 @@ const NSTimeInterval SGRFieldHoldLimit = 1.0;
     _shown = YES;
     SGRFieldVeil *veil = _veil;
     _veil = nil;
+    BOOL skeleton = _skeleton.drawn;
+    _skeleton = nil;
     if (!veil) return;
     static NSUInteger logged;
-    if (logged++ < 4) SGLog(@"redesign kit: page shown whole after %.0f ms, %@", (CACurrentMediaTime() - _heldSince) * 1000, why);
-    SGRAnimate(SGRMotionFade, ^{ veil.alpha = 0; }, ^(BOOL finished) { [veil removeFromSuperview]; });
+    if (logged++ < 8) SGLog(@"redesign kit: page shown whole after %.0f ms%@, %@", (CACurrentMediaTime() - _heldSince) * 1000,
+                            skeleton ? @" from its skeleton" : @"", why);
+    // From a skeleton the page comes in one frame, as the sample's does; the plain veil fades as it did.
+    if (skeleton) [veil removeFromSuperview];
+    else SGRAnimate(SGRMotionFade, ^{ veil.alpha = 0; }, ^(BOOL finished) { [veil removeFromSuperview]; });
 }
 
 - (void)applyPalette:(SGRPalette *)palette animated:(BOOL)animated {
@@ -347,7 +435,8 @@ const NSTimeInterval SGRFieldHoldLimit = 1.0;
         [CATransaction commit];
     }
     [self applyColor:palette.fieldColor animated:animated];
-    [self sgr_showPage:@"its artwork was read"];
+    // A page held with its list waits for it too (-sgr_lookAtList shows it).
+    if (!_waitsForList) [self sgr_showPage:@"its artwork was read"];
 }
 
 - (void)copyVisualStateFrom:(SGRArtworkField *)source {

@@ -114,4 +114,60 @@ final class SGRHomeFeed: NSObject {
             return entry as NSArray
         } as NSArray
     }
+
+    // Unwraps Optional values without ever calling Mirror on a Swift class instance (AnyClass).
+    private static func safeUnwrap(_ value: Any) -> Any? {
+        if type(of: value) is AnyClass { return value }
+        let mirror = Mirror(reflecting: value)
+        guard mirror.displayStyle == .optional else { return value }
+        return mirror.children.first?.value
+    }
+
+    private static func valueSummary(_ value: Any, maxFields: Int) -> String {
+        guard let unwrapped = safeUnwrap(value) else { return "nil" }
+        let valueType = type(of: unwrapped)
+        if valueType is AnyClass { return "\(valueType)(class)" }
+        let mirror = Mirror(reflecting: unwrapped)
+        let fields = mirror.children.prefix(maxFields).map { child -> String in
+            "\(child.label ?? "_"):\(type(of: child.value))"
+        }
+        return "\(valueType)[\(fields.joined(separator: ", "))]"
+    }
+
+    // One-shot diagnostic probe (HomeDiag.x, [diag:home-preload]): top-level shape of one ShelfData payload and at
+    // most 1 level into its first collection item, strictly skipping class instances so Mirror cannot trap.
+    @objc(shelfProbeOf:) static func shelfProbe(of page: AnyObject?) -> String? {
+        guard let propsList = sectionProps(of: page) else { return nil }
+        for case let props? in propsList {
+            guard let first = Mirror(reflecting: props).children.first,
+                  String(describing: type(of: first.value)) == "ShelfData" else { continue }
+            let payload = first.value
+            if type(of: payload) is AnyClass { return "ShelfData(class)" }
+            let mirror = Mirror(reflecting: payload)
+            var parts: [String] = []
+            var itemSummary: String?
+            for child in mirror.children.prefix(16) {
+                let label = child.label ?? "_"
+                guard let val = safeUnwrap(child.value) else {
+                    parts.append("\(label):nil")
+                    continue
+                }
+                let valType = type(of: val)
+                if !(valType is AnyClass) {
+                    let valMirror = Mirror(reflecting: val)
+                    if valMirror.displayStyle == .collection {
+                        parts.append("\(label):\(valType)[\(valMirror.children.count)]")
+                        if itemSummary == nil, let firstItem = valMirror.children.first?.value {
+                            itemSummary = "\(label)[0]=\(valueSummary(firstItem, maxFields: 12))"
+                        }
+                        continue
+                    }
+                }
+                parts.append("\(label):\(valType)")
+            }
+            let head = "ShelfData(\(parts.joined(separator: ", ")))"
+            return itemSummary.map { "\(head) \($0)" } ?? head
+        }
+        return "no ShelfData"
+    }
 }

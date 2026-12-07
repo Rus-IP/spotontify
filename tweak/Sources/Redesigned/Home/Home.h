@@ -89,6 +89,10 @@ NSString *SGRHomeTopPicksFrom(void);               // the identity stored under 
 
 // Whether HomeSections.x has collapsed the section in this cell.
 BOOL SGRHomeSectionCollapsed(UIView *cell);
+// Whether `section` of Home's outer list can be drawn large as Top picks (HomeSections.x, from the cached model):
+// NO when the model hides it or holds a non-shelf kind (shortcuts, previews, promos, DJ); YES for a kept shelf
+// (ShelfData / RecentsData) or when the model is unavailable so cell-level fallback still runs.
+BOOL SGRHomeSectionCanBeTopPicks(UICollectionView *list, NSInteger section, NSString **identityOut);
 // Has the page's list measure the section around `view` again, on the next turn of the run loop: for a shelf
 // whose heading came in after the list sized it (HomeSections.x).
 void SGRHomeMeasureAgain(UIView *view);
@@ -113,6 +117,8 @@ BOOL SGRHomeStyleLargeCard(UIView *card);
 // Whether `view` is in the shelf Top picks draws large (HomeTopPicks.x), whose heading goes unless Show Top picks
 // heading is on (HomeHeadings.x).
 BOOL SGRHomeInTopPicks(UIView *view);
+// Whether `section` of `list` is currently the Top picks large shelf (HomeTopPicks.x); NO when Top picks is off.
+BOOL SGRHomeIsTopPicksSection(UICollectionView *list, NSInteger section);
 // Spotify's "Show all" of the shelf Top picks draws, while the shelf is on screen and offers one, and the shelf's
 // title with it: the header's menu offers it (HomeHeader.x), the heading it sits in being gone. nil while Show Top
 // picks heading keeps the heading.

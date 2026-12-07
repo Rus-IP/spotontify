@@ -42,6 +42,14 @@
 // The key of a switch row on the same page this row works under: while that switch is off the row stays
 // where it is, grayed out, and a tap on it nudges the switch.
 @property (nonatomic, copy) NSString *waitsOn;
+// Work the row started and has not finished (a zip being made): while `busy` answers a line, the row reads `busyTitle`
+// over that line instead of its own title and subtitle, a spinner turns on its right, a bar under the line fills
+// while `progress` answers a fraction (0 to 1), and a tap does nothing. Shown again on -refreshRow:.
+@property (nonatomic, copy) NSString *busyTitle;
+@property (nonatomic, copy) NSString *(^busy)(void);
+@property (nonatomic, copy) NSNumber *(^progress)(void);
+// While this answers NO the row stays where it is, dimmed, and a tap does nothing; nil is always on.
+@property (nonatomic, copy) BOOL (^enabled)(void);
 // A choice row's: a line under each name in its list, in the same order, and what runs once one is stored.
 @property (nonatomic, copy) NSArray<NSString *> *choiceNotes;
 @property (nonatomic, copy) NSString *choiceFooter;   // under a choice row's list
@@ -76,6 +84,8 @@
 - (instancetype)initWithTitle:(NSString *)title intro:(NSString *)intro sections:(NSArray<SGModSection *> *)sections footer:(NSString *)footer;
 // Asks every row's `visible` again, after something other than a switch on the page changed what it reads.
 - (void)refreshVisibility;
+// Draws one row again where it is, after what its busy, progress or enabled blocks answer changed.
+- (void)refreshRow:(SGModRow *)row;
 // Rows draw their symbol on a colored tile; off, the default, they show none. Mod Settings' main page has them.
 @property (nonatomic) BOOL tiles;
 // The root settings search reads the same descriptors the page draws, without loading its view.

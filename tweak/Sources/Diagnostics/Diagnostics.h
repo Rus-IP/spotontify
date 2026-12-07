@@ -4,6 +4,10 @@
 
 BOOL SGIsDebugBuild(void);
 NSString *SGScreenTree(void);
+// What a bug mark keeps (SGBugMark.m): the views on screen only, a line each (class, frame in the window, alpha
+// under 1, an identifier, a text or label cut to 40 characters), then the view controllers and the mod's state.
+// A fraction of SGScreenTree's size.
+NSString *SGVisibleScreenTree(void);
 void SGDumpScreen(NSString *reason);
 // Runs `block` on the main thread and waits for it at most `timeout` seconds; for any thread but main,
 // where it just runs the block. NO when main did not get to it in time (the block still runs later).

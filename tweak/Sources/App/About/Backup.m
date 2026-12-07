@@ -6,6 +6,7 @@
 #import "Shared/Lyrics/Lyrics.h"
 #import "Settings/SGPageStyle.h"
 #import "About.h"
+#import "Diagnostics/SGBugMark.h"
 #import "Redesigned/Player/Player.h"
 
 // Every key under the prefix travels, the way the reset sweeps them, so a new switch needs nothing
@@ -17,7 +18,7 @@ static BOOL isSetting(NSString *key) {
                               @"spotifyglass.update.", @"spotifyglass.signing.", @"spotifyglass.onboarding.",
                               @"spotifyglass.navbar.stock", @"spotifyglass.redesign.navbar.stock",
                               @"spotifyglass.automix.saved", @"spotifyglass.lossless.savedQuality",
-                              @"spotifyglass.liveActivity.startedAt"]) {
+                              @"spotifyglass.liveActivity.startedAt", SGKeyBugMarkCount]) {
         if ([key hasPrefix:local]) return NO;
     }
     return YES;

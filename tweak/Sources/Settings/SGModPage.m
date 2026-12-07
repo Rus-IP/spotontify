@@ -887,6 +887,22 @@ static void showWaiting(UITableViewCell *cell, BOOL waiting, NSString *switchTit
     [self showRowsThen:nil];
 }
 
+- (void)refreshRow:(SGModRow *)row {
+    if (!self.isViewLoaded) return;
+    NSIndexPath *path = [self pathOfRow:row];
+    if (!path) return;
+    UITableView *table = self.tableView;
+    // Reloaded rather than reconfigured: the rows' cells come from a dequeue without an index path, which need not
+    // hand back the cell being reconfigured (UIKit throws then). Its height follows a line that changes length.
+    [UIView performWithoutAnimation:^{
+        [table reloadRowsAtIndexPaths:@[path] withRowAnimation:UITableViewRowAnimationNone];
+    }];
+}
+
+// The bar under a busy row's line (SGModRow's progress).
+static const NSInteger kBusyBarTag = 0x5347;
+static void showBusy(UITableViewCell *cell, BOOL busy, NSNumber *fraction);
+
 static SGModRow *switchForRow(SGModRow *row, NSArray<SGModSection *> *sections) {
     if (!row.waitsOn) return nil;
     for (SGModSection *section in sections) for (SGModRow *candidate in section.rows) {
@@ -1149,7 +1165,10 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
     }
     // A checked row's cells set their own accessory and traits, which no other row resets.
     UITableViewCell *cell = SGDequeueCell(table, row.checked ? @"checked" : @"row");
-    SGFillCell(cell, row.title, row.subtitle, row.color, row.symbol);
+    NSString *busyLine = row.busy ? row.busy() : nil;
+    NSNumber *fraction = busyLine && row.progress ? row.progress() : nil;
+    BOOL off = row.enabled && !row.enabled();
+    SGFillCell(cell, busyLine ? (row.busyTitle ?: row.title) : row.title, busyLine ?: row.subtitle, row.color, row.symbol);
     UIListContentConfiguration *content = (UIListContentConfiguration *)cell.contentConfiguration;
     if (SGAccessibilityTextSize() && row.value) content.secondaryText = stackedValue(row);
     if (row.color) content.secondaryTextProperties.color = row.color;
@@ -1207,7 +1226,49 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
     BOOL waiting = [self isWaiting:row];
     showWaiting(cell, waiting, [self switchFor:row].title);
     if (waiting) cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    showBusy(cell, busyLine != nil, fraction);
+    if (busyLine || off) cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    if (off) cell.contentView.alpha = kWaitingAlpha;
+    // Written only when it changes, so a reused cell's traits are otherwise left as the row's kind set them.
+    BOOL dim = off || busyLine;
+    if (dim || (cell.accessibilityTraits & UIAccessibilityTraitNotEnabled))
+        cell.accessibilityTraits = dim ? cell.accessibilityTraits | UIAccessibilityTraitNotEnabled
+                                       : cell.accessibilityTraits & ~UIAccessibilityTraitNotEnabled;
     return cell;
+}
+
+// A busy row: a spinner on the right (SGFillCell took the accessory off) and, with a fraction, a bar under the line.
+static void showBusy(UITableViewCell *cell, BOOL busy, NSNumber *fraction) {
+    UIProgressView *bar = (UIProgressView *)[cell.contentView viewWithTag:kBusyBarTag];
+    if (busy) {
+        UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+        [spinner startAnimating];
+        cell.accessoryView = spinner;
+    }
+    if (busy && fraction) {
+        UIListContentConfiguration *content = (UIListContentConfiguration *)cell.contentConfiguration;
+        NSDirectionalEdgeInsets margins = content.directionalLayoutMargins;
+        margins.bottom += 10;
+        content.directionalLayoutMargins = margins;
+        cell.contentConfiguration = content;
+        if (!bar) {
+            bar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+            bar.tag = kBusyBarTag;
+            bar.progressTintColor = SGGreen();
+            bar.translatesAutoresizingMaskIntoConstraints = NO;
+            [cell.contentView addSubview:bar];
+            UILayoutGuide *margin = cell.contentView.layoutMarginsGuide;
+            [NSLayoutConstraint activateConstraints:@[
+                [bar.leadingAnchor constraintEqualToAnchor:margin.leadingAnchor],
+                [bar.trailingAnchor constraintEqualToAnchor:margin.trailingAnchor],
+                [bar.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-10],
+            ]];
+        }
+        bar.progress = (float)MAX(0, MIN(1, fraction.doubleValue));
+        bar.accessibilityLabel = @"Progress";
+    } else {
+        [bar removeFromSuperview];
+    }
 }
 
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)path {
@@ -1215,6 +1276,10 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
     if ([self isWaiting:row]) {
         [table deselectRowAtIndexPath:path animated:NO];
         [self nudgeSwitchFor:row];
+        return;
+    }
+    if ((row.busy && row.busy()) || (row.enabled && !row.enabled())) {
+        [table deselectRowAtIndexPath:path animated:NO];
         return;
     }
     if (flagRowLocked(row)) {

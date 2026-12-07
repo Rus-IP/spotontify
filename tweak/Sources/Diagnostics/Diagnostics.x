@@ -99,7 +99,7 @@ static void appendModState(NSMutableString *out) {
                                    @"spotifyglass.sponsorblock.skipCount", @"spotifyglass.sponsorblock.timeSaved",
                                    @"spotifyglass.update.", @"spotifyglass.signing.", @"spotifyglass.onboarding.",
                                    @"spotifyglass.navbar.stock", @"spotifyglass.redesign.navbar.stock",
-                                   @"spotifyglass.musixmatch.token"];
+                                   @"spotifyglass.musixmatch.token", @"spotifyglass.bugmark"];
     for (NSString *key in [stored.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
         if (![key hasPrefix:@"spotifyglass."] || [key isEqualToString:SGKeyStock]) continue;
         BOOL skip = NO;
@@ -118,6 +118,79 @@ NSString *SGScreenTree(void) {
             if (!root || window.isKeyWindow) root = window.rootViewController;
             [out appendFormat:@"== window %@ level %.0f\n", window.class, window.windowLevel];
             appendTree(window, 0, out);
+        }
+    }
+    if ([root respondsToSelector:@selector(_printHierarchy)]) {
+        [out appendFormat:@"== view controllers\n%@\n", [root _printHierarchy]];
+    }
+    appendModState(out);
+    return out;
+}
+
+// One line, at most 40 characters, never splitting a character (half an emoji would fail the UTF-8 write).
+static NSString *cut(NSString *text) {
+    text = [[text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet] componentsJoinedByString:@" "];
+    if (text.length <= 40) return text;
+    NSRange keep = [text rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, 40)];
+    return [[text substringWithRange:keep] stringByAppendingString:@"…"];
+}
+
+// Hidden and see-through views go with everything under them. `visible` is the part of the window not clipped
+// away by the views above: a view outside it, or of no size, loses its line, and its subtree too when it clips.
+static void appendVisible(UIView *view, UIWindow *window, CGRect visible, NSUInteger depth, NSMutableString *out) {
+    if (view.hidden || view.alpha < 0.01) return;
+    CGRect frame = view == window ? window.bounds : [view convertRect:view.bounds toView:window];
+    BOOL shows = frame.size.width > 0 && frame.size.height > 0 && CGRectIntersectsRect(frame, visible);
+    if (!shows && view.clipsToBounds) return;
+    if (view.clipsToBounds) visible = CGRectIntersection(visible, frame);
+    NSUInteger below = depth;
+    if (shows) {
+        NSMutableString *line = [NSMutableString stringWithFormat:@"%*s%@ (%.0f %.0f; %.0f %.0f)", (int)depth * 2, "",
+                                 NSStringFromClass(view.class), frame.origin.x, frame.origin.y, frame.size.width, frame.size.height];
+        if (view.alpha < 1) [line appendFormat:@" a=%.2f", view.alpha];
+        if (view.accessibilityIdentifier.length) [line appendFormat:@" id=%@", cut(view.accessibilityIdentifier)];
+        // A list's scroll state: where it is, how tall its content, and the room it keeps under and over it (its own
+        // inset, the inset UIKit adds for the safe area, the safe area), so empty space at a list's end is told apart
+        // from content that is not there (B5, 5 Dec 2026: ~120 pt under a playlist's last row).
+        if ([view isKindOfClass:UIScrollView.class]) {
+            UIScrollView *scroll = (UIScrollView *)view;
+            [line appendFormat:@" scroll=%.0f/%.0f inset t%.0f b%.0f adjusted t%.0f b%.0f safe t%.0f b%.0f", scroll.contentOffset.y,
+                               scroll.contentSize.height, scroll.contentInset.top, scroll.contentInset.bottom,
+                               scroll.adjustedContentInset.top, scroll.adjustedContentInset.bottom, scroll.safeAreaInsets.top,
+                               scroll.safeAreaInsets.bottom];
+            // The extra safe area of the page that holds the list, which moves its safe area (Home's band, A7).
+            UIResponder *owner = scroll.nextResponder;
+            while (owner && ![owner isKindOfClass:UIViewController.class]) owner = owner.nextResponder;
+            UIEdgeInsets extra = ((UIViewController *)owner).additionalSafeAreaInsets;
+            if (owner && (extra.top != 0 || extra.bottom != 0))
+                [line appendFormat:@" page %@ extra t%.0f b%.0f", NSStringFromClass(owner.class), extra.top, extra.bottom];
+        }
+        // A label's or field's own text (never a secure field's); a control's or element's label, not a container's,
+        // which the accessibility bundle builds from everything under it.
+        NSString *text = nil;
+        if ([view isKindOfClass:UILabel.class]) text = ((UILabel *)view).text;
+        else if ([view isKindOfClass:UITextField.class]) text = ((UITextField *)view).secureTextEntry ? nil : ((UITextField *)view).text;
+        else if (![view isKindOfClass:UITextView.class] && ([view isKindOfClass:UIControl.class] || view.isAccessibilityElement)) text = view.accessibilityLabel;
+        if (text.length) [line appendFormat:@" \"%@\"", cut(text)];
+        [out appendString:line];
+        [out appendString:@"\n"];
+        below = depth + 1;
+    }
+    for (UIView *sub in view.subviews) appendVisible(sub, window, visible, below, out);
+}
+
+NSString *SGVisibleScreenTree(void) {
+    NSMutableString *out = [NSMutableString string];
+    UIViewController *root = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            // FLEX's and the bug mark's button (SGBugMark.m) are the mod's tools, not the screen.
+            NSString *name = NSStringFromClass(window.class);
+            if (window.hidden || window.alpha < 0.01 || [name containsString:@"FLEX"] || [name hasPrefix:@"SGBugMark"]) continue;
+            if (!root || window.isKeyWindow) root = window.rootViewController;
+            [out appendFormat:@"== window %@ level %.0f\n", window.class, window.windowLevel];
+            appendVisible(window, window, window.bounds, 0, out);
         }
     }
     if ([root respondsToSelector:@selector(_printHierarchy)]) {

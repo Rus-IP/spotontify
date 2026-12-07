@@ -11,6 +11,8 @@
 //                       skeleton of the rows when that takes longer than 300 ms
 //     LibrarySearch.x   the search inside the library: its field a glass capsule, the way the Search tab's is
 //                       (Redesigned/Navbar/SearchField.x)
+//     LibraryPlayingColour.x  the playing song's color at the top of the page, when its switch is on
+//     LibrarySettings.m the Library page of Mod Settings
 //
 // Every hook installs only while Redesigned UI is on (SGRedesignedUI).
 // Threading: main thread only.
@@ -27,3 +29,11 @@ void SGRLibraryClearScrim(UIView *header);
 // LibraryTabOpen.x. The bar's tab is opening `uri`: Playlists and Playlists by You hold the new page's list until the
 // filtered set is in. Any other URI is let through.
 void SGRLibraryTabOpening(NSString *uri);
+
+// LibraryPlayingColour.x. The page's top washed in the playing song's color (SGRKeyLibraryPlayingColour); called on
+// every layout pass of the root page, and does nothing with the switch off. Read at launch.
+void SGRLibraryWash(UIView *page, UIView *header);
+#define SGRKeyLibraryPlayingColour @"spotifyglass.redesign.library.playingColor"
+
+// LibrarySettings.m, for Mod Settings (App/ModSettings.x).
+UIViewController *SGRLibrarySettingsPage(void);

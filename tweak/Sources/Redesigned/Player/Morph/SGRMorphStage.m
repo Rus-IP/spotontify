@@ -521,7 +521,11 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
     SGRArtworkField *liveField = SGRPlayerField();
     UIColor *fillColor = liveField.fieldColor;
     #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
-    if (fillColor && CGColorEqualToColor(fillColor.CGColor, SGRNeutralField().CGColor)) {
+    SGRPlayerBackgroundKind playerBackground = SGRPlayerBackground();
+    BOOL solidBackground = (playerBackground >= SGRPlayerBackgroundBlack);
+    if (solidBackground) {
+        fillColor = UIColor.blackColor;
+    } else if (fillColor && CGColorEqualToColor(fillColor.CGColor, SGRNeutralField().CGColor)) {
         fillColor = nil;
     }
     #endif
@@ -590,6 +594,7 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
 
     #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
     UIView *backdropProxy = nil;
+    SGRArtworkField *proxyField = nil;
     if (!presenting && liveField && liveField.window != nil && liveField.bounds.size.width > 1.0) {
         backdropProxy = [liveField snapshotViewAfterScreenUpdates:NO];
         if (backdropProxy) {
@@ -608,13 +613,19 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
                                liveField.fieldColor != nil &&
                                !CGColorEqualToColor(liveField.fieldColor.CGColor, SGRNeutralField().CGColor));
         if (liveFieldReady) {
-            SGRArtworkField *proxyField = SGRMorphMakeFieldCopy(containerBounds);
+            proxyField = SGRMorphMakeFieldCopy(containerBounds);
             [_backdropFillView addSubview:proxyField];
             [proxyField copyVisualStateFrom:liveField];
-            if (!container.window && proxyField.backdropHeight <= 0.0) {
-                proxyField.backdropHeight = containerBounds.size.height;
-            }
-            _backdropSourceName = @"field";
+            _backdropSourceName = (liveField.solidBlack && playerBackground == SGRPlayerBackgroundPhoto && !liveField.photo)
+                ? @"estimate"
+                : @"field";
+        } else if (solidBackground) {
+            proxyField = SGRMorphMakeFieldCopy(containerBounds);
+            [_backdropFillView addSubview:proxyField];
+            SGRPlayerFieldSetBackground(proxyField, playerBackground);
+            _backdropSourceName = (playerBackground == SGRPlayerBackgroundPhoto && !proxyField.photo)
+                ? @"estimate"
+                : @"field";
         } else {
             _backdropSourceName = @"estimate";
             // Cold open (or liveField still neutral while async SGRPalette runs): paint a smooth
@@ -706,6 +717,18 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
             [_sheetView addSubview:overlay];
         }
     }
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    if (proxyField) {
+        if (!proxyField.window && proxyField.backdropHeight <= 0.0) {
+            proxyField.backdropHeight = containerBounds.size.height;
+        }
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [proxyField setNeedsLayout];
+        [proxyField layoutIfNeeded];
+        [CATransaction commit];
+    }
+    #endif
 
     // 3d. Top-pinned mini-player content container cropped strictly to cardRect and horizontally centered.
     CGFloat barOriginX = (_sheetView.bounds.size.width - cardRect.size.width) * 0.5;
@@ -1089,7 +1112,11 @@ static UIImage *SGRMorphRenderButtonGlyph(UIView *button, UIView *glassSubview) 
     #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
     if (_tornDown || _adoptedField || ![_backdropSourceName isEqualToString:@"estimate"]) return nil;
     SGRArtworkField *liveField = SGRPlayerField();
-    if (!liveField || !liveField.artworkRead) return nil;
+    if (!liveField) return nil;
+    BOOL ready = liveField.solidBlack
+        ? (SGRPlayerBackground() != SGRPlayerBackgroundPhoto || liveField.photo != nil)
+        : liveField.artworkRead;
+    if (!ready) return nil;
     CGRect containerBounds = _endpoints.containerBounds;
     SGRArtworkField *copy = SGRMorphMakeFieldCopy(containerBounds);
     copy.alpha = 0.0;

@@ -168,6 +168,9 @@ typedef NSString *UIContentSizeCategory;
 @property (nonatomic, readonly, strong) UIView *contentView;
 @end
 
+@interface UIScrollView : UIView
+@end
+
 @interface UISlider : UIView
 @end
 

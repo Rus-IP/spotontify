@@ -290,4 +290,28 @@ static UIImage *blurred(UIImage *image, BOOL contrast, CGFloat radius, CGFloat s
     [CATransaction commit];
 }
 
+- (void)copyVisualStateFrom:(SGRFluidLayer *)source {
+    if (!source) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _generation++;
+    _source = source->_source;
+    _elapsed = source->_elapsed;
+    if (source->_since > 0) _elapsed += (CACurrentMediaTime() - source->_since) * source->_rate;
+    _since = 0;
+    _rate = source->_rate;
+    _warp = source->_warp;
+    _moving = NO;
+    for (int i = 0; i < kCopies; i++) {
+        CALayer *srcModel = source->_copies[i];
+        CALayer *srcCopy = srcModel.presentationLayer ?: srcModel;
+        _copies[i].contents = srcCopy.contents ?: srcModel.contents;
+        _copies[i].opacity = srcCopy.opacity;
+        _copies[i].transform = srcCopy.transform;
+    }
+    _laidOutFor = CGRectNull;
+    [self setNeedsLayout];
+    [CATransaction commit];
+}
+
 @end

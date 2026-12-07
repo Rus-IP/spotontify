@@ -58,6 +58,9 @@ static NSArray *discColors(UIColor *color) {
     CFTimeInterval _elapsed, _since;
     BOOL _moving;
     UIColor *_baseColor;
+    BOOL _hasCopiedPose;
+    CGSize _copiedFromSize;
+    CGPoint _copiedPos[kDiscs];
 }
 
 - (instancetype)init {
@@ -107,11 +110,22 @@ static NSArray *discColors(UIColor *color) {
     BOOL moving = _moving;
     if (moving) [self stop];
     CGFloat side = MAX(bounds.size.width, bounds.size.height);
-    for (int i = 0; i < kDiscs; i++) {
-        CGFloat diameter = round(side * kDisc[i].diameter);
-        _discs[i].bounds = CGRectMake(0, 0, diameter, diameter);
-        _discs[i].position = [self restOf:i];
-        _discs[i].transform = CATransform3DIdentity;
+    if (_hasCopiedPose) {
+        _hasCopiedPose = NO;
+        CGFloat sx = (_copiedFromSize.width > 0) ? (bounds.size.width / _copiedFromSize.width) : 1.0;
+        CGFloat sy = (_copiedFromSize.height > 0) ? (bounds.size.height / _copiedFromSize.height) : 1.0;
+        for (int i = 0; i < kDiscs; i++) {
+            CGFloat diameter = round(side * kDisc[i].diameter);
+            _discs[i].bounds = CGRectMake(0, 0, diameter, diameter);
+            _discs[i].position = CGPointMake(_copiedPos[i].x * sx, _copiedPos[i].y * sy);
+        }
+    } else {
+        for (int i = 0; i < kDiscs; i++) {
+            CGFloat diameter = round(side * kDisc[i].diameter);
+            _discs[i].bounds = CGRectMake(0, 0, diameter, diameter);
+            _discs[i].position = [self restOf:i];
+            _discs[i].transform = CATransform3DIdentity;
+        }
     }
     if (moving) [self start];
 }
@@ -212,6 +226,56 @@ static NSArray *discColors(UIColor *color) {
     blend.duration = kRecolor;
     blend.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
     [layer addAnimation:blend forKey:key];
+}
+
+- (void)copyVisualStateFrom:(SGRFlowLayer *)source {
+    if (!source) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _baseColor = source->_baseColor;
+    CALayer *srcBase = source->_base.presentationLayer ?: source->_base;
+    _base.backgroundColor = srcBase.backgroundColor ?: source->_base.backgroundColor;
+    _elapsed = source->_elapsed;
+    if (source->_since > 0) _elapsed += CACurrentMediaTime() - source->_since;
+    _since = 0;
+    _moving = NO;
+
+    CGSize srcSize = source.bounds.size;
+    BOOL hasSrcSize = (srcSize.width > 0 && srcSize.height > 0);
+    CGSize dstSize = self.bounds.size;
+    BOOL hasDstSize = (dstSize.width >= 1 && dstSize.height >= 1);
+
+    for (int i = 0; i < kDiscs; i++) {
+        CAGradientLayer *srcModel = source->_discs[i];
+        CAGradientLayer *srcDisc = (CAGradientLayer *)(srcModel.presentationLayer ?: srcModel);
+        _discs[i].colors = srcDisc.colors ?: srcModel.colors;
+        if (hasSrcSize) {
+            _discs[i].opacity = srcDisc.opacity;
+            _discs[i].transform = srcDisc.transform;
+            _copiedPos[i] = srcDisc.position;
+        }
+    }
+
+    if (hasSrcSize && hasDstSize) {
+        _hasCopiedPose = NO;
+        _laidOutFor = dstSize;
+        _base.frame = self.bounds;
+        _shade.frame = self.bounds;
+        CGFloat side = MAX(dstSize.width, dstSize.height);
+        CGFloat sx = dstSize.width / srcSize.width;
+        CGFloat sy = dstSize.height / srcSize.height;
+        for (int i = 0; i < kDiscs; i++) {
+            CGFloat diameter = round(side * kDisc[i].diameter);
+            _discs[i].bounds = CGRectMake(0, 0, diameter, diameter);
+            _discs[i].position = CGPointMake(_copiedPos[i].x * sx, _copiedPos[i].y * sy);
+        }
+        [self setNeedsLayout];
+    } else if (hasSrcSize) {
+        _copiedFromSize = srcSize;
+        _hasCopiedPose = YES;
+        _laidOutFor = CGSizeZero;
+    }
+    [CATransaction commit];
 }
 
 @end

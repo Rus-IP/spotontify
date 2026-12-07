@@ -239,6 +239,9 @@ const NSTimeInterval SGRFieldHoldLimit = 1.0;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _solid.backgroundColor = color.CGColor;
+    // A color set at once lands at once: a fade still running from an earlier color (the provisional one, faded in
+    // as the player was made) would otherwise go on showing its own end for up to SGRCrossfade.
+    if (!animated) [_solid removeAnimationForKey:@"backgroundColor"];
     [CATransaction commit];
     if (animated && from) {
         CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"backgroundColor"];
@@ -249,6 +252,10 @@ const NSTimeInterval SGRFieldHoldLimit = 1.0;
         fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
         [_solid addAnimation:fade forKey:@"backgroundColor"];
     }
+}
+
+- (BOOL)isArtworkRead {
+    return _read;
 }
 
 - (void)setProvisionalColor:(UIColor *)color {
@@ -341,6 +348,44 @@ const NSTimeInterval SGRFieldHoldLimit = 1.0;
     }
     [self applyColor:palette.fieldColor animated:animated];
     [self sgr_showPage:@"its artwork was read"];
+}
+
+- (void)copyVisualStateFrom:(SGRArtworkField *)source {
+    if (!source) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.motionHeld = YES;
+    self.showsBackdrop = source.showsBackdrop;
+    self.backdropHeight = source.backdropHeight;
+    self.mainColor = source.mainColor;
+    self.flows = source.flows;
+    self.fluid = source.fluid;
+    self.covered = source.covered;
+
+    _color = source->_color;
+    _image = source->_image;
+    _identity = [source->_identity copy];
+    _read = source->_read;
+
+    CALayer *srcSolid = source->_solid.presentationLayer ?: source->_solid;
+    _solid.backgroundColor = srcSolid.backgroundColor ?: source->_solid.backgroundColor;
+    _black.hidden = source->_black.hidden;
+    CALayer *srcBackdrop = source->_backdrop.presentationLayer ?: source->_backdrop;
+    _backdrop.contents = srcBackdrop.contents ?: source->_backdrop.contents;
+    _backdrop.hidden = source->_backdrop.hidden;
+
+    if (_flow && source->_flow) {
+        _flow.hidden = source->_flow.hidden;
+        [_flow copyVisualStateFrom:source->_flow];
+    }
+    if (_fluidLayer && source->_fluidLayer) {
+        _fluidLayer.hidden = source->_fluidLayer.hidden;
+        [_fluidLayer copyVisualStateFrom:source->_fluidLayer];
+    }
+    [CATransaction commit];
+
+    [self setNeedsLayout];
+    [self layoutIfNeeded];
 }
 
 @end

@@ -10,9 +10,6 @@ public final class SGLiveActivityBridge: NSObject {
     private static let log = Logger(subsystem: "spotifyglass", category: "live activity")
     // Under ActivityKit's 4096, with room for its own wrapping.
     private static let maxStateBytes = 3800
-    // Each state is stale this long after it is sent: three times LiveActivity.x's kRefresh, which sends
-    // even an unchanged card again, so only a card Spotify can no longer feed goes stale.
-    private static let staleAfter: TimeInterval = 60
 
     private typealias State = SGLyricsAttributes.ContentState
 
@@ -21,14 +18,26 @@ public final class SGLiveActivityBridge: NSObject {
         activities.filter { $0.activityState == .active || $0.activityState == .stale }.map(\.id)
     }
 
+    private static var liveIDs: [String] {
+        live(Activity<SGLyricsAttributes>.activities) + live(Activity<SGLyricsWatchAttributes>.activities)
+    }
+
+    private static func hasLive(_ ids: [String]) -> Bool {
+        let target = Set(ids)
+        return liveIDs.contains { target.contains($0) }
+    }
+
     // Ended by end() but maybe not yet by ActivityKit, which goes one change at a time: not showing from the call on,
-    // so a fresh one can be asked for at once.
+    // so a fresh one can be asked for at once. Pruned against liveIDs on read so finished IDs drop out without races.
     private static let ending = OSAllocatedUnfairLock(initialState: Set<String>())
 
     private static var showing: [String] {
-        let gone = ending.withLock { $0 }
-        return (live(Activity<SGLyricsAttributes>.activities) + live(Activity<SGLyricsWatchAttributes>.activities))
-            .filter { !gone.contains($0) }
+        let ids = liveIDs
+        let gone = ending.withLock { set -> Set<String> in
+            set.formIntersection(ids)
+            return set
+        }
+        return ids.filter { !gone.contains($0) }
     }
 
     @objc public static var isShowing: Bool { !showing.isEmpty }
@@ -104,7 +113,7 @@ public final class SGLiveActivityBridge: NSObject {
     // concurrent ones in whatever order they finish. An update still waiting gives way to a newer one.
     private enum Change: Sendable {
         case update(String, ActivityContent<State>, background: Bool)
-        case end([String], background: Bool)
+        case end([String], background: Bool, completion: (@Sendable () -> Void)?)
     }
 
     private struct Pending: Sendable {
@@ -125,6 +134,12 @@ public final class SGLiveActivityBridge: NSObject {
         let start = pending.withLock { pending in
             if case .update(let id, _, _) = change, case .update(let waiting, _, _)? = pending.changes.last, waiting == id {
                 pending.changes.removeLast()
+            } else if case .end(let ids, _, _) = change {
+                let ended = Set(ids)
+                pending.changes.removeAll { item in
+                    if case .update(let id, _, _) = item { return ended.contains(id) }
+                    return false
+                }
             }
             pending.changes.append(change)
             if pending.sending, let at = pending.sentAt, Date().timeIntervalSince(at) < kStuckAfter { return false }
@@ -191,8 +206,8 @@ public final class SGLiveActivityBridge: NSObject {
     // The last state sent, to tell which updates are worth the second copy.
     private static let lastSent = OSAllocatedUnfairLock<State?>(initialState: nil)
 
-    // A dropped line is replaced by the next line or kRefresh's resend within seconds, and an unchanged state
-    // was already sent, so only a change to the track, controls or timer gets the second copy.
+    // A dropped lyric line is replaced by the next line within seconds, so only a change to the track,
+    // controls or timer gets the second copy.
     private static func onlyLinesChanged(_ state: State) -> Bool {
         lastSent.withLock { last in
             defer { last = state }
@@ -223,13 +238,19 @@ public final class SGLiveActivityBridge: NSObject {
                 let again = !onlyLinesChanged(content.state) && background
                 await update(id, content)
                 if again, await quietForASecond(since: taken) { await update(id, content) }
-            case .end(let ids, let background):
+            case .end(let ids, let background, let completion):
                 await end(ids)
-                // Rare, and ending one already ended does nothing: a second later it goes again whatever came since.
+                // In the background, poll briefly in 100 ms steps and exit as soon as ActivityKit drops them;
+                // retry once if still live after 1 s.
                 if background {
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
-                    await end(ids)
+                    for _ in 0..<10 {
+                        if !hasLive(ids) { break }
+                        try? await Task.sleep(nanoseconds: 100_000_000)
+                        pending.withLock { $0.sentAt = Date() }
+                    }
+                    if hasLive(ids) { await end(ids) }
                 }
+                if let completion { DispatchQueue.main.async { completion() } }
             }
         }
     }
@@ -263,7 +284,9 @@ public final class SGLiveActivityBridge: NSObject {
             state.cover = nil
             log.notice("[spotifyglass] live activity: \(size, privacy: .public) bytes, sent without the cover")
         }
-        let content = ActivityContent(state: state, staleDate: Date(timeIntervalSinceNow: staleAfter))
+        // No staleDate: iOS 26 liveactivitiesd drops local updates from background-audio-only processes,
+        // so a finite staleDate marks actively playing cards stale. Idle paused cards are ended before suspension.
+        let content = ActivityContent(state: state, staleDate: nil)
         if let id = showing.first {
             queue(.update(id, content, background: inBackground))
             return
@@ -288,29 +311,52 @@ public final class SGLiveActivityBridge: NSObject {
 
     // Named now, so an activity requested after this call is not ended with them.
     @objc public static func end() {
-        let ids = Activity<SGLyricsAttributes>.activities.map(\.id) + Activity<SGLyricsWatchAttributes>.activities.map(\.id)
+        end(completion: nil)
+    }
+
+    @objc(endWithCompletion:) public static func end(completion: (@Sendable () -> Void)?) {
+        let ids = liveIDs
+        lastSent.withLock { $0 = nil }
+        if ids.isEmpty {
+            if let completion { DispatchQueue.main.async { completion() } }
+            return
+        }
         ending.withLock { $0.formUnion(ids) }
-        queue(.end(ids, background: inBackground))
+        queue(.end(ids, background: inBackground, completion: completion))
+    }
+
+    // Inside a background task expiration handler: bounded to 1 s so iOS does not watchdog-kill the process.
+    @objc public static func endBeforeSuspend() {
+        endSynchronously(timeout: 1.0, label: "before suspend")
     }
 
     // At termination: ends them all, past the queue, and holds the calling thread until they are ended,
     // two seconds at most, since the process is gone once the notification returns and an end still in
     // flight goes with it. The cap also keeps an ActivityKit that waits on the main thread from hanging it.
     @objc public static func endBeforeExit() {
+        endSynchronously(timeout: 2.0, label: "at exit")
+    }
+
+    private static func endSynchronously(timeout: TimeInterval, label: String) {
         // Not `showing`: one end() has named may not be ended yet.
-        if (live(Activity<SGLyricsAttributes>.activities) + live(Activity<SGLyricsWatchAttributes>.activities)).isEmpty { return }
+        let ids = liveIDs
+        lastSent.withLock { $0 = nil }
+        if ids.isEmpty { return }
+        let ended = Set(ids)
+        ending.withLock { $0.formUnion(ids) }
+        pending.withLock { pending in
+            pending.changes.removeAll { item in
+                if case .update(let id, _, _) = item { return ended.contains(id) }
+                return false
+            }
+        }
         let done = DispatchSemaphore(value: 0)
         Task.detached {
-            for activity in Activity<SGLyricsAttributes>.activities {
-                await activity.end(nil, dismissalPolicy: .immediate)
-            }
-            for activity in Activity<SGLyricsWatchAttributes>.activities {
-                await activity.end(nil, dismissalPolicy: .immediate)
-            }
+            await end(ids)
             done.signal()
         }
-        if done.wait(timeout: .now() + 2) == .timedOut {
-            log.notice("[spotifyglass] live activity: not ended in time at exit")
+        if done.wait(timeout: .now() + timeout) == .timedOut {
+            log.notice("[spotifyglass] live activity: not ended in time \(label, privacy: .public)")
         }
     }
 }

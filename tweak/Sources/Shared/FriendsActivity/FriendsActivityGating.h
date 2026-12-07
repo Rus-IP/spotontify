@@ -18,6 +18,9 @@ extern NSString *const SGFriendsActivityLiveChangedNotification;
 // listening, activity or social, "key=value" joined by ", ". The drawer's sharing switches are read from product state,
 // so the popover logs this to learn their keys. Nil before Spotify has set it.
 NSString *SGListeningActivityProductStateDump(void);
+// One of your two switches as Spotify's product state last answered it, before any override: share-listening-activity
+// (others see yours) or view-listening-activity (you see theirs). 1 on, 0 off, -1 not read yet.
+NSInteger SGListeningActivityRawSwitch(NSString *key);
 
 // Re-evaluates the Home avatar pulse ring immediately after toggling SGKeyListeningActivityHomeRing.
 void SGFriendsActivityNotifyRingSettingChanged(void);

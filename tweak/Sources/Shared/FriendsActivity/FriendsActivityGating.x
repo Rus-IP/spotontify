@@ -92,18 +92,59 @@ static NSSet<NSString *> *listeningActivityChatFlags(void) {
 - (void)setOverrides:(NSDictionary *)dict;
 @end
 
+// Only the gate is forced: the feature itself and the account's access to it. Your two switches
+// (share-listening-activity: others see yours; view-listening-activity: you see theirs) are the account's own and are
+// left as Spotify has them. Forced to 1 they read On whatever the switch wrote, and Activity could not be turned off
+// (mark 57, 5 Dec 2026).
 static NSString *forcedPSValue(NSString *key) {
     if (![key isKindOfClass:NSString.class]) return nil;
     if ([key isEqualToString:@"Spotify.Feature.ListeningActivity"]) return kAllowedListeningActivityFeaturePB;
     if ([key isEqualToString:@"listening-activity"]) return @"1";
-    if ([key isEqualToString:@"view-listening-activity"]) return @"1";
-    if ([key isEqualToString:@"share-listening-activity"]) return @"1";
     return nil;
 }
 
 // Set on Spotify's thread, read on main.
 static NSDictionary *sg_rawProductState;
+static NSMutableDictionary<NSString *, NSString *> *sg_rawSeen;     // "path key" -> value last logged, per read path
+static NSMutableDictionary<NSString *, NSString *> *sg_rawAnswer;   // key -> what Spotify answers, overrides applied
 static os_unfair_lock sg_rawLock = OS_UNFAIR_LOCK_INIT;
+
+// Asked on every product-state read, so built once.
+static NSSet<NSString *> *watchedPSKeys(void) {
+    static NSSet<NSString *> *keys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        keys = [NSSet setWithArray:@[@"share-listening-activity", @"view-listening-activity", @"listening-activity",
+                                     @"Spotify.Feature.ListeningActivity"]];
+    });
+    return keys;
+}
+
+// [diag:friends] What Spotify itself answers for the watched keys, once per change and per read path, so a log shows
+// the account's real values and whether flipping Activity in Spotify's drawer moves them. Spotify's original values
+// (setOriginalValues, originalValues) can differ from its local overrides right after a toggle: only the reads with
+// Spotify's overrides applied (`answer`) say what Spotify itself goes by.
+static void seeRawValue(NSString *key, id value, const char *path, BOOL answer) {
+    if (![key isKindOfClass:NSString.class] || ![watchedPSKeys() containsObject:key]) return;
+    NSString *text = value ? [value description] : @"(none)";
+    if (text.length > 24) text = [[text substringToIndex:24] stringByAppendingString:@"…"];
+    NSString *slot = [NSString stringWithFormat:@"%s %@", path, key];
+    os_unfair_lock_lock(&sg_rawLock);
+    if (!sg_rawSeen) sg_rawSeen = [NSMutableDictionary dictionary];
+    if (!sg_rawAnswer) sg_rawAnswer = [NSMutableDictionary dictionary];
+    NSString *was = sg_rawSeen[slot];
+    BOOL changed = ![was isEqualToString:text];
+    if (changed) sg_rawSeen[slot] = text;
+    if (answer) sg_rawAnswer[key] = text;
+    os_unfair_lock_unlock(&sg_rawLock);
+    if (changed) SGLog(@"[diag:friends] ps %@=%@ (was %@) via %s, %@ thread", key, text, was ?: @"unseen", path,
+                       NSThread.isMainThread ? @"main" : @"other");
+}
+
+static void seeRawDict(NSDictionary *dict, const char *path, BOOL answer) {
+    if (![dict isKindOfClass:NSDictionary.class]) return;
+    for (NSString *key in watchedPSKeys()) if (dict[key]) seeRawValue(key, dict[key], path, answer);
+}
 
 static void keepRawProductState(NSDictionary *dict) {
     NSDictionary *copy = [dict copy];
@@ -112,22 +153,36 @@ static void keepRawProductState(NSDictionary *dict) {
     os_unfair_lock_unlock(&sg_rawLock);
 }
 
+NSInteger SGListeningActivityRawSwitch(NSString *key) {
+    os_unfair_lock_lock(&sg_rawLock);
+    NSString *text = sg_rawAnswer[key];
+    os_unfair_lock_unlock(&sg_rawLock);
+    if (!text || [text isEqualToString:@"(none)"]) return -1;
+    if ([text isEqualToString:@"1"] || [text caseInsensitiveCompare:@"true"] == NSOrderedSame) return 1;
+    if ([text isEqualToString:@"0"] || [text caseInsensitiveCompare:@"false"] == NSOrderedSame) return 0;
+    return -1;
+}
+
 NSString *SGListeningActivityProductStateDump(void) {
     os_unfair_lock_lock(&sg_rawLock);
     NSDictionary *raw = sg_rawProductState;
+    NSDictionary *seen = [sg_rawAnswer copy];
     os_unfair_lock_unlock(&sg_rawLock);
-    if (!raw) return nil;
-    NSMutableArray<NSString *> *keys = [NSMutableArray array];
-    for (id key in raw.allKeys) if ([key isKindOfClass:NSString.class]) [keys addObject:key];
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
-    for (NSString *key in [keys sortedArrayUsingSelector:@selector(compare:)]) {
-        NSString *lower = [key lowercaseString];
-        if (![lower containsString:@"listening"] && ![lower containsString:@"activity"] && ![lower containsString:@"social"]) continue;
-        NSString *value = [raw[key] description];
-        if (value.length > 40) value = [[value substringToIndex:40] stringByAppendingString:@"…"];
-        [parts addObject:[NSString stringWithFormat:@"%@=%@", key, value]];
+    if (raw) {
+        NSMutableArray<NSString *> *keys = [NSMutableArray array];
+        for (id key in raw.allKeys) if ([key isKindOfClass:NSString.class]) [keys addObject:key];
+        for (NSString *key in [keys sortedArrayUsingSelector:@selector(compare:)]) {
+            NSString *lower = [key lowercaseString];
+            if (![lower containsString:@"listening"] && ![lower containsString:@"activity"] && ![lower containsString:@"social"]) continue;
+            NSString *value = [raw[key] description];
+            if (value.length > 40) value = [[value substringToIndex:40] stringByAppendingString:@"…"];
+            [parts addObject:[NSString stringWithFormat:@"%@=%@", key, value]];
+        }
     }
-    return [parts componentsJoinedByString:@", "];
+    for (NSString *key in [seen.allKeys sortedArrayUsingSelector:@selector(compare:)])
+        [parts addObject:[NSString stringWithFormat:@"read %@=%@", key, seen[key]]];
+    return parts.count ? [parts componentsJoinedByString:@", "] : nil;
 }
 
 static NSDictionary *applyPSOverridesToDict(NSDictionary *dict) {
@@ -135,8 +190,6 @@ static NSDictionary *applyPSOverridesToDict(NSDictionary *dict) {
     NSMutableDictionary *out = [NSMutableDictionary dictionaryWithDictionary:dict];
     out[@"Spotify.Feature.ListeningActivity"] = kAllowedListeningActivityFeaturePB;
     out[@"listening-activity"] = @"1";
-    out[@"view-listening-activity"] = @"1";
-    out[@"share-listening-activity"] = @"1";
     return [out copy];
 }
 
@@ -146,29 +199,39 @@ static NSDictionary *applyPSOverridesToDict(NSDictionary *dict) {
 
 - (void)setOriginalValues:(NSDictionary *)dict {
     if ([dict isKindOfClass:NSDictionary.class]) keepRawProductState(dict);
+    seeRawDict(dict, "setOriginalValues", NO);
     %orig(applyPSOverridesToDict(dict));
 }
 
 - (void)setOverrides:(NSDictionary *)dict {
+    seeRawDict(dict, "setOverrides", NO);
     %orig(applyPSOverridesToDict(dict));
 }
 
 - (NSString *)stringForKey:(NSString *)key {
     NSString *forced = forcedPSValue(key);
-    return forced ?: %orig;
+    NSString *orig = %orig;
+    seeRawValue(key, orig, "stringForKey", YES);
+    return forced ?: orig;
 }
 
 - (id)objectForKeyedSubscript:(id)key {
     NSString *forced = [key isKindOfClass:NSString.class] ? forcedPSValue((NSString *)key) : nil;
-    return forced ?: %orig;
+    id orig = %orig;
+    seeRawValue(key, orig, "subscript", YES);
+    return forced ?: orig;
 }
 
 - (NSDictionary *)values {
-    return applyPSOverridesToDict(%orig);
+    NSDictionary *orig = %orig;
+    seeRawDict(orig, "values", YES);
+    return applyPSOverridesToDict(orig);
 }
 
 - (NSDictionary *)originalValues {
-    return applyPSOverridesToDict(%orig);
+    NSDictionary *orig = %orig;
+    seeRawDict(orig, "originalValues", NO);
+    return applyPSOverridesToDict(orig);
 }
 
 %end

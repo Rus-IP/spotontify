@@ -348,7 +348,20 @@ static void topFromFeed(UICollectionView *list) {
 
 // The top shelf is no longer one (hidden, not the one Cards from names, or gone with the feed): the page's color goes,
 // and every shelf on screen is measured again, so the next one takes the place now rather than on the next scroll.
+// [diag:home-top] A launch came up with no shelf drawn large and the page black (A1, 5 Dec, mark 1), and nothing in the
+// log said why: the top lost and a shelf dropped are told, a few times a launch.
+static void tellTop(BOOL lost) {
+    // Each its own count: a large shelf's layout reused at launch drops it several times, and must not use up the
+    // lines a lost top is told in.
+    static NSUInteger told[2];
+    if (told[lost]++ >= 8) return;
+    long top = sg_topIndex == NSIntegerMax ? -1L : (long)sg_topIndex;
+    if (lost) SGLog(@"[diag:home-top] top lost, it was at %ld", top);
+    else SGLog(@"[diag:home-top] a shelf stops being large (top at %ld)", top);
+}
+
 static void topLost(UICollectionView *list) {
+    tellTop(YES);
     sg_topIndex = NSIntegerMax;
     sg_topFeed = nil;
     sg_blocksKnown = NO;
@@ -366,6 +379,7 @@ static void topLost(UICollectionView *list) {
 // color) with it. Its cells are made again from Spotify's layout: a cell the new layout puts off screen kept its old
 // frame on screen.
 static void dropLarge(UICollectionView *shelf) {
+    tellTop(NO);
     objc_setAssociatedObject(shelf.collectionViewLayout, &kLargeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (sg_largeShelf == shelf) sg_largeShelf = nil;
     SGRHomeSetPageTint(nil);
@@ -434,6 +448,17 @@ static void dropLarge(UICollectionView *shelf) {
             SGLog(@"redesign home: top picks from the model read \"%@\" on screen, not \"%@\": going by headings until the feed changes", onScreen, from);
         }
         sg_topFeed = nil;
+    }
+    // [diag:home-top] Each shelf's answer, a few times a launch: which one above the top so far became it, and why one did not.
+    static NSMutableSet<NSString *> *answered;
+    if (index < sg_topIndex && answered.count < 12) {
+        NSString *answer = [NSString stringWithFormat:@"shelf at %ld \"%@\" (%@): %@", (long)index, identity ?: @"?", onScreen ? @"heading" : @"model",
+              candidate ? @"the top now" : SGRHomeShelfHidden(identity) ? @"switched off" : [NSString stringWithFormat:@"not Cards from \"%@\"", from]];
+        if (!answered) answered = [NSMutableSet set];
+        if (![answered containsObject:answer]) {
+            [answered addObject:answer];
+            SGLog(@"[diag:home-top] %@", answer);
+        }
     }
     if (candidate && index < sg_topIndex) sg_topIndex = index;
     else if (!candidate && index == sg_topIndex) topLost((UICollectionView *)list);

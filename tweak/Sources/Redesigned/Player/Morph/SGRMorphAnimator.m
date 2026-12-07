@@ -495,7 +495,7 @@ static const NSTimeInterval kSGRMorphColdFade = 0.12;
             SGRArtworkField *live = SGRPlayerField();
             SGLog(@"[diag:morph] cold backdrop takes the player's field at +%.3fs (fade %.2fs): color=%@ from the artwork's palette (read=%d, mode=%@)",
                   now - openStartUptime, kSGRMorphColdFade, live.fieldColor, live.artworkRead,
-                  live.fluid ? @"fluid" : (live.flows ? @"colors" : @"still"));
+                  live.solidBlack ? (live.photo ? @"photo" : @"black") : (live.fluid ? @"fluid" : (live.flows ? @"colors" : @"still")));
         }
         if (!revealedColdOverlay && [st isOverlayContentReady]) {
             revealedColdOverlay = YES;

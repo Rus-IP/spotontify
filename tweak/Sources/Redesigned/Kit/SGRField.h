@@ -26,6 +26,13 @@
 // Fluid artwork instead (SGRFluid.h): the cover itself blurred and slowly turning over the whole of the
 // bounds, under the same conditions for moving as `flows`. Setting one turns the other off.
 @property (nonatomic) BOOL fluid;
+// Plain black (#000000) over the whole of the bounds and the bleed instead of any of the above: no color read
+// from the artwork, no backdrop, nothing moving. Turns `flows` and `fluid` off. Turned off, the field reads the
+// last artwork again for the `flows` and `fluid` it has then, so set those first.
+@property (nonatomic) BOOL solidBlack;
+// A picture of the owner's over the black, aspect-fill over the whole of the bounds and the bleed, under a dark
+// veil. Still: nothing is read from it and nothing moves. Meant for `solidBlack`; nil for none.
+@property (nonatomic, strong) UIImage *photo;
 // Held still by the owner (the player while playback is paused, or while an Animated artwork clip covers
 // the field).
 @property (nonatomic) BOOL motionHeld;
@@ -39,6 +46,9 @@
 @property (nonatomic, readonly) UIColor *fieldColor;
 // YES once the colors read from an artwork are in (a provisional color is not); copied by copyVisualStateFrom:.
 @property (nonatomic, readonly, getter=isArtworkRead) BOOL artworkRead;
+// Posted on the main thread with the field as its object when fieldColor changes, for a view that paints
+// itself with it and is not laid out again.
+#define SGRFieldColorChangedNotification @"SGRFieldColorChanged"
 
 // The color from the artwork's main color rather than its bottom edge (SGRPaletteRequest's mainColor): a
 // playlist, album or artist page, whose cover dissolves into the field. The player keeps the edge, where its

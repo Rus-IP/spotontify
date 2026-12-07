@@ -193,14 +193,16 @@ static UICollectionViewCompositionalLayoutSectionProvider withoutDroppedInsets(U
     return ^NSCollectionLayoutSection *(NSInteger section, id<NSCollectionLayoutEnvironment> environment) {
         UICollectionViewCompositionalLayout *owner = layout();
         UICollectionView *list = owner.collectionView;
-        NSArray *entry = isHomeList(list) ? modelEntry(list, section) : nil;
+        BOOL home = isHomeList(list);
+        BOOL following = home && SGRHomeFollowingFeed(list);
+        NSArray *entry = home ? modelEntry(list, section) : nil;
         if (entry) logModelOnce(list);
-        if (modelCall(entry) == SGRHomeModelHide) return hiddenSection();
+        if (!following && modelCall(entry) == SGRHomeModelHide) return hiddenSection();
         CGFloat outer = sg_estimate;
         sg_estimate = entry ? estimateFor(list, section, entry) : 0;
         NSCollectionLayoutSection *made = inner(section, environment);
         sg_estimate = outer;
-        NSIndexSet *dropped = owner ? objc_getAssociatedObject(owner, &kDroppedKey) : nil;
+        NSIndexSet *dropped = !following && owner ? objc_getAssociatedObject(owner, &kDroppedKey) : nil;
         if ([dropped containsIndex:(NSUInteger)section]) {
             NSDirectionalEdgeInsets insets = made.contentInsets;
             insets.top = 0;
@@ -534,6 +536,7 @@ static void expand(UICollectionViewCell *cell) {
     if (rootAfter != rootBefore) isDJ = sectionContainsDJ(cell, rootAfter);
     NSString *rootName = nil;
     SGRHomeKind kind = kindOf(content, &rootName, isDJ);
+    if (kind == SGRHomeKindDrop && SGRHomeFollowingFeed(cell)) kind = SGRHomeKindKeep;
     BOOL collapsed = objc_getAssociatedObject(cell, &kCollapsedKey) != nil;
     if (kind == SGRHomeKindDrop) {
         collapse(cell, MAX(1, result.size.height));

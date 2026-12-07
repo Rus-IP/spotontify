@@ -521,7 +521,11 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
     SGRArtworkField *liveField = SGRPlayerField();
     UIColor *fillColor = liveField.fieldColor;
     #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
-    if (fillColor && CGColorEqualToColor(fillColor.CGColor, SGRNeutralField().CGColor)) {
+    SGRPlayerBackgroundKind playerBackground = SGRPlayerBackground();
+    BOOL solidBackground = (playerBackground >= SGRPlayerBackgroundBlack);
+    if (solidBackground) {
+        fillColor = UIColor.blackColor;
+    } else if (fillColor && CGColorEqualToColor(fillColor.CGColor, SGRNeutralField().CGColor)) {
         fillColor = nil;
     }
     #endif
@@ -614,7 +618,18 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
             if (!container.window && proxyField.backdropHeight <= 0.0) {
                 proxyField.backdropHeight = containerBounds.size.height;
             }
-            _backdropSourceName = @"field";
+            _backdropSourceName = (liveField.solidBlack && playerBackground == SGRPlayerBackgroundPhoto && !liveField.photo)
+                ? @"estimate"
+                : @"field";
+        } else if (solidBackground) {
+            SGRArtworkField *proxyField = SGRMorphMakeFieldCopy(containerBounds);
+            [_backdropFillView addSubview:proxyField];
+            SGRPlayerFieldSetBackground(proxyField, playerBackground);
+            [proxyField setNeedsLayout];
+            [proxyField layoutIfNeeded];
+            _backdropSourceName = (playerBackground == SGRPlayerBackgroundPhoto && !proxyField.photo)
+                ? @"estimate"
+                : @"field";
         } else {
             _backdropSourceName = @"estimate";
             // Cold open (or liveField still neutral while async SGRPalette runs): paint a smooth
@@ -1089,7 +1104,11 @@ static UIImage *SGRMorphRenderButtonGlyph(UIView *button, UIView *glassSubview) 
     #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
     if (_tornDown || _adoptedField || ![_backdropSourceName isEqualToString:@"estimate"]) return nil;
     SGRArtworkField *liveField = SGRPlayerField();
-    if (!liveField || !liveField.artworkRead) return nil;
+    if (!liveField) return nil;
+    BOOL ready = liveField.solidBlack
+        ? (SGRPlayerBackground() != SGRPlayerBackgroundPhoto || liveField.photo != nil)
+        : liveField.artworkRead;
+    if (!ready) return nil;
     CGRect containerBounds = _endpoints.containerBounds;
     SGRArtworkField *copy = SGRMorphMakeFieldCopy(containerBounds);
     copy.alpha = 0.0;

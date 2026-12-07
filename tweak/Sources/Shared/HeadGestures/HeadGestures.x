@@ -25,6 +25,7 @@
 // sheet's signal to move. A haptic comes with it while Spotify is in front, and Spotify's own "Added to
 // Liked Songs" toast shows only then too.
 #import <AudioToolbox/AudioToolbox.h>
+#import <objc/message.h>
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMotion/CoreMotion.h>
 #import "Core/SGCore.h"
@@ -34,7 +35,9 @@
 
 @protocol SGCollectionPlatform <NSObject>
 - (void)addURL:(NSURL *)url showUIConfirmation:(BOOL)show completion:(id)completion;
+- (id)stateProvider;
 @end
+
 
 // Tink, the passcode key's, should the cue's player not load.
 static const SystemSoundID kCueSound = 1057;
@@ -192,6 +195,92 @@ BOOL SGLikePlayingTrack(void) {
         SGLog(@"head gestures: liked %@", uri);
     }];
     return YES;
+}
+
+void SGTrackLiked(NSString *uri, void (^done)(BOOL known, BOOL liked)) {
+    id platform = sg_platform;
+    id provider = [platform respondsToSelector:@selector(stateProvider)] ? [(id<SGCollectionPlatform>)platform stateProvider] : nil;
+    SEL ask = @selector(collectionStateForURL:completion:);
+    id asked = [provider respondsToSelector:ask] ? provider : [platform respondsToSelector:ask] ? platform : nil;
+    NSURL *url = [uri hasPrefix:@"spotify:track:"] ? [NSURL URLWithString:uri] : nil;
+    if (!asked || !url) {
+        static int told;
+        if (told++ < 3) SGLog(@"liked: cannot ask for %@ (platform %@, provider %@)", uri, platform ? NSStringFromClass([platform class]) : @"nil",
+                              provider ? NSStringFromClass([provider class]) : @"nil");
+        done(NO, NO);
+        return;
+    }
+    // What the method hands back is read from the runtime, not assumed: declared as returning an object, the call
+    // crashed Spotify 9.2.2 at launch in an ARC retain of what it handed back. Only an object is held, in case letting
+    // the request go cancels it.
+    NSMethodSignature *signature = [asked methodSignatureForSelector:ask];
+    const char *returns = signature.methodReturnType;
+    BOOL returnsObject = returns && returns[0] == '@';
+    BOOL conforms = [asked conformsToProtocol:NSProtocolFromString(@"SPTCollectionPlatformStateProvider")];
+    static BOOL described;
+    if (!described) {
+        described = YES;
+        SGLog(@"liked: %@ answers %@, returning %s, %@ SPTCollectionPlatformStateProvider", NSStringFromClass([asked class]),
+              NSStringFromSelector(ask), returns ?: "nothing known", conforms ? @"conforms to" : @"does not conform to");
+    }
+    // The completion's arguments are known only from that protocol's types; anything else is not asked.
+    if (!conforms || !signature) {
+        done(NO, NO);
+        return;
+    }
+    static NSMutableSet *waiting;
+    if (!waiting) waiting = [NSMutableSet set];
+    __block id token = nil;
+    NSDate *askedAt = [NSDate date];
+    NSString *askedOf = NSStringFromClass([asked class]);
+    void (^completion)(id, NSError *) = ^(id state, NSError *error) {
+        BOOL known = !error && [state respondsToSelector:@selector(isInCollection)];
+        BOOL liked = known && ((BOOL (*)(id, SEL))objc_msgSend)(state, @selector(isInCollection));
+        static int told;
+        if (told++ < 6 || !known) SGLog(@"liked: %@ asked of %@, %@ in %.0f ms (%@%@)", uri, askedOf,
+                                        known ? (liked ? @"liked" : @"not liked") : @"unknown",
+                                        -askedAt.timeIntervalSinceNow * 1000, state ? NSStringFromClass([state class]) : @"no state",
+                                        error ? [@", " stringByAppendingString:error.localizedDescription] : @"");
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (token) [waiting removeObject:token];
+            token = nil;
+            done(known, liked);
+        });
+    };
+    // A file in Caches marks the call while it runs (a file, as a defaults write may not reach disk before a crash): a
+    // launch that finds it left died inside the call, so the lookup stays off from then on and the strip goes by the
+    // track's own in_collection, rather than Spotify crashing at every launch.
+    NSFileManager *files = NSFileManager.defaultManager;
+    static NSString *asking, *off;
+    static BOOL checked;
+    if (!checked) {
+        checked = YES;
+        NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+        NSString *folder = [caches stringByAppendingPathComponent:@"Vitrine"];
+        [files createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
+        asking = [folder stringByAppendingPathComponent:@"liked-asking"];
+        off = [folder stringByAppendingPathComponent:@"liked-off"];
+        if ([files fileExistsAtPath:asking]) {
+            [files moveItemAtPath:asking toPath:off error:nil];
+            SGLog(@"liked: the last launch ended inside the lookup, which stays off");
+        }
+    }
+    if (!asking || [files fileExistsAtPath:off]) {
+        done(NO, NO);
+        return;
+    }
+    [files createFileAtPath:asking contents:nil attributes:nil];
+    if (returnsObject) {
+        id handed = ((id (*)(id, SEL, NSURL *, id))objc_msgSend)(asked, ask, url, completion);
+        // The completion goes to main before it touches the token, so this runs first.
+        if (handed) {
+            token = handed;
+            [waiting addObject:handed];
+        }
+    } else {
+        ((void (*)(id, SEL, NSURL *, id))objc_msgSend)(asked, ask, url, completion);
+    }
+    [files removeItemAtPath:asking error:nil];
 }
 
 // Whether it was sent: the player answers later, if at all.

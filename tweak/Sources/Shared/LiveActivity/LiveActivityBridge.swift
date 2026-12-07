@@ -33,6 +33,57 @@ public final class SGLiveActivityBridge: NSObject {
 
     @objc public static var isShowing: Bool { !showing.isEmpty }
 
+    // [diag:la-life] Each card's state changes as ActivityKit hands them over (stale, ended, dismissed by a person or the
+    // system): a suspended app hears them when it wakes, so the line's time is when it was heard.
+    private static let watched = OSAllocatedUnfairLock(initialState: Set<String>())
+    @objc public static func watchStates() {
+        func watch<A>(_ activities: [Activity<A>]) {
+            for activity in activities {
+                let id = activity.id
+                guard watched.withLock({ $0.insert(id).inserted }) else { continue }
+                // Found again inside by its id: nothing of ActivityKit's crosses into the task.
+                Task.detached {
+                    guard let activity = Activity<A>.activities.first(where: { $0.id == id }) else { return }
+                    for await state in activity.activityStateUpdates {
+                        log.notice("[spotifyglass] [diag:la-life] card \(String(id.prefix(8)), privacy: .public) is now \(String(describing: state), privacy: .public)")
+                    }
+                }
+            }
+        }
+        watch(Activity<SGLyricsAttributes>.activities)
+        watch(Activity<SGLyricsWatchAttributes>.activities)
+    }
+
+    // [diag:la-life] What ActivityKit says of each card, for a card it calls showing that the lock screen does not show
+    // (A6, 5 Dec): its state, how long ago it was asked for and when its last state goes or went stale.
+    @objc public static var lifeDescription: String {
+        func describe<A>(_ activity: Activity<A>) -> String {
+            let state: String
+            switch activity.activityState {
+            case .active: state = "active"
+            case .stale: state = "stale"
+            case .ended: state = "ended"
+            case .dismissed: state = "dismissed"
+            @unknown default: state = "unknown"
+            }
+            var text = state
+            let id = activity.id
+            if ending.withLock({ $0.contains(id) }) { text += " ending" }
+            if let stored = UserDefaults.standard.dictionary(forKey: startedKey), stored["id"] as? String == id,
+               let at = stored["at"] as? Date {
+                text += String(format: ", asked %.0f s ago", -at.timeIntervalSinceNow)
+            }
+            if let stale = activity.content.staleDate {
+                let left = stale.timeIntervalSinceNow
+                text += left > 0 ? String(format: ", stale in %.0f s", left) : String(format: ", stale for %.0f s", -left)
+            }
+            return text
+        }
+        let all = Activity<SGLyricsAttributes>.activities.map(describe) + Activity<SGLyricsWatchAttributes>.activities.map(describe)
+        let allowed = ActivityAuthorizationInfo().areActivitiesEnabled ? "" : " (activities off in Settings)"
+        return (all.isEmpty ? "none" : "[" + all.joined(separator: "; ") + "]") + allowed
+    }
+
     // When the one showing was asked for, kept across launches so one kept from a launch in the background is aged
     // too. Nil when unknown.
     private static let startedKey = "spotifyglass.liveActivity.startedAt"
@@ -192,7 +243,8 @@ public final class SGLiveActivityBridge: NSObject {
                                   timerEnd: Date?, timerEndOfTrack: Bool, timerEndOfAlbum: Bool,
                                   tint: String?, trackStart: Date?, trackEnd: Date?, pausedAt: NSNumber?, translation: String?,
                                   cover: Data?, textSize: Int, alignment: Int, noLyrics: Bool, withoutLyrics: Int,
-                                  colors: Int, accent: String?, progressBar: Bool) {
+                                  colors: Int, accent: String?, progressBar: Bool,
+                                  liked: NSNumber?, contextURI: String?, contextName: String?) {
         let tracks = titles.indices.map {
             SGLyricsAttributes.Track(title: titles[$0], artist: artists[$0], uri: uris[$0])
         }
@@ -204,7 +256,7 @@ public final class SGLiveActivityBridge: NSObject {
             tint: tint, trackStart: trackStart, trackEnd: trackEnd, pausedAt: pausedAt?.doubleValue,
             translation: translation, cover: cover, textSize: textSize, timerEndOfAlbum: timerEndOfAlbum,
             alignment: alignment, noLyrics: noLyrics, withoutLyrics: withoutLyrics, colors: colors, accent: accent,
-            progressBar: progressBar)
+            progressBar: progressBar, liked: liked?.boolValue, contextURI: contextURI, contextName: contextName)
         // ActivityKit drops a state over 4 KB without a word and the card freezes, so with long lines and
         // a busy cover the cover gives way.
         if cover != nil, let size = try? JSONEncoder().encode(state).count, size > maxStateBytes {

@@ -35,6 +35,8 @@
 // Nil while the core reports none.
 @property (nonatomic, readonly) SPTSleepTimer *sleepTimer;
 @property (nonatomic, readonly) id contextURI;
+// What the core says of the context: context_description is the playlist's or album's name (Shared/LiveActivity reads it).
+@property (nonatomic, readonly, copy) NSDictionary *contextMetadata;
 @property (nonatomic, readonly) SPTPlayerOptions *options;
 @property (nonatomic, readonly) BOOL isPaused;
 @property (nonatomic, readonly) BOOL isPlaying;

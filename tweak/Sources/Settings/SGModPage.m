@@ -866,10 +866,35 @@ static void showWaiting(UITableViewCell *cell, BOOL waiting, NSString *switchTit
     return [self showRows:YES then:done];
 }
 
+- (void)dealloc {
+    [_ticker invalidate];
+    _ticker = nil;
+}
+
+- (BOOL)isActiveForTableUpdates {
+    if (!self.isViewLoaded || !self.view.window) return NO;
+    if (self.isBeingDismissed || self.navigationController.isBeingDismissed) return NO;
+    return YES;
+}
+
 // The same, scrolling only when `scroll`: rows that come by themselves do not move the page under the eye.
 - (BOOL)showRows:(BOOL)scroll then:(void (^)(void))done {
+    // While dismissing (e.g. interactive swipe-down of Bug mark), do NOT touch _shown or the table:
+    // mutating _shown without reloading UITableView desynchronizes cached row counts if the swipe is
+    // cancelled; viewWillAppear: recomputes _shown and calls reloadData cleanly on return.
+    if (self.isBeingDismissed || self.navigationController.isBeingDismissed) {
+        if (done) done();
+        return NO;
+    }
     NSArray<NSArray<SGModRow *> *> *next = [self rowsToShow];
     if ([next isEqualToArray:_shown]) return NO;
+    // Never run animated batch updates on an offscreen table view: sync model and reload without animation.
+    if (![self isActiveForTableUpdates]) {
+        _shown = next;
+        if (self.isViewLoaded) [self.tableView reloadData];
+        if (done) done();
+        return YES;
+    }
     NSMutableArray<NSIndexPath *> *gone = [NSMutableArray array], *coming = [NSMutableArray array];
     NSMutableIndexSet *flipped = [NSMutableIndexSet indexSet];
     [_sections enumerateObjectsUsingBlock:^(SGModSection *s, NSUInteger section, BOOL *stop) {
@@ -890,6 +915,7 @@ static void showWaiting(UITableViewCell *cell, BOOL waiting, NSString *switchTit
         return ![flipped containsIndex:(NSUInteger)path.section];
     }];
     UITableView *table = self.tableView;
+    __weak typeof(self) weakSelf = self;
     [table performBatchUpdates:^{
         self->_shown = next;
         // A section is reloaded whole, or its rows moved, never both in one batch.
@@ -897,10 +923,16 @@ static void showWaiting(UITableViewCell *cell, BOOL waiting, NSString *switchTit
         [table deleteRowsAtIndexPaths:[gone filteredArrayUsingPredicate:notFlipped] withRowAnimation:UITableViewRowAnimationFade];
         [table insertRowsAtIndexPaths:[coming filteredArrayUsingPredicate:notFlipped] withRowAnimation:UITableViewRowAnimationFade];
     } completion:^(BOOL finished) {
-        if (scroll && coming.count) {
+        SGModPage *strongSelf = weakSelf;
+        if (strongSelf && scroll && coming.count && [strongSelf isActiveForTableUpdates]) {
             CGRect rows = CGRectNull;
-            for (NSIndexPath *path in coming) rows = CGRectUnion(rows, [table rectForRowAtIndexPath:path]);
-            [self scrollToward:rows];
+            NSInteger sectionCount = table.numberOfSections;
+            for (NSIndexPath *path in coming) {
+                if (path.section < sectionCount && path.row < [table numberOfRowsInSection:path.section]) {
+                    rows = CGRectUnion(rows, [table rectForRowAtIndexPath:path]);
+                }
+            }
+            if (!CGRectIsNull(rows)) [strongSelf scrollToward:rows];
         }
         if (done) done();
     }];
@@ -926,10 +958,11 @@ static void showWaiting(UITableViewCell *cell, BOOL waiting, NSString *switchTit
 }
 
 - (void)refreshRow:(SGModRow *)row {
-    if (!self.isViewLoaded) return;
+    if (![self isActiveForTableUpdates]) return;
     NSIndexPath *path = [self pathOfRow:row];
     if (!path) return;
     UITableView *table = self.tableView;
+    if (path.section >= table.numberOfSections || path.row >= [table numberOfRowsInSection:path.section]) return;
     // Reloaded rather than reconfigured: the rows' cells come from a dequeue without an index path, which need not
     // hand back the cell being reconfigured (UIKit throws then). Its height follows a line that changes length.
     [UIView performWithoutAnimation:^{
@@ -1061,7 +1094,12 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
     [self updateSettingsInsets];
 }
 
-- (void)updateSettingsInsets { SGInsetForBars(self.tableView); }
+- (void)updateSettingsInsets {
+    // Modal sheets (Bug mark, etc.) are not covered by Spotify's tab bar / now playing bar; skipping avoids
+    // walking the entire window hierarchy on every swipe-down layout frame.
+    if (self.presentingViewController || self.navigationController.presentingViewController) return;
+    SGInsetForBars(self.tableView);
+}
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
@@ -1072,13 +1110,23 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
     if (!_live) return;
     // The counters climb while the page is open; the labels are written straight into the cells so
     // that a reload never lands under a switch being dragged. A canceled back swipe appears the
-    // page again without it ever disappearing, so the old timer goes first.
+    // page again without it ever disappearing, so the old timer goes first. Weak self avoids a
+    // retain cycle across dismissal.
     [_ticker invalidate];
-    _ticker = [NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(tick) userInfo:nil repeats:YES];
+    __weak typeof(self) weakSelf = self;
+    _ticker = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) {
+        SGModPage *strongSelf = weakSelf;
+        if (!strongSelf) {
+            [timer invalidate];
+            return;
+        }
+        [strongSelf tick];
+    }];
 }
 
 // Each second: the rows that come and go by themselves, then every value, slider and menu in view.
 - (void)tick {
+    if (![self isActiveForTableUpdates]) return;
     [self showRows:NO then:nil];
     [self readValues];
     for (UITableViewCell *cell in self.tableView.visibleCells) {
@@ -1096,6 +1144,14 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     [self showSearchFocus];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    // Stop live ticking as soon as dismissal starts so batch updates never fire mid-swipe-down; a
+    // cancelled interactive swipe calls viewWillAppear: again and restarts the timer.
+    [_ticker invalidate];
+    _ticker = nil;
 }
 
 - (void)viewDidDisappear:(BOOL)animated {
@@ -1416,8 +1472,10 @@ static BOOL sliderHeld(UIView *view) {
 static const NSTimeInterval kGlassSwitchSettle = 0.95;
 
 - (void)reloadWhenIdle {
+    if (![self isActiveForTableUpdates]) return;
     if (sliderHeld(self.tableView)) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self reloadWhenIdle]; });
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [weakSelf reloadWhenIdle]; });
         return;
     }
     [self.tableView reloadData];
@@ -1436,8 +1494,9 @@ static const NSTimeInterval kGlassSwitchSettle = 0.95;
     // track and falls back over about 0.7 s, and a reload at once put a fresh switch in its place mid-way, so all
     // that showed of a flip was the drop coming up and going.
     NSTimeInterval wait = [toggle isKindOfClass:SGGlowSwitch.class] ? 0.45 : SGUseLegacyGlass() ? kGlassSwitchSettle : 0;
+    __weak typeof(self) weakSelf = self;
     void (^reload)(void) = ^{
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self reloadWhenIdle]; });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [weakSelf reloadWhenIdle]; });
     };
     BOOL moved = [self showRowsThen:row.changed ? reload : nil];
     // The rows waiting on this switch stay where they are and fade to their new state.

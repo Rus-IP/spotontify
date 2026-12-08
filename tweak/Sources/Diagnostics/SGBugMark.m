@@ -1,5 +1,6 @@
 // See SGBugMark.h.
 #import <objc/runtime.h>
+#import <stdatomic.h>
 #import <OSLog/OSLog.h>
 #import "Core/SGCore.h"
 #import "Diagnostics.h"
@@ -14,6 +15,9 @@ static const NSTimeInterval kRestAfter = 3;
 static const CGFloat kRestAlpha = 0.4;
 
 static id sg_windowObserver;
+// Cached presence of mark-* files (-1 unknown, 0 none, 1 present) so SGBugMarkHasMarks() on the main thread's
+// 1 s settings ticker does not scan and sort Vitrine/Launch twice every second.
+static atomic_int sg_hasMarks = -1;
 
 // Writing, pruning, deleting and zipping the files one after another, so switching off never races a write.
 static dispatch_queue_t fileQueue(void) {
@@ -56,6 +60,7 @@ NSArray<NSURL *> *SGBugMarkFiles(void) {
     }];
     NSMutableArray<NSURL *> *urls = [NSMutableArray array];
     for (NSString *name in names) [urls addObject:[NSURL fileURLWithPath:[directory stringByAppendingPathComponent:name]]];
+    atomic_store(&sg_hasMarks, urls.count > 0 ? 1 : 0);
     return urls;
 }
 
@@ -416,6 +421,7 @@ static void makeMark(UIWindowScene *scene) {
         [files createDirectoryAtPath:markDirectory() withIntermediateDirectories:YES attributes:nil error:nil];
         BOOL shot = [UIImageJPEGRepresentation(image, 0.8) writeToFile:markPath(number, @"jpg") atomically:YES];
         BOOL saved = [tree writeToFile:markPath(number, @"txt") atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        if (shot || saved) atomic_store(&sg_hasMarks, 1);
         for (NSURL *url in SGBugMarkFiles()) {
             if ([url.lastPathComponent substringFromIndex:5].integerValue <= number - kKeptMarks) [files removeItemAtURL:url error:nil];
         }
@@ -650,14 +656,23 @@ static void forgetZips(void) {
 // The numbers go on (see -held).
 static void forgetMarks(void) {
     sg_marksEpoch++;
+    atomic_store(&sg_hasMarks, 0);
     dispatch_async(fileQueue(), ^{
         for (NSURL *url in SGBugMarkFiles()) [NSFileManager.defaultManager removeItemAtURL:url error:nil];
         forgetZips();
+        atomic_store(&sg_hasMarks, 0);
     });
 }
 
 BOOL SGBugMarkHasMarks(void) {
-    return SGBugMarkFiles().count > 0;
+    int cached = atomic_load(&sg_hasMarks);
+    if (cached >= 0) return cached != 0;
+    BOOL found = NO;
+    for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:markDirectory() error:nil]) {
+        if ([name hasPrefix:@"mark-"]) { found = YES; break; }
+    }
+    atomic_store(&sg_hasMarks, found ? 1 : 0);
+    return found;
 }
 
 void SGBugMarkAfterFileWork(void (^done)(void)) {
@@ -667,10 +682,12 @@ void SGBugMarkAfterFileWork(void (^done)(void)) {
 
 void SGBugMarkReset(void (^done)(NSUInteger files)) {
     sg_marksEpoch++;
+    atomic_store(&sg_hasMarks, 0);
     dispatch_async(fileQueue(), ^{
         NSUInteger deleted = 0;
         for (NSURL *url in SGBugMarkFiles()) deleted += [NSFileManager.defaultManager removeItemAtURL:url error:nil];
         forgetZips();
+        atomic_store(&sg_hasMarks, 0);
         // The numbers start again (owner, 5 Dec 2026): both places the count is kept.
         [NSFileManager.defaultManager removeItemAtPath:countPath() error:nil];
         SGLog(@"bug mark: reset, %lu files deleted, numbers start again at 1", (unsigned long)deleted);

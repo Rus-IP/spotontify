@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <mach/mach_time.h>
+#import <os/lock.h>
 #import <pthread.h>
 #import <stdatomic.h>
 #import "Core/SGCore.h"
@@ -11,10 +12,21 @@ static const double kStall = 2, kResample = 2, kAsleep = 1, kLeavingEvery = 60;
 static const useconds_t kTick = 250000;
 enum { kMaxStacks = 8, kLogLines = 20000 };
 static NSString *sg_dir;
-static atomic_uint_fast64_t sg_ping;   // mach time of the ping main has not answered yet, 0 when none
-static atomic_bool sg_watching;        // Spotify on screen: pings only then, never for hours of background audio
-static atomic_bool sg_saving;
-static uint64_t sg_lastLeaving;        // main thread only
+static atomic_uint_fast64_t sg_ping;       // mach time of the ping main has not answered yet, 0 when none
+static atomic_uint_fast64_t sg_answeredAt; // mach time main answered the last ping
+static atomic_bool sg_watching;            // Spotify on screen: pings only then, never for hours of background audio
+static atomic_bool sg_freezeLogPending;    // coalesces freeze log reads without dropping them for leaving logs
+static atomic_bool sg_leavingPending;      // coalesces leaving log reads on sg_logQueue
+static atomic_uint_fast64_t sg_leavingTask;
+static uint64_t sg_lastLeaving;            // main thread only
+
+static dispatch_queue_t sg_logQueue;
+static os_unfair_lock sg_reportLock = OS_UNFAIR_LOCK_INIT;
+static uint64_t sg_reportStall;
+static NSDate *sg_reportSince;
+static NSString *sg_reportState;
+static NSString *sg_reportFrames;
+static NSString *sg_reportLog;
 
 static NSString *path(NSString *name) {
     return [sg_dir stringByAppendingPathComponent:name];
@@ -53,15 +65,48 @@ static NSString *stuck(double stalled) {
     return [NSString stringWithFormat:@"still stuck %.1f s later, when this was written", stalled];
 }
 
+static void publishFreezeSnapshot(uint64_t stallID, NSDate *since, NSString *state, NSString *frames) {
+    os_unfair_lock_lock(&sg_reportLock);
+    if (sg_reportStall != stallID) {
+        sg_reportStall = stallID;
+        sg_reportLog = nil;
+    }
+    sg_reportSince = since;
+    sg_reportState = [state copy];
+    sg_reportFrames = [frames copy];
+    // Write under sg_reportLock so watch and sg_logQueue never race on current-freeze.txt
+    // (SGProcessLog runs outside this lock; the atomic file write itself takes ~1-2 ms).
+    writeFreeze(sg_reportSince, sg_reportState, sg_reportFrames, sg_reportLog);
+    os_unfair_lock_unlock(&sg_reportLock);
+}
+
+// Read OSLogStore off the watch thread so a slow (20 s+) store scan never blinds the 250 ms ping loop or
+// inflates the reported recovery duration, and never overwrites a recovered stall with "still stuck".
+// Queued on serial sg_logQueue with its own pending flag so an in-flight saveLeavingLog never drops a freeze log.
+static void fetchFreezeLogAsync(uint64_t stallID) {
+    if (!sg_logQueue || atomic_exchange(&sg_freezeLogPending, true)) return;
+    dispatch_async(sg_logQueue, ^{
+        @autoreleasepool {
+            NSString *captured = SGProcessLog(120, kLogLines, NULL);
+            os_unfair_lock_lock(&sg_reportLock);
+            if (sg_reportStall == stallID && sg_reportSince && sg_reportState && sg_reportFrames) {
+                sg_reportLog = captured;
+                writeFreeze(sg_reportSince, sg_reportState, sg_reportFrames, captured);
+            }
+            os_unfair_lock_unlock(&sg_reportLock);
+        }
+        atomic_store(&sg_freezeLogPending, false);
+    });
+}
+
 static void *watch(void *unused) {
     uint64_t stall = 0;   // the ping a stall began with, 0 when none
     int stacks = 0;
     double lastStack = 0;
     NSDate *since;
     NSMutableString *frames;
-    NSString *log;
     for (;;) {
-        // Only the sleep is timed: a report's own reads take seconds.
+        // Only the sleep is timed: stack sampling can take milliseconds.
         uint64_t slept = mach_absolute_time();
         usleep(kTick);
         @autoreleasepool {
@@ -71,8 +116,11 @@ static void *watch(void *unused) {
             // Off screen means main delivered the notification, so a stall that was on has ended too.
             if (!ping || !watching) {
                 if (stall) {
-                    double lasted = seconds(now - stall);
-                    writeFreeze(since, [NSString stringWithFormat:@"it answered again about %.1f s later", lasted], frames, log);
+                    uint64_t answered = atomic_load(&sg_answeredAt);
+                    uint64_t endTime = (answered > stall && answered <= now) ? answered : now;
+                    double lasted = seconds(endTime - stall);
+                    NSString *state = [NSString stringWithFormat:@"it answered again about %.1f s later", lasted];
+                    publishFreezeSnapshot(stall, since, state, frames);
                     SGLog(@"freeze report: the main thread answered again after %.1f s", lasted);
                     stall = 0;
                 }
@@ -81,7 +129,10 @@ static void *watch(void *unused) {
                     continue;
                 }
                 atomic_store(&sg_ping, now);
-                dispatch_async(dispatch_get_main_queue(), ^{ atomic_store(&sg_ping, 0); });
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    atomic_store(&sg_answeredAt, mach_absolute_time());
+                    atomic_store(&sg_ping, 0);
+                });
                 continue;
             }
             // A sleep that ran long means the whole process was suspended, ping and all. Without a stall on, the
@@ -98,23 +149,18 @@ static void *watch(void *unused) {
                 lastStack = 0;
                 since = [NSDate dateWithTimeIntervalSinceNow:-stalled];
                 frames = [NSMutableString string];
-                log = nil;
                 // On disk before anything that could block behind what main holds (dyld's lock for the stack's
                 // names, the log): a kill from here on still leaves the time.
-                writeFreeze(since, stuck(stalled), frames, nil);
+                publishFreezeSnapshot(stall, since, stuck(stalled), frames);
                 SGLog(@"freeze report: the main thread has not answered for %.1f s", stalled);
             }
             if (stacks >= kMaxStacks || (stacks && stalled - lastStack < kResample)) continue;
             stacks++;
             lastStack = stalled;
             [frames appendFormat:@"-- main thread %.1f s in\n%@\n", stalled, SGHangMainStack()];
-            writeFreeze(since, stuck(stalled), frames, log);
-            // The log once at the start and once more a few stacks on, for what other threads wrote meanwhile,
-            // each read after the stack is on disk, so a slow read never holds the stack back.
-            if (stacks == 1 || stacks == 4) {
-                log = SGProcessLog(120, kLogLines, NULL);
-                writeFreeze(since, stuck(seconds(mach_absolute_time() - ping)), frames, log);
-            }
+            publishFreezeSnapshot(stall, since, stuck(stalled), frames);
+            // The log once at the start and once more a few stacks on, read asynchronously off the watch thread.
+            if (stacks == 1 || stacks == 4) fetchFreezeLogAsync(stall);
         }
     }
     return NULL;
@@ -124,23 +170,22 @@ static void *watch(void *unused) {
 static void saveLeavingLog(void) {
     uint64_t now = mach_absolute_time();
     if (sg_lastLeaving && seconds(now - sg_lastLeaving) < kLeavingEvery) return;
-    if (atomic_exchange(&sg_saving, true)) return;
+    if (!sg_logQueue || atomic_exchange(&sg_leavingPending, true)) return;
     sg_lastLeaving = now;
     UIApplication *app = UIApplication.sharedApplication;
-    __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
     dispatch_block_t end = ^{
-        if (task == UIBackgroundTaskInvalid) return;
-        [app endBackgroundTask:task];
-        task = UIBackgroundTaskInvalid;
+        UIBackgroundTaskIdentifier tid = (UIBackgroundTaskIdentifier)atomic_exchange(&sg_leavingTask, (uint64_t)UIBackgroundTaskInvalid);
+        if (tid != UIBackgroundTaskInvalid) [app endBackgroundTask:tid];
     };
-    task = [app beginBackgroundTaskWithName:@"Vitrine leaving log" expirationHandler:end];
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    UIBackgroundTaskIdentifier started = [app beginBackgroundTaskWithName:@"Vitrine leaving log" expirationHandler:end];
+    atomic_store(&sg_leavingTask, (uint64_t)started);
+    dispatch_async(sg_logQueue, ^{
         @autoreleasepool {
             NSString *text = [NSString stringWithFormat:@"%@Spotify left the screen at %@\n\n%@\n", header(), stamp(NSDate.date),
                               SGProcessLog(60, kLogLines, NULL)];
             [text writeToFile:path(@"current-leaving.txt") atomically:YES encoding:NSUTF8StringEncoding error:nil];
         }
-        atomic_store(&sg_saving, false);
+        atomic_store(&sg_leavingPending, false);
         dispatch_async(dispatch_get_main_queue(), end);
     });
 }
@@ -162,6 +207,8 @@ __attribute__((constructor)) static void SGFreezeReportInit(void) {
     NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
     if (!caches) return;
     sg_dir = [caches stringByAppendingPathComponent:@"Vitrine/Launch"];
+    sg_logQueue = dispatch_queue_create("spotifyglass.freeze.log", DISPATCH_QUEUE_SERIAL);
+    atomic_store(&sg_leavingTask, (uint64_t)UIBackgroundTaskInvalid);
     NSFileManager *files = NSFileManager.defaultManager;
     [files createDirectoryAtPath:sg_dir withIntermediateDirectories:YES attributes:nil error:nil];
     // Only what the last launch wrote replaces the previous file: a launch that wrote nothing (opened and closed at

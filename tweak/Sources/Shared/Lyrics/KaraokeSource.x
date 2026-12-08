@@ -424,11 +424,22 @@ static NSInteger storedOffset(NSString *trackID) {
 NSInteger SGLyricsTrackOffsetMs(NSString *trackID) {
     if (!trackID) return 0;
     os_unfair_lock_lock(&sg_offsetLock);
-    if (![trackID isEqualToString:sg_offsetTrack]) {
-        sg_offsetTrack = trackID;
-        sg_offsetMs = storedOffset(trackID);
+    if ([trackID isEqualToString:sg_offsetTrack]) {
+        NSInteger ms = sg_offsetMs;
+        os_unfair_lock_unlock(&sg_offsetLock);
+        return ms;
     }
-    NSInteger ms = sg_offsetMs;
+    os_unfair_lock_unlock(&sg_offsetLock);
+    // Read NSUserDefaults outside sg_offsetLock so its internal lock never inverts with observers of
+    // NSUserDefaultsDidChangeNotification that read SGLyricsTrackOffsetMs.
+    NSInteger ms = storedOffset(trackID);
+    os_unfair_lock_lock(&sg_offsetLock);
+    if ([trackID isEqualToString:sg_offsetTrack]) {
+        ms = sg_offsetMs;
+    } else {
+        sg_offsetTrack = [trackID copy];
+        sg_offsetMs = ms;
+    }
     os_unfair_lock_unlock(&sg_offsetLock);
     return ms;
 }
@@ -451,7 +462,7 @@ void SGLyricsSetTrackOffsetMs(NSString *trackID, NSInteger ms) {
     }
     [defaults setObject:order forKey:SGKeyLyricsTrackOffsetOrder];
     os_unfair_lock_lock(&sg_offsetLock);
-    sg_offsetTrack = trackID;
+    sg_offsetTrack = [trackID copy];
     sg_offsetMs = ms;
     os_unfair_lock_unlock(&sg_offsetLock);
     [defaults setObject:offsets forKey:SGKeyLyricsTrackOffsets];

@@ -12,6 +12,7 @@
 // clip comes, and for a track that has none, the lines are drawn as Lyrics draws them; the clip coming
 // changes every ID, so the line showing is offered again over it.
 #import <MediaPlayer/MediaPlayer.h>
+#import <stdatomic.h>
 #import "Core/SGCore.h"
 #import "LockScreenLyrics.h"
 #import "SGLyricsClip.h"
@@ -403,27 +404,31 @@ static void tick(void) {
         static SGLyricsArtwork *observer;
         observer = [SGLyricsArtwork new];
         SGAddPlayerStateObserver(observer);
-        // Every write in the app posts this, so the settings are compared on the writing thread and handed to main
-        // without waiting only when one moved (AGENTS.md).
+        // Every write in the app posts this on the writing thread (including Spotify CoreThread). Only mark the
+        // prefs cache dirty here and coalesce the check onto main so SGKaraokeDelayMs() / SPTEsperantoPlayer.state
+        // and the cached settings are never touched off-main or nested inside a defaults write notification.
         static SGLockArtwork choice;
         static NSInteger style, delay;
+        static atomic_bool prefsPending;
         choice = SGLockScreenArtwork();
         style = SGInt(SGKeyLockScreenLyricsStyle, SGLyricsClipStill);
         delay = SGKaraokeDelayMs();
         [NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification object:nil queue:nil
                                                     usingBlock:^(NSNotification *note) {
-            // The style and the lyrics' delay apply at once, and move the artwork or its next change.
             SGPrefsChanged();
-            NSInteger nowStyle = SGInt(SGKeyLockScreenLyricsStyle, SGLyricsClipStill), nowDelay = SGKaraokeDelayMs();
-            if (nowStyle != style || nowDelay != delay) {
-                style = nowStyle;
-                delay = nowDelay;
-                tickSoon();
-            }
-            SGLockArtwork picked = SGLockScreenArtwork();
-            if (picked == choice) return;
-            choice = picked;
+            if (atomic_exchange(&prefsPending, true)) return;
             dispatch_async(dispatch_get_main_queue(), ^{
+                atomic_store(&prefsPending, false);
+                // The style and the lyrics' delay apply at once, and move the artwork or its next change.
+                NSInteger nowStyle = SGInt(SGKeyLockScreenLyricsStyle, SGLyricsClipStill), nowDelay = SGKaraokeDelayMs();
+                if (nowStyle != style || nowDelay != delay) {
+                    style = nowStyle;
+                    delay = nowDelay;
+                    tickSoon();
+                }
+                SGLockArtwork picked = SGLockScreenArtwork();
+                if (picked == choice) return;
+                choice = picked;
                 SGLog(@"lock lyrics: %@", !SGLockArtworkShowsLyrics(picked) ? @"no longer picked" : picked == SGLockArtworkLyrics ? @"picked" : @"picked over the moving artwork");
                 [observer playerStateDidChange:SGPlayerState()];
             });

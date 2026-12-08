@@ -11,6 +11,7 @@
 // the lyrics go.
 #import <MediaPlayer/MediaPlayer.h>
 #import <objc/runtime.h>
+#import <stdatomic.h>
 #import "Core/SGCore.h"
 #import "LockScreenLyrics.h"
 #import "Shared/Lyrics/Lyrics.h"
@@ -268,17 +269,22 @@ static void lookNow(void) {
     [NSNotificationCenter.defaultCenter addObserverForName:SGKaraokeLinesKeptNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
         lookNow();
     }];
-    // The lyrics' delay applies at once, and moves the next change. Every write in the app posts this, so it is
-    // compared on the writing thread and handed to main without waiting only when it moved (AGENTS.md).
+    // The lyrics' delay applies at once, and moves the next change. Every write in the app posts this on the
+    // writing thread (including CoreThread), so coalesce onto main before reading SGKaraokeDelayMs() / player state.
     static NSInteger delay;
+    static atomic_bool delayPending;
     delay = SGKaraokeDelayMs();
     [NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification object:nil queue:nil
                                                 usingBlock:^(NSNotification *note) {
         SGPrefsChanged();
-        NSInteger now = SGKaraokeDelayMs();
-        if (now == delay) return;
-        delay = now;
-        dispatch_async(dispatch_get_main_queue(), ^{ lookNow(); });
+        if (atomic_exchange(&delayPending, true)) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            atomic_store(&delayPending, false);
+            NSInteger now = SGKaraokeDelayMs();
+            if (now == delay) return;
+            delay = now;
+            lookNow();
+        });
     }];
     // The large cover's lyrics coming or going: the artist back at once, or the line.
     static int areaToken;

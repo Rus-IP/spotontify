@@ -25,8 +25,12 @@
 
 // Under the text rather than the whole row, as the Music app draws it; the trailing end clears the page margin.
 static const CGFloat kHairline = 0.5, kHairlineGap = 12;
+// Breathing room between the playlist's track rows and a trailing section whose heading sits flush against
+// the last track (e.g. "You might also like" / MoreLikeThis, whose 36pt header has only 4pt of top padding).
+static const CGFloat kEndSectionGap = 20;
 
 static char kRowKey, kTrackRowKey, kArtKey, kArtHolderKey, kSubtitleKey, kLineKey, kToolbarKey;
+static char kHeaderSectionsKey, kPendingGapInvalidateKey;
 
 @interface SGRRowArtHolder : NSObject
 @property (nonatomic, weak) UIView *view;
@@ -150,6 +154,120 @@ static BOOL applyRow(UIView *cell) {
     if (!sgr_playlistRoot || !SGIsInside(cell, sgr_playlistRoot)) return;
     SGRClearCellPaint(cell);
     applyRow(cell);
+}
+%end
+
+static BOOL sectionHasTopBoundaryHeader(NSCollectionLayoutSection *section) {
+    for (NSCollectionLayoutBoundarySupplementaryItem *item in section.boundarySupplementaryItems) {
+        if (item.pinToVisibleBounds) continue;
+        if (item.alignment == NSRectAlignmentTop ||
+            item.alignment == NSRectAlignmentTopLeading ||
+            item.alignment == NSRectAlignmentTopTrailing) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static NSInteger precedingNonEmptySection(UICollectionView *list, NSInteger section) {
+    NSInteger count = list.numberOfSections;
+    for (NSInteger i = MIN(section - 1, count - 1); i >= 0; i--) {
+        if ([list numberOfItemsInSection:i] > 0) return i;
+    }
+    return NSNotFound;
+}
+
+static BOOL sectionFollowedByTightHeader(UICollectionView *list, NSInteger section, NSSet<NSNumber *> *headerSections) {
+    if (!headerSections.count) return NO;
+    NSInteger count = list.numberOfSections;
+    for (NSInteger next = section + 1; next < count; next++) {
+        if ([list numberOfItemsInSection:next] == 0) continue;
+        return [headerSections containsObject:@(next)];
+    }
+    return NO;
+}
+
+static void schedulePlaylistGapInvalidate(UICollectionViewLayout *layout) {
+    if (!layout || objc_getAssociatedObject(layout, &kPendingGapInvalidateKey)) return;
+    objc_setAssociatedObject(layout, &kPendingGapInvalidateKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UICollectionViewLayout *weakLayout = layout;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UICollectionViewLayout *strong = weakLayout;
+        if (!strong) return;
+        objc_setAssociatedObject(strong, &kPendingGapInvalidateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [strong invalidateLayout];
+    });
+}
+
+static UICollectionViewCompositionalLayoutSectionProvider playlistEndGapProvider(
+    UICollectionViewCompositionalLayoutSectionProvider inner,
+    UICollectionViewCompositionalLayout *(^layout)(void)) {
+    return ^NSCollectionLayoutSection *(NSInteger section, id<NSCollectionLayoutEnvironment> environment) {
+        NSCollectionLayoutSection *made = inner(section, environment);
+        if (!made) return nil;
+        UICollectionViewCompositionalLayout *owner = layout();
+        UICollectionView *list = owner.collectionView;
+        if (!list || ![list.accessibilityIdentifier isEqualToString:SGRPlaylistListIdentifier]) return made;
+
+        NSMutableSet<NSNumber *> *headerSections = objc_getAssociatedObject(owner, &kHeaderSectionsKey);
+        if (!headerSections) {
+            headerSections = [NSMutableSet set];
+            objc_setAssociatedObject(owner, &kHeaderSectionsKey, headerSections, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+
+        NSNumber *key = @(section);
+        BOOL topUnspaced = !made.supplementariesFollowContentInsets || made.contentInsets.top < kEndSectionGap;
+        BOOL tightHeader = section > 0 && sectionHasTopBoundaryHeader(made) && topUnspaced;
+        if (tightHeader) {
+            if (![headerSections containsObject:key]) {
+                [headerSections addObject:key];
+                if (precedingNonEmptySection(list, section) != NSNotFound) {
+                    schedulePlaylistGapInvalidate(owner);
+                }
+            }
+        } else if ([headerSections containsObject:key]) {
+            [headerSections removeObject:key];
+            schedulePlaylistGapInvalidate(owner);
+        }
+
+        NSInteger count = list.numberOfSections;
+        if (section >= 0 && section < count && [list numberOfItemsInSection:section] > 0 &&
+            made.contentInsets.bottom < kEndSectionGap &&
+            sectionFollowedByTightHeader(list, section, headerSections)) {
+            NSDirectionalEdgeInsets insets = made.contentInsets;
+            insets.bottom = kEndSectionGap;
+            made.contentInsets = insets;
+            static dispatch_once_t once;
+            dispatch_once(&once, ^{
+                SGLog(@"redesign playlist: added %.0fpt gap after section %ld before end section", kEndSectionGap, (long)section);
+            });
+        }
+        return made;
+    };
+}
+
+static _Thread_local BOOL sg_wrappingPlaylistProvider;
+
+%hook UICollectionViewCompositionalLayout
+- (instancetype)initWithSectionProvider:(UICollectionViewCompositionalLayoutSectionProvider)provider
+                          configuration:(UICollectionViewCompositionalLayoutConfiguration *)configuration {
+    if (!provider || sg_wrappingPlaylistProvider) return %orig;
+    __block __weak UICollectionViewCompositionalLayout *made = nil;
+    sg_wrappingPlaylistProvider = YES;
+    UICollectionViewCompositionalLayout *layout = %orig(playlistEndGapProvider(provider, ^{ return made; }), configuration);
+    sg_wrappingPlaylistProvider = NO;
+    made = layout;
+    return layout;
+}
+
+- (instancetype)initWithSectionProvider:(UICollectionViewCompositionalLayoutSectionProvider)provider {
+    if (!provider || sg_wrappingPlaylistProvider) return %orig;
+    __block __weak UICollectionViewCompositionalLayout *made = nil;
+    sg_wrappingPlaylistProvider = YES;
+    UICollectionViewCompositionalLayout *layout = %orig(playlistEndGapProvider(provider, ^{ return made; }));
+    sg_wrappingPlaylistProvider = NO;
+    made = layout;
+    return layout;
 }
 %end
 

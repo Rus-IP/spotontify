@@ -36,7 +36,16 @@ static const NSTimeInterval kListLook = 0.05;   // how often a held list is look
 
 // The veil over a held page: black, the redesign's field before a color arrives (SGRAmoled.x), painted on a
 // sublayer for the reason the field is, so the repaint hook does not take it for Spotify's base surface.
+static char kHostVeilKey, kHostShownKey;
+
 @interface SGRFieldVeil : UIView
+@property (nonatomic, strong) SGRSkeleton *skeleton;
+@property (nonatomic, copy) NSString *skeletonKey;
+@property (nonatomic, copy) void (^onLayout)(SGRFieldVeil *veil);
+@property (nonatomic) CFTimeInterval createdAt;
+@property (nonatomic) BOOL adopted;
+@property (nonatomic) BOOL seenInWindow;
+@property (nonatomic) BOOL hostOwned;
 @end
 
 @implementation SGRFieldVeil {
@@ -54,12 +63,150 @@ static const NSTimeInterval kListLook = 0.05;   // how often a held list is look
     return self;
 }
 
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window) {
+        _seenInWindow = YES;
+        UIView *host = self.superview;
+        if (_hostOwned && host && host.bounds.size.width >= 1 && host.bounds.size.height >= 1) {
+            if (!CGRectEqualToRect(self.frame, host.bounds)) self.frame = host.bounds;
+            self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        }
+    } else if (_seenInWindow && _hostOwned && !_adopted) {
+        UIView *host = self.superview;
+        if (host && objc_getAssociatedObject(host, &kHostVeilKey) == self) {
+            objc_setAssociatedObject(host, &kHostVeilKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        _onLayout = nil;
+        [self removeFromSuperview];
+    }
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
+    if (_hostOwned && self.superview && self.superview.bounds.size.width >= 1 && self.superview.bounds.size.height >= 1) {
+        if (!CGRectEqualToRect(self.frame, self.superview.bounds)) {
+            self.frame = self.superview.bounds;
+            self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        }
+    }
     _paint.frame = self.bounds;
+    if (_skeleton && !CGRectEqualToRect(_skeleton.frame, self.bounds)) _skeleton.frame = self.bounds;
+    if (_onLayout && !_adopted && self.bounds.size.width >= 1 && self.bounds.size.height >= 1) _onLayout(self);
 }
 
 @end
+
+static NSMutableArray<SGRPushSkeletonHandler> *sg_pushSkeletonHandlers;
+
+void SGRRegisterPushSkeleton(SGRPushSkeletonHandler handler) {
+    if (!handler) return;
+    if (!sg_pushSkeletonHandlers) sg_pushSkeletonHandlers = [NSMutableArray array];
+    [sg_pushSkeletonHandlers addObject:[handler copy]];
+}
+
+BOOL SGRFieldRunPushSkeleton(UIViewController *page, NSString *uri, CGRect fallbackBounds) {
+    if (!page || !uri.length || !sg_pushSkeletonHandlers.count) return NO;
+    UIView *loaded = page.viewIfLoaded;
+    if (loaded && (objc_getAssociatedObject(loaded, &kHostVeilKey) || objc_getAssociatedObject(loaded, &kHostShownKey))) {
+        return NO;
+    }
+    for (SGRPushSkeletonHandler handler in sg_pushSkeletonHandlers) {
+        if (handler(page, uri, fallbackBounds)) return YES;
+    }
+    return NO;
+}
+
+void SGRFieldMountHostSkeleton(UIView *hostView,
+                               CGRect fallbackBounds,
+                               NSString *(^keyForBounds)(UIView *host, CGSize size),
+                               void (^draw)(SGRSkeleton *skeleton, UIView *host)) {
+    if (!hostView || !keyForBounds || !draw) return;
+    if (objc_getAssociatedObject(hostView, &kHostVeilKey) || objc_getAssociatedObject(hostView, &kHostShownKey)) return;
+    BOOL hostSized = hostView.bounds.size.width >= 1 && hostView.bounds.size.height >= 1;
+    CGRect frame = hostSized ? hostView.bounds
+                             : (fallbackBounds.size.width >= 1 && fallbackBounds.size.height >= 1
+                                ? CGRectMake(0, 0, fallbackBounds.size.width, fallbackBounds.size.height)
+                                : UIScreen.mainScreen.bounds);
+    SGRFieldVeil *veil = [[SGRFieldVeil alloc] initWithFrame:frame];
+    if (hostSized) veil.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    veil.layer.zPosition = 10;
+    veil.hostOwned = YES;
+    veil.createdAt = CACurrentMediaTime();
+    if (hostView.window) veil.seenInWindow = YES;
+
+    SGRSkeleton *skeleton = [[SGRSkeleton alloc] initWithFrame:veil.bounds];
+    skeleton.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [veil addSubview:skeleton];
+    veil.skeleton = skeleton;
+
+    NSString *initialKey = keyForBounds(hostView, frame.size);
+    veil.skeletonKey = initialKey;
+    draw(skeleton, hostView);
+
+    __weak UIView *weakHost = hostView;
+    NSString *(^keyCopy)(UIView *, CGSize) = [keyForBounds copy];
+    void (^drawCopy)(SGRSkeleton *, UIView *) = [draw copy];
+    veil.onLayout = ^(SGRFieldVeil *v) {
+        UIView *h = weakHost;
+        if (!h || v.adopted || !v.skeleton) return;
+        NSString *nextKey = keyCopy(h, v.bounds.size);
+        if (v.skeleton.drawn && [nextKey isEqualToString:v.skeletonKey]) return;
+        v.skeleton.frame = v.bounds;
+        [v.skeleton clear];
+        v.skeletonKey = nextKey;
+        drawCopy(v.skeleton, h);
+    };
+
+    [hostView addSubview:veil];
+    objc_setAssociatedObject(hostView, &kHostVeilKey, veil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    __weak SGRFieldVeil *weakVeil = veil;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(SGRFieldListLimit * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        SGRFieldVeil *v = weakVeil;
+        if (!v || v.adopted) return;
+        UIView *h = weakHost;
+        if (h && objc_getAssociatedObject(h, &kHostVeilKey) == v) {
+            objc_setAssociatedObject(h, &kHostVeilKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        v.onLayout = nil;
+        [v removeFromSuperview];
+    });
+}
+
+static SGRFieldVeil *hostVeilAbove(UIView *view) {
+    NSInteger depth = 0;
+    for (UIView *v = view; v && depth < 6; v = v.superview, depth++) {
+        if ([v isKindOfClass:UIWindow.class]) break;
+        SGRFieldVeil *veil = objc_getAssociatedObject(v, &kHostVeilKey);
+        if (veil && !veil.adopted && veil.superview == v) return veil;
+        if ([NSStringFromClass(v.class) containsString:@"NavigationTransitionView"]) break;
+    }
+    return nil;
+}
+
+BOOL SGRFieldHasPendingHostSkeleton(UIView *view) {
+    return hostVeilAbove(view) != nil;
+}
+
+BOOL SGRFieldExistsInSubtree(UIView *view) {
+    if (!view) return NO;
+    __block BOOL found = NO;
+    SGForEachView(view, ^(UIView *v) {
+        if (!found && [v isKindOfClass:SGRArtworkField.class]) found = YES;
+    });
+    return found;
+}
+
+static BOOL ancestorFading(UIView *page, UIView *host) {
+    for (UIView *v = page; v && v != host; v = v.superview) {
+        if (v.hidden || v.alpha < 0.99) return YES;
+        CALayer *pres = v.layer.presentationLayer;
+        if (pres && pres.opacity < 0.99) return YES;
+        if ([v.layer animationForKey:@"opacity"]) return YES;
+    }
+    return NO;
+}
 
 @implementation SGRArtworkField {
     SGRFieldVeil *_veil;
@@ -68,6 +215,7 @@ static const NSTimeInterval kListLook = 0.05;   // how often a held list is look
     BOOL _waitsForList;   // held with -holdPage:list:
     BOOL _artless;   // the page said it has no artwork (-showPage)
     BOOL _seenInWindow;   // once YES, leaving the window while held stops ticking immediately
+    __weak UIView *_heldPage;
     __weak UIScrollView *_heldList;
     NSString *_listPrint;   // what the list held at the last look, and since when
     CFTimeInterval _listSince;
@@ -284,7 +432,12 @@ static const NSTimeInterval kListLook = 0.05;   // how often a held list is look
 
 - (void)dealloc {
     _onHoldTick = nil;
+    _heldPage = nil;
     _heldList = nil;
+    if (_veil.hostOwned && _veil.superview && objc_getAssociatedObject(_veil.superview, &kHostVeilKey) == _veil) {
+        objc_setAssociatedObject(_veil.superview, &kHostVeilKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    _veil.onLayout = nil;
     [_veil removeFromSuperview];
     _veil = nil;
     [NSNotificationCenter.defaultCenter removeObserver:self];
@@ -434,19 +587,51 @@ static BOOL listState(UIScrollView *list, NSString **outPrint) {
     // A page waiting for its list may still be held even if its artwork was already read before the hold began;
     // one that does not wait for a list is never held once read.
     if (_shown || !page || (!waits && _read && !_veil)) return;
+    _heldPage = page;
     if (self.window || page.window) _seenInWindow = YES;
     if (list) [self attachHeldList:list];
     if (!_veil) {
-        _veil = [[SGRFieldVeil alloc] initWithFrame:page.bounds];
-        _heldSince = CACurrentMediaTime();
-        _listSince = _heldSince;
-        _waitsForList = waits;
-        NSTimeInterval limit = waits ? SGRFieldListLimit : SGRFieldHoldLimit;
-        __weak SGRArtworkField *weakSelf = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(limit * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [weakSelf sgr_showPage:[weakSelf sgr_heldFor]];
-        });
-        if (waits) [self sgr_lookAtList];
+        SGRFieldVeil *hostVeil = hostVeilAbove(page);
+        if (hostVeil) {
+            hostVeil.adopted = YES;
+            hostVeil.onLayout = nil;
+            if (hostVeil.superview && objc_getAssociatedObject(hostVeil.superview, &kHostVeilKey) == hostVeil) {
+                objc_setAssociatedObject(hostVeil.superview, &kHostVeilKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            _veil = hostVeil;
+            _skeleton = hostVeil.skeleton;
+            _skeletonKey = [hostVeil.skeletonKey copy];
+            _heldSince = hostVeil.createdAt > 0 ? hostVeil.createdAt : CACurrentMediaTime();
+            _listSince = CACurrentMediaTime();
+            _waitsForList = waits;
+            CFTimeInterval elapsed = MAX(0, CACurrentMediaTime() - _heldSince);
+            NSTimeInterval totalLimit = waits ? (SGRFieldListLimit + 0.5) : SGRFieldHoldLimit;
+            NSTimeInterval remaining = MAX(1.0, totalLimit - elapsed);
+            __weak SGRArtworkField *weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(remaining * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [weakSelf sgr_showPage:[weakSelf sgr_heldFor]];
+            });
+            if (waits) [self sgr_lookAtList];
+        } else {
+            _veil = [[SGRFieldVeil alloc] initWithFrame:page.bounds];
+            _heldSince = CACurrentMediaTime();
+            _listSince = _heldSince;
+            _waitsForList = waits;
+            NSTimeInterval limit = waits ? SGRFieldListLimit : SGRFieldHoldLimit;
+            __weak SGRArtworkField *weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(limit * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [weakSelf sgr_showPage:[weakSelf sgr_heldFor]];
+            });
+            if (waits) [self sgr_lookAtList];
+        }
+    }
+    if (_veil.hostOwned) {
+        UIView *host = _veil.superview;
+        if (host && host.bounds.size.width >= 1 && host.bounds.size.height >= 1 && !CGRectEqualToRect(_veil.frame, host.bounds)) {
+            _veil.frame = host.bounds;
+            _veil.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        }
+        return;
     }
     if (!CGRectEqualToRect(_veil.frame, page.bounds)) _veil.frame = page.bounds;
     // On top of everything the page holds except its pinned Back and ⋯ buttons (SGRMirrorButton), which stay
@@ -510,8 +695,12 @@ static BOOL listState(UIScrollView *list, NSString **outPrint) {
         _listSince = now;
     }
     if ((_read || _artless) && hasContent && now - _listSince >= SGRFieldListSettle) {
-        [self sgr_showPage:[NSString stringWithFormat:@"its artwork was read and its list settled (%@)", print]];
-        return;
+        // Wait for LoadableTemplateViewController's child crossfade to finish before removing a host-level veil,
+        // so the 1-frame reveal always lands on a fully opaque page.
+        if (!(_veil.hostOwned && _heldPage && ancestorFading(_heldPage, _veil.superview))) {
+            [self sgr_showPage:[NSString stringWithFormat:@"its artwork was read and its list settled (%@)", print]];
+            return;
+        }
     }
     __weak SGRArtworkField *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kListLook * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -521,6 +710,10 @@ static BOOL listState(UIScrollView *list, NSString **outPrint) {
 
 - (BOOL)holding {
     return _veil != nil;
+}
+
+- (BOOL)sgr_hasSkeleton {
+    return _skeleton.drawn;
 }
 
 - (void)drawSkeletonFor:(NSString *)key draw:(void (^)(SGRSkeleton *skeleton))draw {
@@ -541,12 +734,21 @@ static BOOL listState(UIScrollView *list, NSString **outPrint) {
     if (_shown) return;
     _shown = YES;
     _onHoldTick = nil;
+    _heldPage = nil;
     _heldList = nil;
     SGRFieldVeil *veil = _veil;
     _veil = nil;
     BOOL skeleton = _skeleton.drawn;
     _skeleton = nil;
     if (!veil) return;
+    if (veil.hostOwned && veil.superview) {
+        if (objc_getAssociatedObject(veil.superview, &kHostVeilKey) == veil) {
+            objc_setAssociatedObject(veil.superview, &kHostVeilKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        objc_setAssociatedObject(veil.superview, &kHostShownKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    veil.onLayout = nil;
+    veil.skeleton = nil;
     static NSUInteger logged;
     if (logged++ < 8) SGLog(@"redesign kit: page shown whole after %.0f ms%@, %@", (CACurrentMediaTime() - _heldSince) * 1000,
                             skeleton ? @" from its skeleton" : @"", why);
@@ -632,3 +834,7 @@ static BOOL listState(UIScrollView *list, NSString **outPrint) {
 }
 
 @end
+
+BOOL SGRFieldHasSkeleton(SGRArtworkField *field) {
+    return field && [field sgr_hasSkeleton];
+}

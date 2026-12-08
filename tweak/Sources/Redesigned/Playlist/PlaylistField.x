@@ -116,45 +116,85 @@ static NSInteger compactStateFromModel(UIViewController *vc) {
     return -1;
 }
 
-static BOOL isCompactPlaylist(UIViewController *vc, UIView *page, BOOL *outExplicitArtless) {
+// Returns: 1 = compact (model or short artless PL.Header), 0 = media (model or tall/artwork PL.Header),
+// -1 = undecided (view model not attached yet and PL.Header not laid out yet).
+static NSInteger playlistCompactState(UIViewController *vc, UIView *page, BOOL *outExplicitArtless) {
     NSInteger state = compactStateFromModel(vc);
     if (outExplicitArtless) *outExplicitArtless = (state == 1);
-    if (state >= 0) return state == 1;
-    // View model not attached yet: fall back only if PL.Header is already laid out short with no artwork view.
+    if (state >= 0) return state;
     for (UIView *sub in page.subviews) {
-        if ([sub.accessibilityIdentifier isEqualToString:@"PL.Header"] &&
-            sub.bounds.size.height > 1 && sub.bounds.size.height < 320 &&
-            !SGRFindByIdentifier(sub, @"Components.Header.UI.ArtworkImage", NULL)) {
-            return YES;
+        if (![sub.accessibilityIdentifier isEqualToString:@"PL.Header"]) continue;
+        if (sub.bounds.size.height <= 1) return -1;
+        if (sub.bounds.size.height < 320 && !SGRFindByIdentifier(sub, @"Components.Header.UI.ArtworkImage", NULL)) {
+            return 1;
         }
+        return 0;
     }
-    return NO;
+    return -1;
+}
+
+static NSString *playlistSkeletonKey(UIView *view, CGSize size, BOOL compact) {
+    CGFloat safeTop = SGRSkeletonSafeTop(view);
+    BOOL fullBleed = SGRFullBleedCovers();
+    BOOL curationVisible = !compact && SGBelowiOS26();
+    return [NSString stringWithFormat:@"playlist %.0fx%.0f s%.0f c%d fb%d cur%d",
+            size.width, size.height, safeTop, compact, fullBleed, curationVisible];
+}
+
+static void drawPlaylistSkeletonInto(SGRSkeleton *skeleton, UIView *view, BOOL compact) {
+    CGFloat safeTop = SGRSkeletonSafeTop(view);
+    BOOL fullBleed = SGRFullBleedCovers();
+    BOOL curationVisible = !compact && SGBelowiOS26();
+    CGFloat width = skeleton.bounds.size.width;
+    CGFloat headerH = compact ? 0 : round(safeTop + width + 62);
+    CGFloat rowsTop = 0;
+    [skeleton drawHeader:compact ? SGRSkeletonHeaderCompact : SGRSkeletonHeaderMedia
+                 safeTop:safeTop
+            headerHeight:headerH
+               fullBleed:fullBleed
+              artistLogo:NO
+               showsTabs:NO
+               rowsStart:&rowsTop];
+    if (curationVisible) rowsTop += 52;
+    [skeleton addRowsFromY:rowsTop
+                 rowHeight:64
+                 thumbSize:48
+               thumbRadius:SGRRadiusThumb
+             leadingNumber:NO
+                  twoLines:YES];
+}
+
+// -1 = not a playlist page, 0 = media playlist, 1 = compact coverless playlist.
+static NSInteger playlistKindForURI(NSString *uri) {
+    if (!uri.length) return -1;
+    if ([uri isEqualToString:@"spotify:collection:tracks"] ||
+        [uri isEqualToString:@"spotify:collection:your-episodes"]) {
+        return 1;
+    }
+    NSArray<NSString *> *parts = [uri componentsSeparatedByString:@":"];
+    if (parts.count == 3 && [parts[0] isEqualToString:@"spotify"] && [parts[1] isEqualToString:@"playlist"] && parts[2].length) {
+        return 0;
+    }
+    if (parts.count == 5 && [parts[0] isEqualToString:@"spotify"] && [parts[1] isEqualToString:@"user"] &&
+        parts[2].length && [parts[3] isEqualToString:@"playlist"] && parts[4].length) {
+        return 0;
+    }
+    if (parts.count == 4 && [parts[0] isEqualToString:@"spotify"] && [parts[1] isEqualToString:@"collection"] &&
+        [parts[2] isEqualToString:@"artist"] && parts[3].length) {
+        return 1;
+    }
+    if (parts.count == 4 && [parts[0] isEqualToString:@"spotify"] && [parts[1] isEqualToString:@"user"] &&
+        parts[2].length && [parts[3] isEqualToString:@"collection"]) {
+        return 1;
+    }
+    return -1;
 }
 
 static void drawPlaylistSkeleton(SGRArtworkField *field, UIView *page, BOOL compact) {
     if (!field.holding || page.bounds.size.width < 1 || page.bounds.size.height < 1) return;
-    CGFloat safeTop = SGRSkeletonSafeTop(page);
-    BOOL fullBleed = SGRFullBleedCovers();
-    BOOL curationVisible = !compact && SGBelowiOS26();
-    CGFloat headerH = compact ? 0 : round(safeTop + page.bounds.size.width + 62);
-    NSString *key = [NSString stringWithFormat:@"playlist %.0fx%.0f s%.0f c%d fb%d cur%d",
-                     page.bounds.size.width, page.bounds.size.height, safeTop, compact, fullBleed, curationVisible];
+    NSString *key = playlistSkeletonKey(page, page.bounds.size, compact);
     [field drawSkeletonFor:key draw:^(SGRSkeleton *skeleton) {
-        CGFloat rowsTop = 0;
-        [skeleton drawHeader:compact ? SGRSkeletonHeaderCompact : SGRSkeletonHeaderMedia
-                     safeTop:safeTop
-                headerHeight:headerH
-                   fullBleed:fullBleed
-                  artistLogo:NO
-                   showsTabs:NO
-                   rowsStart:&rowsTop];
-        if (curationVisible) rowsTop += 52;
-        [skeleton addRowsFromY:rowsTop
-                     rowHeight:64
-                     thumbSize:48
-                   thumbRadius:SGRRadiusThumb
-                 leadingNumber:NO
-                      twoLines:YES];
+        drawPlaylistSkeletonInto(skeleton, page, compact);
     }];
 }
 
@@ -167,9 +207,11 @@ static void drawPlaylistSkeleton(SGRArtworkField *field, UIView *page, BOOL comp
     SGRArtworkField *field = putFieldUnder(page);
     [field holdPage:page list:list];
     BOOL explicitArtless = NO;
-    BOOL compact = isCompactPlaylist((UIViewController *)self, page, &explicitArtless);
+    NSInteger compactState = playlistCompactState((UIViewController *)self, page, &explicitArtless);
     if (explicitArtless) [field showPage];
-    drawPlaylistSkeleton(field, page, compact);
+    if (compactState >= 0 || !SGRFieldHasSkeleton(field)) {
+        drawPlaylistSkeleton(field, page, compactState == 1);
+    }
 }
 
 // The page the repaint hook keeps clear is the one on screen; another playlist pushed over this one sets
@@ -254,6 +296,17 @@ static void drawPlaylistSkeleton(SGRArtworkField *field, UIView *page, BOOL comp
         ? @"_TtC35ListUXPlatform_FreeTierPlaylistImpl25FTPPlaylistCollectionView"
         : @"_TtC35ListUXPlatform_FreeTierPlaylistImpl32FTPTouchCancellingCollectionView";
     %init(SGRPlaylistList = NSClassFromString(list));
+    SGRRegisterPushSkeleton(^BOOL(UIViewController *page, NSString *uri, CGRect fallbackBounds) {
+        NSInteger kind = playlistKindForURI(uri);
+        if (kind < 0) return NO;
+        UIView *hostView = page.view;
+        if (!hostView) return NO;
+        BOOL compact = (kind == 1);
+        SGRFieldMountHostSkeleton(hostView, fallbackBounds,
+                                  ^NSString *(UIView *host, CGSize size) { return playlistSkeletonKey(host, size, compact); },
+                                  ^(SGRSkeleton *skeleton, UIView *host) { drawPlaylistSkeletonInto(skeleton, host, compact); });
+        return YES;
+    });
     SGRequireClasses(@[
         @"_TtC35ListUXPlatform_FreeTierPlaylistImpl17FTPViewController",
         list,

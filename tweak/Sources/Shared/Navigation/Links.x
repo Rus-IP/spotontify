@@ -3,9 +3,35 @@
 #import "Core/SGCore.h"
 #import "Headers/SPTLinkDispatcherImplementation.h"
 #import "Links.h"
+#import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
+#import <os/lock.h>
 
 static __weak SPTLinkDispatcherImplementation *sg_linkDispatcher;
+static os_unfair_lock sg_recentLock = OS_UNFAIR_LOCK_INIT;
+static NSString *sg_recentURI;
+static CFTimeInterval sg_recentURIAt = -1;
+
+static void noteNavigatedURI(NSURL *uri) {
+    NSString *text = [uri.absoluteString copy];
+    if (!text.length) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    os_unfair_lock_lock(&sg_recentLock);
+    sg_recentURI = text;
+    sg_recentURIAt = now;
+    os_unfair_lock_unlock(&sg_recentLock);
+}
+
+NSString *SGConsumeRecentNavigatedURI(CFTimeInterval maxAge) {
+    os_unfair_lock_lock(&sg_recentLock);
+    NSString *uri = sg_recentURI;
+    CFTimeInterval at = sg_recentURIAt;
+    sg_recentURI = nil;
+    sg_recentURIAt = -1;
+    os_unfair_lock_unlock(&sg_recentLock);
+    if (!uri.length || at < 0 || CACurrentMediaTime() - at > maxAge) return nil;
+    return uri;
+}
 
 id SGLinkDispatcher(void) {
     return sg_linkDispatcher;
@@ -296,14 +322,18 @@ NSURL *SGSpotifyURIFromText(NSString *text) {
     sg_linkDispatcher = (SPTLinkDispatcherImplementation *)self;
     NSURL *rewritten = rewrittenURI(uri.absoluteString);
     if (rewritten) SGLog(@"links: navigateToURI rewriting %@ -> %@", uri, rewritten);
-    %orig(rewritten ?: uri, options, reason, completionHandler, resultHandler);
+    NSURL *target = rewritten ?: uri;
+    noteNavigatedURI(target);
+    %orig(target, options, reason, completionHandler, resultHandler);
 }
 
 - (BOOL)navigateToInternalURI:(NSURL *)uri options:(long long)options reason:(id)reason resultHandler:(id)resultHandler {
     sg_linkDispatcher = (SPTLinkDispatcherImplementation *)self;
     NSURL *rewritten = rewrittenURI(uri.absoluteString);
     if (rewritten) SGLog(@"links: navigateToInternalURI rewriting %@ -> %@", uri, rewritten);
-    return %orig(rewritten ?: uri, options, reason, resultHandler);
+    NSURL *target = rewritten ?: uri;
+    noteNavigatedURI(target);
+    return %orig(target, options, reason, resultHandler);
 }
 
 - (void)URISchemeDispatcher:(id)dispatcher showInvalidSpotifyLinkMessageForURI:(NSURL *)uri {

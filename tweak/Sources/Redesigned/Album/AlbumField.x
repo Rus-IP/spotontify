@@ -147,31 +147,49 @@ void SGRAlbumHoldPage(UIView *page, UIView *header, void (^tick)(void)) {
 
 // The skeleton of an album page, drawn once from the page's size and active mod settings (full-bleed vs square
 // cover, track numbers, hidden repeated track artists) so it stands still from frame 0 until the 1-frame swap.
-void SGRAlbumDrawSkeleton(UIView *page) {
-    SGRArtworkField *field = fieldOn(page);
-    if (!field.holding || page.bounds.size.width < 1 || page.bounds.size.height < 1) return;
-    CGFloat safeTop = SGRSkeletonSafeTop(page);
+static NSString *albumSkeletonKey(UIView *view, CGSize size) {
+    CGFloat safeTop = SGRSkeletonSafeTop(view);
+    BOOL fullBleed = SGRFullBleedCovers();
+    BOOL numbers = SGEnabled(SGRKeyAlbumTrackNumbers);
+    BOOL hideArtists = SGEnabled(SGRKeyAlbumHideTrackArtists);
+    return [NSString stringWithFormat:@"album %.0fx%.0f s%.0f fb%d n%d h%d",
+            size.width, size.height, safeTop, fullBleed, numbers, hideArtists];
+}
+
+static void drawAlbumSkeletonInto(SGRSkeleton *skeleton, UIView *view) {
+    CGFloat safeTop = SGRSkeletonSafeTop(view);
     BOOL fullBleed = SGRFullBleedCovers();
     BOOL numbers = SGEnabled(SGRKeyAlbumTrackNumbers);
     BOOL hideArtists = SGEnabled(SGRKeyAlbumHideTrackArtists);
     CGFloat rowHeight = hideArtists ? 52 : 56;
-    NSString *key = [NSString stringWithFormat:@"album %.0fx%.0f s%.0f fb%d n%d h%d",
-                     page.bounds.size.width, page.bounds.size.height, safeTop, fullBleed, numbers, hideArtists];
+    CGFloat rowsTop = 0;
+    [skeleton drawHeader:SGRSkeletonHeaderMedia
+                 safeTop:safeTop
+            headerHeight:0
+               fullBleed:fullBleed
+              artistLogo:NO
+               showsTabs:NO
+               rowsStart:&rowsTop];
+    [skeleton addRowsFromY:rowsTop
+                 rowHeight:rowHeight
+                 thumbSize:0
+               thumbRadius:0
+             leadingNumber:numbers
+                  twoLines:!hideArtists];
+}
+
+static BOOL isAlbumPageURI(NSString *uri) {
+    static NSString *const prefix = @"spotify:album:";
+    if (![uri hasPrefix:prefix] || uri.length <= prefix.length) return NO;
+    return [[uri substringFromIndex:prefix.length] rangeOfString:@":"].location == NSNotFound;
+}
+
+void SGRAlbumDrawSkeleton(UIView *page) {
+    SGRArtworkField *field = fieldOn(page);
+    if (!field.holding || page.bounds.size.width < 1 || page.bounds.size.height < 1) return;
+    NSString *key = albumSkeletonKey(page, page.bounds.size);
     [field drawSkeletonFor:key draw:^(SGRSkeleton *skeleton) {
-        CGFloat rowsTop = 0;
-        [skeleton drawHeader:SGRSkeletonHeaderMedia
-                     safeTop:safeTop
-                headerHeight:0
-                   fullBleed:fullBleed
-                  artistLogo:NO
-                   showsTabs:NO
-                   rowsStart:&rowsTop];
-        [skeleton addRowsFromY:rowsTop
-                     rowHeight:rowHeight
-                     thumbSize:0
-                   thumbRadius:0
-                 leadingNumber:numbers
-                      twoLines:!hideArtists];
+        drawAlbumSkeletonInto(skeleton, page);
     }];
 }
 
@@ -198,6 +216,11 @@ static SGRArtworkField *fieldIn(UIView *page) {
     if (field.superview != page) [page insertSubview:field atIndex:0];
     else if (page.subviews.firstObject != field) [page sendSubviewToBack:field];
     if (!CGRectEqualToRect(field.frame, page.bounds)) field.frame = page.bounds;
+    // Adopt a frame-0 push skeleton mounted on the hosting controller as soon as the album view appears,
+    // before CreativeWorkHeader lays out, while keeping Podcast Episode pages (no push skeleton) unheld.
+    if (!field.holding && SGRFieldHasPendingHostSkeleton(page)) {
+        [field holdPage:page list:listIn(page)];
+    }
     SGRAlbumClearNavigationBar(page);
 }
 %end
@@ -396,6 +419,15 @@ void SGRAlbumClearNavigationBar(UIView *page) {
     });
     if (!SGRedesignedUI()) return;
     %init;
+    SGRRegisterPushSkeleton(^BOOL(UIViewController *page, NSString *uri, CGRect fallbackBounds) {
+        if (!isAlbumPageURI(uri)) return NO;
+        UIView *hostView = page.view;
+        if (!hostView) return NO;
+        SGRFieldMountHostSkeleton(hostView, fallbackBounds,
+                                  ^NSString *(UIView *host, CGSize size) { return albumSkeletonKey(host, size); },
+                                  ^(SGRSkeleton *skeleton, UIView *host) { drawAlbumSkeletonInto(skeleton, host); });
+        return YES;
+    });
     sg_filterHeaders = [NSHashTable weakObjectsHashTable];
     [NSNotificationCenter.defaultCenter addObserverForName:SGRFieldColorChangedNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
         // Every field posts, the player's too: only the headers on the field that changed are painted.

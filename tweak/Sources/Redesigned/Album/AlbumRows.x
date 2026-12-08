@@ -48,7 +48,7 @@ static const CGFloat kBadgeGap = 4;
 static const CGFloat kNumberGap = 12;
 
 static char kRowKey, kSubtitleKey, kLineKey, kTitleKey, kBadgeKey, kArtistKey, kChangeKey, kRowSizeKey;
-static char kNumberKey, kTextKey, kTitleViewKey, kBreaksKey, kHeadingKey;
+static char kNumberKey, kTextKey, kTitleViewKey, kBreaksKey, kHeadingKey, kIndicatorKey, kTitleIndicatorStateKey;
 
 static void clearSurface(UIView *view) {
     UIColor *color = view.backgroundColor;
@@ -80,7 +80,7 @@ static void applyHairline(UIView *row, CGFloat inset) {
 
 // What a row's credit change touched, and what each was before, to be put back.
 @interface SGRCreditChange : NSObject
-@property (nonatomic, weak) UIView *subtitle, *badge;
+@property (nonatomic, weak) UIView *subtitle, *badge, *indicator;
 @property (nonatomic, weak) UILabel *title;
 @property (nonatomic) CGFloat subtitleAlpha, badgeAlpha;
 @property (nonatomic) CGRect titleFrame, narrowFrame;
@@ -132,6 +132,8 @@ static BOOL restoreCredit(UIView *cell) {
     // a pass of Spotify's since may have put its own there.
     UILabel *title = change.title;
     if (title && CGAffineTransformEqualToTransform(title.transform, change.shift)) title.transform = CGAffineTransformIdentity;
+    UIView *indicator = change.indicator;
+    if (indicator && CGAffineTransformEqualToTransform(indicator.transform, change.shift)) indicator.transform = CGAffineTransformIdentity;
     if (title && !CGRectIsNull(change.narrowFrame) && CGRectEqualToRect(title.frame, change.narrowFrame)) title.frame = change.titleFrame;
     if (change.subtitle.alpha == 0) change.subtitle.alpha = change.subtitleAlpha;
     if (change.badge.alpha == 0) change.badge.alpha = change.badgeAlpha;
@@ -180,12 +182,18 @@ static void applyCredit(UIView *cell, UIView *row, UIView *page, CGFloat inset) 
     // The content's own pass first: a new row has no size in its text before it.
     [((UICollectionViewCell *)cell).contentView layoutIfNeeded];
     BOOL own;
-    UILabel *title = onlyLabel(titleViewOf(row, &own));
+    UIView *titleView = titleViewOf(row, &own);
+    UILabel *title = onlyLabel(titleView);
     UIView *subtitle = subtitleViewOf(row, own);
     UILabel *artist = onlyLabel(subtitle);
     if (!title || !artist || !SGRCreditRepeatsAlbum(album, artist.text, title.text)) return;
     // Mid animation the title's frame is not where it is going.
     if (!CGAffineTransformIsIdentity(title.transform) || title.layer.animationKeys.count) return;
+    UIView *indicator = titleView ? SGRFindByIdentifier(titleView, @"Components.UI.PlayIndicator", &kIndicatorKey) : nil;
+    if (!indicator) {
+        UIView *candidate = SGRFindByIdentifier(row, @"Components.UI.PlayIndicator", &kIndicatorKey);
+        if (candidate && (!subtitle || ![candidate isDescendantOfView:subtitle])) indicator = candidate;
+    }
 
     // Tree of 9.1.90's album page: the badge is a view of the class …BadgesView.ExplicitBadge beside the artists.
     UIView *badge = own ? SGFindRemembered(row, &kBadgeKey, ^BOOL(UIView *v) { return SGClassNamed(v.class, @"ExplicitBadge"); })
@@ -224,6 +232,11 @@ static void applyCredit(UIView *cell, UIView *row, UIView *page, CGFloat inset) 
     CGFloat dy = round((CGRectGetMidY(row.bounds) - centre.y) * scale) / scale;
     change.shift = CGAffineTransformMakeTranslation(0, dy);
     title.transform = change.shift;
+    // Keep the inline playing equalizer aligned with the shifted title label inside RetrievalRowElementUI.TitleView.
+    if (indicator && CGAffineTransformIsIdentity(indicator.transform)) {
+        indicator.transform = change.shift;
+        change.indicator = indicator;
+    }
 
     if (badge) {
         UIImageView *drawn = [[UIImageView alloc] initWithImage:pictureOf(badge)];
@@ -445,6 +458,32 @@ static void rowResized(UIView *row) {
     }
 }
 
+// Playback moving onto or off a visible album row inserts/removes Components.UI.PlayIndicator inside
+// RetrievalRowElementUI.TitleView without always relayouting the enclosing CollectionViewCell. Re-trigger
+// cell layout once when the indicator appears, disappears, or loses the title's vertical shift.
+static void titleViewLaidOut(UIView *titleView) {
+    UIView *cell = nil;
+    for (UIView *v = titleView.superview; v; v = v.superview) {
+        if ([v isKindOfClass:%c(_TtC12Element_List18CollectionViewCell)]) {
+            cell = v;
+            break;
+        }
+    }
+    if (!cell || !SGRAlbumPageOf(cell)) return;
+    UIView *indicator = SGRFindByIdentifier(titleView, @"Components.UI.PlayIndicator", &kIndicatorKey);
+    BOOL visible = indicator && !indicator.hidden && indicator.alpha > 0.01;
+    NSNumber *prev = objc_getAssociatedObject(titleView, &kTitleIndicatorStateKey);
+    BOOL toggled = prev && prev.boolValue != visible;
+    if (!prev || prev.boolValue != visible) {
+        objc_setAssociatedObject(titleView, &kTitleIndicatorStateKey, @(visible), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    SGRCreditChange *change = objc_getAssociatedObject(cell, &kChangeKey);
+    BOOL unshifted = change && indicator &&
+                     CGAffineTransformIsIdentity(indicator.transform) &&
+                     !CGAffineTransformIsIdentity(change.shift);
+    if (toggled || unshifted) [cell setNeedsLayout];
+}
+
 #pragma mark - the cells
 
 // Which cells of Element_List belong to an album's track list, answered once per content class: the same
@@ -491,4 +530,6 @@ static BOOL isTrackContent(UIView *content) {
     %init;
     SGRequireClasses(@[@"_TtC12Element_List18CollectionViewCell"]);
     SGRPassView(NSClassFromString(@"_TtCE16Encore_LayoutKitO16EncoreFoundation6Encore7ListRow"), ^(UIView *v) { rowResized(v); });
+    Class titleViewClass = NSClassFromString(@"_TtCC36CreativeWorkPlatform_RetrievalRowKit21RetrievalRowElementUI9TitleView");
+    if (titleViewClass) SGRPassView(titleViewClass, ^(UIView *v) { titleViewLaidOut(v); });
 }

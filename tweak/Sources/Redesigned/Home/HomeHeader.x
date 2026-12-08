@@ -2,7 +2,7 @@
 // a large title takes their place at the leading edge; the avatar that opens the side drawer moves to the
 // trailing edge; the scrim Spotify lays behind the header goes too, the soft scroll edge (Kit/SGREdgeEffect.x)
 // being what keeps the page scrolling under it soft; the title itself scrolls away (followScroll), or stays
-// with the feed's hard edge under it (keepTitle).
+// with the soft top edge and a smooth dark band under it (keepTitle).
 //
 // Tree (trees/clean/home/10.txt:3018-3051): FunkisViewController's view holds a 402x112 UIView around
 // Reprise_LiquidGlassKit LiquidGlass.GradientView (the scrim) and, at {0, 62}, an
@@ -312,6 +312,10 @@ static void spin(CALayer *layer, CFTimeInterval period) {
 }
 @end
 
+@class SGRHomeTintView;
+static __weak UIScrollView *sg_feed;
+static void positionTint(SGRHomeTintView *tint, UIView *page, UIScrollView *feed);
+
 // Taken off its page with nothing laying the header out again, the page stayed black (mark 19, 4 Dec 2026: back on
 // Home after a filter, HomePageView without it). Off the page while the page is still on screen, it goes back under
 // everything on the next turn of the run loop; the first few times are logged with who took it off.
@@ -337,8 +341,19 @@ static void spin(CALayer *layer, CFTimeInterval period) {
         UIView *page = tint.page;
         if (!tint || tint.superview || !page.window) return;
         [page insertSubview:tint atIndex:0];
+        if (sg_feed && [sg_feed isDescendantOfView:page]) positionTint(tint, page, sg_feed);
         SGLog(@"[diag:home-tint] put back on the page");
     });
+}
+@end
+
+// Soft dark gradient behind the kept title row (SGRKeyHomeKeepTitle), fading out well below the pills with no
+// hard edge or hairline. Invisible at rest and faded in over the first 24pt of scroll alongside UIKit's soft top edge.
+@interface SGRHomeHeaderBandView : UIView
+@end
+@implementation SGRHomeHeaderBandView
++ (Class)layerClass {
+    return CAGradientLayer.class;
 }
 @end
 static NSString *sg_tabName;
@@ -983,8 +998,12 @@ static CGFloat layoutPill(UIView *header, UIStackView *stack, UIView *face, CGFl
 #pragma mark - the page's color
 
 static __weak SGRHomeTintView *sg_tintView;
-// The playing song's cover behind the title instead of the first card's (SGRKeyHomePlayingColour), read at launch; only with the Home look.
+// The playing song's cover behind the title instead of the first card's (SGRKeyHomePlayingColour), updated live on
+// defaults change; only with the Home look.
 static BOOL sg_followsPlayer;
+static BOOL followsPlayer(void) {
+    return SGRHomeLook() && SGHidden(SGRKeyHomePlayingColour);
+}
 static char kFridayImageKey, kFridayColorKey, kMusicCardImageKey, kMusicCardColorKey;
 static char kHomeFridayCoverProbeKey;
 
@@ -1343,39 +1362,75 @@ static void probeLegacyFridayContent(UIView *page) {
     }
 }
 
+// The tint sits at the top of the feed (0..kTintHeight at rest), stretches downward on rubber-band overscroll so
+// no black gap opens above it, and scrolls up off the screen into black as the feed moves down. Clamped past
+// kTintHeight so deep scrolls do no work and returning to the top brings the tint right back without losing color.
+static void positionTint(SGRHomeTintView *tint, UIView *page, UIScrollView *feed) {
+    if (!tint || !page) return;
+    CGFloat width = page.bounds.size.width;
+    CGFloat scrolled = feed ? (feed.contentOffset.y + feed.adjustedContentInset.top) : 0;
+    CGRect frame;
+    if (scrolled < 0) {
+        frame = CGRectMake(0, 0, width, kTintHeight - scrolled);
+    } else {
+        CGFloat shift = MIN(scrolled, kTintHeight);
+        frame = CGRectMake(0, -shift, width, kTintHeight);
+    }
+    if (!CGRectEqualToRect(tint.frame, frame)) tint.frame = frame;
+    BOOL offscreen = scrolled >= kTintHeight;
+    if (tint.hidden != offscreen) tint.hidden = offscreen;
+}
+
+static void scrollTint(UIScrollView *feed) {
+    if (!feed) return;
+    UIView *page = feed.superview;
+    SGRHomeTintView *tint = page ? objc_getAssociatedObject(page, &kTintKey) : nil;
+    if (!tint && sg_tintView && sg_tintView.superview && [feed isDescendantOfView:sg_tintView.superview]) {
+        page = sg_tintView.superview;
+        tint = sg_tintView;
+    }
+    if (tint && tint.superview == page) positionTint(tint, page, feed);
+}
+
 // The gradient at the back of the page's view (HomePageView, which holds the feed), the feed's own black cleared so
 // it shows through behind the title and the first shelf; the shelves clear theirs (HomeSections.x).
 static void layoutTint(UIView *view) {
     BOOL legacy = legacyFridayEvidence();
-    __block UIView *page = legacy ? nil : sg_tintView.superview;
-    // A Music/Home filter transition can replace HomePageView without laying
-    // out the retained Funkis controller again. Never choose the last tint's
-    // old superview before resolving the page currently attached to `view`.
-    if (legacy) page = homePageNear(view, 10);
+    __block UIView *page = nil;
+    // Prefer the page holding the active feed, then the current tint's page only if it is still attached to `view`.
+    // A filter transition can replace HomePageView without laying out FunkisViewController again.
+    if (!legacy && sg_feed && [sg_feed isDescendantOfView:view] && sg_feed.window == view.window &&
+        [sg_feed.superview.accessibilityIdentifier hasPrefix:@"HomePageView"]) {
+        page = sg_feed.superview;
+    }
+    if (!page && !legacy && sg_tintView.superview && [sg_tintView.superview isDescendantOfView:view] &&
+        sg_tintView.superview.window == view.window) {
+        page = sg_tintView.superview;
+    }
+    if (!page) page = homePageNear(view, 10);
     if (!page) SGForEachView(view, ^(UIView *v) {
         if (!page && [v.accessibilityIdentifier hasPrefix:legacy ? @"HomePageView-" : @"HomePageView"] && (!legacy || v.window)) page = v;
     });
-    if (!page && sg_tintView.superview && [sg_tintView.superview isDescendantOfView:view]
-        && sg_tintView.superview.window == view.window) page = sg_tintView.superview;
     if (!page) return;
     if (legacy) probeLegacyFridayContent(page);
     SGRHomeTintView *tint = objc_getAssociatedObject(page, &kTintKey);
-    if (!tint) {
+    BOOL fresh = !tint;
+    if (fresh) {
         tint = [SGRHomeTintView new];
         tint.userInteractionEnabled = NO;
         objc_setAssociatedObject(page, &kTintKey, tint, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (!legacy) { sg_tintView = tint; paintTint(tint, NO); }
     }
-    if (legacy) sg_tintView = tint;
+    BOOL switched = sg_tintView != tint;
+    sg_tintView = tint;
     tint.page = page;
     if (tint.superview != page) [page insertSubview:tint atIndex:0];
-    if (legacy) paintTint(tint, NO);
-    CGRect frame = CGRectMake(0, 0, page.bounds.size.width, kTintHeight);
-    if (!CGRectEqualToRect(tint.frame, frame)) tint.frame = frame;
+    if (legacy || fresh || switched) paintTint(tint, NO);
+    UIScrollView *feed = nil;
     BOOL bannerVisible = NO;
     __block UIImage *musicCover = nil;
     for (UIView *sub in page.subviews) {
         if (![sub isKindOfClass:UICollectionView.class]) continue;
+        if (!feed) feed = (UIScrollView *)sub;
         if (![sub.backgroundColor isEqual:UIColor.clearColor]) sub.backgroundColor = UIColor.clearColor;
         if (!legacy) continue;
         UICollectionView *collection = (UICollectionView *)sub;
@@ -1447,6 +1502,8 @@ static void layoutTint(UIView *view) {
         }
         paintTint(tint, YES);
     }
+    if (!feed && sg_feed && [sg_feed isDescendantOfView:page]) feed = sg_feed;
+    positionTint(tint, page, feed);
 }
 
 static BOOL findHeader(UIView *view) {
@@ -1468,7 +1525,8 @@ static BOOL findHeader(UIView *view) {
 
 // The title row scrolls away with the page, as the Music app's large title and avatar do: the title, the glass pill
 // and Spotify's avatar rise with what is under them and fade over the title's height, so the page never passes
-// under them. Kept in place instead (keepTitle), the page passes under them over a hard edge.
+// under them. Kept in place instead (keepTitle), the page passes under them over UIKit's soft top edge and a smooth
+// dark gradient band.
 static __weak UIView *sg_face;
 static void rise(UIView *part, CGAffineTransform transform, CGFloat alpha) {
     if (!CGAffineTransformEqualToTransform(part.transform, transform)) part.transform = transform;
@@ -1511,8 +1569,7 @@ static void gateTopEdge(UIScrollView *feed) {
             static NSUInteger logged;
             if (logged++ < 6) SGLog(@"[diag:home-top-blur] top edge %@ at %.1f", on ? @"on" : @"off", scrolled);
         }
-        // Again whenever the band's line has moved since it was last told: a launch showed 117 and a later one the line
-        // at 97 with nothing said (A7, 5 Dec, mark 7).
+        // Log the effective top edge style and band bounds once when it turns on or moves.
         static CGFloat edgeTop = -1;
         static NSUInteger edgeLogs;
         if (on && fabs(feed.safeAreaInsets.top - edgeTop) > 0.5 && edgeLogs < 6) {
@@ -1542,9 +1599,10 @@ static void watchJump(UIScrollView *feed) {
 }
 
 static void followScroll(UIScrollView *scroll) {
-    gateTopEdge(scroll);
-    watchJump(scroll);
     insetFeed(scroll);
+    gateTopEdge(scroll);
+    scrollTint(scroll);
+    watchJump(scroll);
     UILabel *title = sg_header ? objc_getAssociatedObject(sg_header, &kTitleKey) : nil;
     if (!title || !scroll) return;
     CGFloat scrolled = MAX(0, scroll.contentOffset.y + scroll.adjustedContentInset.top), faded = MAX(1, title.bounds.size.height);
@@ -1580,9 +1638,9 @@ static void followScroll(UIScrollView *scroll) {
 
 // The feed: the page's outermost scroll view taller than the pills, found once. Not the tallest: a shelf can grow taller
 // than the page, and a shelf's offset never moves the title. Followed by an observer that lives as long as it does.
-static char kFollowerKey, kEdgeKey, kEdgeBelowKey;
-static const CGFloat kEdgeBelow = 20;
-static __weak UIScrollView *sg_feed;
+static char kFollowerKey, kHeaderBandKey;
+static const CGFloat kBandBelow = 28, kBandFadeSpan = 24;
+static __weak SGRHomeHeaderBandView *sg_headerBand;
 static void insetFeed(UIScrollView *feed);
 static __weak UIView *sg_pageView;
 
@@ -1643,9 +1701,12 @@ void SGRHomeFridayHeadingChanged(UIView *heading) {
         objc_setAssociatedObject(heading, &kFridayEventHeadingKey, nmf ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-// Kept in place (SGRKeyHomeKeepTitle), the row stays and no observer is added: the header instead shapes the feed's
-// top edge effect, hard rather than the redesign's soft one (too faint under a large title, as Apple's guidelines
-// say of text outside glass), which then darkens the page under the title and the pill as under a navigation bar.
+// Kept in place (SGRKeyHomeKeepTitle), the row stays and no header-rise observer is added. UIKit's hard top edge
+// ignored both UIScrollEdgeElementContainerInteraction and EvoLoadableResourceViewController.additionalSafeAreaInsets
+// and drew a sharp 0.33pt hairline at 97pt (3pt below the pills: marks 55, 60-63, 72-73, 185837 mark-1). Instead we
+// keep UIKit's soft top edge (SGREdgeEffect.x, no hairline) and lay a smooth dark gradient band behind HomeHeaderElement
+// reaching kBandBelow past it, faded in from 0 over the first kBandFadeSpan of scroll so the title stays legible over
+// bright covers with no sharp cutoff anywhere.
 static BOOL keepTitle(void) {
     static int state = -1;
     // Below iOS 26 there is no edge effect to put under it, and the scrim is gone: the title scrolls away there.
@@ -1653,69 +1714,84 @@ static BOOL keepTitle(void) {
     return state == 1;
 }
 
-// [diag:home-top-blur] Where the band ends, when it shows and whenever that has moved since: UIKit draws the hard edge to the feed's
-// safe-area top (marks 72-73: blur layers 428x97 and the hairline at 96.67 with a safe area of 97), so the line reads
-// the safe area, the inset and the page's extra safe area that put the band 20pt under the pills (bandRoom).
 static void logEdge(UIScrollView *feed) {
-    UIViewController *owner = nil;
-    for (UIResponder *r = feed.nextResponder; r && !owner; r = r.nextResponder)
-        if ([r isKindOfClass:UIViewController.class]) owner = (UIViewController *)r;
-    SGLog(@"[diag:home-top-blur] band ends at %.1f (title kept %d): feed safe %@ inset %@ adjusted %@, page %@ additional safe %@",
-          feed.safeAreaInsets.top, keepTitle(), NSStringFromUIEdgeInsets(feed.safeAreaInsets), NSStringFromUIEdgeInsets(feed.contentInset),
-          NSStringFromUIEdgeInsets(feed.adjustedContentInset), owner ? NSStringFromClass(owner.class) : @"none",
-          owner ? NSStringFromUIEdgeInsets(owner.additionalSafeAreaInsets) : @"-");
+    NSString *style = @"n/a";
+    if (@available(iOS 26.0, *)) {
+        UIScrollEdgeEffectStyle *s = feed.topEdgeEffect.style;
+        style = [s isEqual:UIScrollEdgeEffectStyle.hardStyle] ? @"hard"
+              : [s isEqual:UIScrollEdgeEffectStyle.softStyle] ? @"soft" : @"auto";
+    }
+    UIWindow *window = feed.window;
+    CGRect bandFrame = (sg_headerBand && window) ? SGFrameIn(sg_headerBand, window) : CGRectZero;
+    SGLog(@"[diag:home-top-blur] style %@ (title kept %d): feed safe %@ inset %@ adjusted %@, band %@ alpha %.2f",
+          style, keepTitle(), NSStringFromUIEdgeInsets(feed.safeAreaInsets), NSStringFromUIEdgeInsets(feed.contentInset),
+          NSStringFromUIEdgeInsets(feed.adjustedContentInset), NSStringFromCGRect(bandFrame), sg_headerBand ? sg_headerBand.alpha : 0.0);
 }
 
-static void shapeEdge(UIScrollView *feed) {
-    SGRHardTopEdge(feed);
-    if (@available(iOS 26.0, *)) {
-        UIView *header = sg_header;
-        if (!header) return;
-        // The header ends right under the title and the pill, so the band did too, cut off close under "Home"
-        // (mark 20). A clear view of the header's, its size and kEdgeBelow more, at the back, is the one container:
-        // with the header one as well, the band still ended at the header's foot, 3pt under the pills, and the
-        // 20pt more never showed (mark 27's tree: header to 97, edge view 137, the band's line at 97). Still at 97 with
-        // this one alone, with a view inside, a faint fill or none at all (marks 60-63): the line is the feed's safe-area
-        // top, which bandRoom moves; the container stays for the glass over the edge.
-        UIScrollEdgeElementContainerInteraction *edge = objc_getAssociatedObject(header, &kEdgeKey);
-        if (edge) {
-            [header removeInteraction:edge];
-            objc_setAssociatedObject(header, &kEdgeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        UIView *below = objc_getAssociatedObject(header, &kEdgeBelowKey);
-        if (!below) {
-            below = [UIView new];
-            below.userInteractionEnabled = NO;
-            below.accessibilityElementsHidden = YES;
-            UIScrollEdgeElementContainerInteraction *more = [UIScrollEdgeElementContainerInteraction new];
-            more.edge = UIRectEdgeTop;
-            [below addInteraction:more];
-            objc_setAssociatedObject(header, &kEdgeBelowKey, below, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        if (below.superview != header) [header insertSubview:below atIndex:0];
-        CGRect frame = header.bounds;
-        frame.size.height = CGRectIsEmpty(frame) ? 0 : frame.size.height + kEdgeBelow;
-        if (!CGRectEqualToRect(below.frame, frame)) below.frame = frame;
-        for (id<UIInteraction> interaction in below.interactions) {
-            if (![interaction isKindOfClass:UIScrollEdgeElementContainerInteraction.class]) continue;
-            UIScrollEdgeElementContainerInteraction *more = (UIScrollEdgeElementContainerInteraction *)interaction;
-            if (more.scrollView != feed) more.scrollView = feed;
-        }
+static void layoutHeaderBand(UIView *element) {
+    if (!keepTitle() || !element || CGRectIsEmpty(element.bounds)) return;
+    UIView *host = element.superview;
+    if (!host || CGRectIsEmpty(host.bounds)) return;
+    SGRHomeHeaderBandView *band = objc_getAssociatedObject(host, &kHeaderBandKey);
+    if (!band) {
+        band = [SGRHomeHeaderBandView new];
+        band.userInteractionEnabled = NO;
+        band.accessibilityElementsHidden = YES;
+        band.alpha = 0;
+        CAGradientLayer *layer = (CAGradientLayer *)band.layer;
+        layer.colors = @[
+            (id)[UIColor colorWithWhite:0 alpha:0.62].CGColor,
+            (id)[UIColor colorWithWhite:0 alpha:0.52].CGColor,
+            (id)[UIColor colorWithWhite:0 alpha:0.30].CGColor,
+            (id)[UIColor colorWithWhite:0 alpha:0.10].CGColor,
+            (id)[UIColor colorWithWhite:0 alpha:0.00].CGColor,
+        ];
+        layer.locations = @[@0.0, @0.55, @0.76, @0.90, @1.0];
+        layer.startPoint = CGPointMake(0.5, 0);
+        layer.endPoint = CGPointMake(0.5, 1);
+        objc_setAssociatedObject(host, &kHeaderBandKey, band, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    sg_headerBand = band;
+    NSUInteger elementIndex = [host.subviews indexOfObjectIdenticalTo:element];
+    NSUInteger bandIndex = [host.subviews indexOfObjectIdenticalTo:band];
+    if (elementIndex != NSNotFound && (band.superview != host || bandIndex == NSNotFound || bandIndex + 1 != elementIndex)) {
+        [host insertSubview:band belowSubview:element];
+    }
+    CGRect frame = CGRectMake(0, 0, host.bounds.size.width, CGRectGetMaxY(element.frame) + kBandBelow);
+    if (!CGRectEqualToRect(band.frame, frame)) band.frame = frame;
+}
+
+static void updateHeaderBand(UIScrollView *feed) {
+    SGRHomeHeaderBandView *band = sg_headerBand;
+    if (!band) return;
+    CGFloat scrolled = feed ? (feed.contentOffset.y + feed.adjustedContentInset.top) : 0;
+    CGFloat alpha = MIN(1.0, MAX(0.0, scrolled / kBandFadeSpan));
+    if (fabs(band.alpha - alpha) > 0.005) band.alpha = alpha;
 }
 
 static void followFeed(UIScrollView *feed) {
     sg_feed = feed;
+    if (SGRHomeLook() && sg_pageView) {
+        UIView *page = feed.superview;
+        if (!page || !objc_getAssociatedObject(page, &kTintKey) || sg_tintView.superview != page) {
+            layoutTint(sg_pageView);
+        }
+    }
     insetFeed(feed);
     if (keepTitle()) {
-        shapeEdge(feed);
+        layoutHeaderBand(sg_header.superview);
         // The edge stays off at rest here as well (mark 17, 4 Dec 2026: with the title kept, nothing gated it).
         static char kGateKey;
         SGRFollowOffset(feed, &kGateKey, ^(UIScrollView *scroll) {
+            insetFeed(scroll);
             gateTopEdge(scroll);
+            updateHeaderBand(scroll);
+            scrollTint(scroll);
             watchJump(scroll);
         });
         gateTopEdge(feed);
+        updateHeaderBand(feed);
+        scrollTint(feed);
         return;
     }
     SGRFollowOffset(feed, &kFollowerKey, ^(UIScrollView *scroll) { followScroll(scroll); });
@@ -1754,46 +1830,6 @@ static const CGFloat kFeedGap = 24;
 // low), so it is worked out again on every pass and every scroll; Spotify's own part is what the inset holds less what
 // was added last, unless Spotify has set the inset again since (it is no longer the value written here): then all of
 // it is Spotify's, as LibraryHeader.x's raiseList reads it.
-// With the title kept, UIKit's hard edge ends at the feed's safe-area top, 97 (the status bar and the header), so the band
-// was cut close under the pills (marks 72-73). The feed's own page (Home's Evo page, under the controller that holds the
-// header, so the header stays put) gets kEdgeBelow more safe area at the top: the line moves to 117, and insetFeed takes
-// the same off the feed's inset, so the content stays at 121. Spotify's own extra safe area is kept under ours, as the
-// inset's is. YES once the page has it.
-static BOOL bandRoom(UIScrollView *feed) {
-    if (!keepTitle()) return NO;
-    // The page found once per feed: this runs on every scroll.
-    static __weak UIScrollView *pageFeed;
-    static __weak UIViewController *evoPage;
-    UIViewController *page = evoPage;
-    if (pageFeed != feed || !page) {
-        page = nil;
-        for (UIResponder *r = feed.nextResponder; r && !page; r = r.nextResponder)
-            if ([r isKindOfClass:UIViewController.class]) page = (UIViewController *)r;
-        if (![NSStringFromClass(page.class) containsString:@"EvoLoadableResourceViewController"]) {
-            static BOOL told;
-            if (!told) SGLog(@"redesign home: the feed's page is %@, the band keeps its height", page ? NSStringFromClass(page.class) : @"none");
-            told = YES;
-            return NO;
-        }
-        pageFeed = feed;
-        evoPage = page;
-    }
-    static char kRoomKey;
-    UIEdgeInsets extra = page.additionalSafeAreaInsets;
-    NSNumber *written = objc_getAssociatedObject(page, &kRoomKey);
-    if (written && fabs(extra.top - written.doubleValue) < 0.5) return YES;
-    // Spotify setting the page's extra safe area again takes ours off: put back, and said in the log, so a page that
-    // keeps resetting it (a write on every pass) shows.
-    if (written) {
-        static NSUInteger resets;
-        if (resets++ < 5) SGLog(@"redesign home: the page's extra safe area was set to %.1f since ours, the band's 20pt go back on", extra.top);
-    }
-    extra.top += kEdgeBelow;
-    objc_setAssociatedObject(page, &kRoomKey, @(extra.top), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    page.additionalSafeAreaInsets = extra;
-    return YES;
-}
-
 static void insetFeed(UIScrollView *feed) {
     if (!feed) return;
     // Below iOS 26 the gap waits for the container's lift (liftFeed), which sets sg_firstTop; on iOS 26 the container
@@ -1808,7 +1844,7 @@ static void insetFeed(UIScrollView *feed) {
     // title row as well (issue #9).
     CGFloat lift = sg_firstTop > 0 ? MAX(0, sg_firstTop - feed.safeAreaInsets.top) : 0;
     BOOL atRest = feed.contentOffset.y <= -feed.adjustedContentInset.top + 1;
-    CGFloat extra = lift + kFeedGap - (bandRoom(feed) ? kEdgeBelow : 0);
+    CGFloat extra = lift + kFeedGap;
     CGFloat added = [objc_getAssociatedObject(feed, &kExtraKey) doubleValue];
     NSNumber *written = objc_getAssociatedObject(feed, &kWrittenKey);
     UIEdgeInsets inset = feed.contentInset;
@@ -2027,6 +2063,10 @@ static void layoutHeader(UIViewController *page) {
         if ([part isKindOfClass:UIView.class] && part.hidden != unsized) part.hidden = unsized;
     }
     follow(view);
+    if (keepTitle()) {
+        layoutHeaderBand(header.superview);
+        updateHeaderBand(sg_feed);
+    }
 
     NSString *shape = headerShape(header, stack, face);
     if (![objc_getAssociatedObject(page, &kSettleShapeKey) isEqualToString:shape]) {
@@ -2211,10 +2251,26 @@ static void refreshWrapped(void) {
 %ctor {
     if (!SGRedesignedUI()) return;
     %init;
-    sg_followsPlayer = SGRHomeLook() && SGHidden(SGRKeyHomePlayingColour);
-    if (sg_followsPlayer) {
-        [NSNotificationCenter.defaultCenter addObserverForName:SGRPlayingColourDidChangeNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
-            if (sg_tintView) paintTint(sg_tintView, YES);
+    sg_followsPlayer = followsPlayer();
+    if (SGRHomeLook()) {
+        [NSNotificationCenter.defaultCenter addObserverForName:SGRPlayingColourDidChangeNotification object:nil queue:nil
+                                                    usingBlock:^(NSNotification *note) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (sg_followsPlayer && sg_tintView) paintTint(sg_tintView, YES);
+            });
+        }];
+        // Heard on the writing thread and handed to main without waiting: a main-queue observer makes every
+        // background defaults write wait for main, which deadlocks launch while main waits on Spotify's CoreThread.
+        [NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification object:nil queue:nil
+                                                    usingBlock:^(NSNotification *note) {
+            SGPrefsChanged();
+            dispatch_async(dispatch_get_main_queue(), ^{
+                BOOL now = followsPlayer();
+                if (now == sg_followsPlayer) return;
+                sg_followsPlayer = now;
+                if (sg_tintView) paintTint(sg_tintView, YES);
+                else if (now) (void)SGRPlayingColour();
+            });
         }];
     }
     SGRequireClasses(@[

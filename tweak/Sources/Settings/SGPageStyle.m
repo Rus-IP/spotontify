@@ -312,14 +312,27 @@ static BOOL isAppPresentationWindow(UIWindow *window) {
 
 UIViewController *SGTopController(void) {
     UIViewController *fallback = nil;
+    BOOL fallbackActive = NO, fallbackNormal = NO;
     UIViewController *keyRoot = nil;
+    BOOL keyActive = NO;
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class]) continue;
         BOOL active = scene.activationState == UISceneActivationStateForegroundActive;
         for (UIWindow *window in ((UIWindowScene *)scene).windows) {
             if (!isAppPresentationWindow(window)) continue;
-            if (window.isKeyWindow && (!keyRoot || active)) keyRoot = window.rootViewController;
-            else if (!fallback || active) fallback = window.rootViewController;
+            if (window.isKeyWindow) {
+                if (!keyRoot || (active && !keyActive)) {
+                    keyRoot = window.rootViewController;
+                    keyActive = active;
+                }
+            } else {
+                BOOL normal = window.windowLevel == UIWindowLevelNormal;
+                if (!fallback || (active && !fallbackActive) || (active == fallbackActive && normal && !fallbackNormal)) {
+                    fallback = window.rootViewController;
+                    fallbackActive = active;
+                    fallbackNormal = normal;
+                }
+            }
         }
     }
     UIViewController *top = keyRoot ?: fallback;

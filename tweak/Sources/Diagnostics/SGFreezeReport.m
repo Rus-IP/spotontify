@@ -15,7 +15,8 @@ static NSString *sg_dir;
 static atomic_uint_fast64_t sg_ping;       // mach time of the ping main has not answered yet, 0 when none
 static atomic_uint_fast64_t sg_answeredAt; // mach time main answered the last ping
 static atomic_bool sg_watching;            // Spotify on screen: pings only then, never for hours of background audio
-static atomic_bool sg_logBusy;             // serializes OSLogStore reads across freeze and leaving logs
+static atomic_bool sg_freezeLogPending;    // coalesces freeze log reads without dropping them for leaving logs
+static atomic_bool sg_leavingPending;      // coalesces leaving log reads on sg_logQueue
 static atomic_uint_fast64_t sg_leavingTask;
 static uint64_t sg_lastLeaving;            // main thread only
 
@@ -65,7 +66,6 @@ static NSString *stuck(double stalled) {
 }
 
 static void publishFreezeSnapshot(uint64_t stallID, NSDate *since, NSString *state, NSString *frames) {
-    NSString *logCopy = nil;
     os_unfair_lock_lock(&sg_reportLock);
     if (sg_reportStall != stallID) {
         sg_reportStall = stallID;
@@ -74,31 +74,28 @@ static void publishFreezeSnapshot(uint64_t stallID, NSDate *since, NSString *sta
     sg_reportSince = since;
     sg_reportState = [state copy];
     sg_reportFrames = [frames copy];
-    logCopy = sg_reportLog;
+    // Write under sg_reportLock so watch and sg_logQueue never race on current-freeze.txt
+    // (SGProcessLog runs outside this lock; the atomic file write itself takes ~1-2 ms).
+    writeFreeze(sg_reportSince, sg_reportState, sg_reportFrames, sg_reportLog);
     os_unfair_lock_unlock(&sg_reportLock);
-    writeFreeze(since, state, frames, logCopy);
 }
 
 // Read OSLogStore off the watch thread so a slow (20 s+) store scan never blinds the 250 ms ping loop or
 // inflates the reported recovery duration, and never overwrites a recovered stall with "still stuck".
+// Queued on serial sg_logQueue with its own pending flag so an in-flight saveLeavingLog never drops a freeze log.
 static void fetchFreezeLogAsync(uint64_t stallID) {
-    if (!sg_logQueue || atomic_exchange(&sg_logBusy, true)) return;
+    if (!sg_logQueue || atomic_exchange(&sg_freezeLogPending, true)) return;
     dispatch_async(sg_logQueue, ^{
         @autoreleasepool {
             NSString *captured = SGProcessLog(120, kLogLines, NULL);
-            NSDate *since = nil;
-            NSString *state = nil, *frames = nil;
             os_unfair_lock_lock(&sg_reportLock);
-            if (sg_reportStall == stallID) {
+            if (sg_reportStall == stallID && sg_reportSince && sg_reportState && sg_reportFrames) {
                 sg_reportLog = captured;
-                since = sg_reportSince;
-                state = sg_reportState;
-                frames = sg_reportFrames;
+                writeFreeze(sg_reportSince, sg_reportState, sg_reportFrames, captured);
             }
             os_unfair_lock_unlock(&sg_reportLock);
-            if (since && state && frames) writeFreeze(since, state, frames, captured);
         }
-        atomic_store(&sg_logBusy, false);
+        atomic_store(&sg_freezeLogPending, false);
     });
 }
 
@@ -173,7 +170,7 @@ static void *watch(void *unused) {
 static void saveLeavingLog(void) {
     uint64_t now = mach_absolute_time();
     if (sg_lastLeaving && seconds(now - sg_lastLeaving) < kLeavingEvery) return;
-    if (!sg_logQueue || atomic_exchange(&sg_logBusy, true)) return;
+    if (!sg_logQueue || atomic_exchange(&sg_leavingPending, true)) return;
     sg_lastLeaving = now;
     UIApplication *app = UIApplication.sharedApplication;
     dispatch_block_t end = ^{
@@ -188,7 +185,7 @@ static void saveLeavingLog(void) {
                               SGProcessLog(60, kLogLines, NULL)];
             [text writeToFile:path(@"current-leaving.txt") atomically:YES encoding:NSUTF8StringEncoding error:nil];
         }
-        atomic_store(&sg_logBusy, false);
+        atomic_store(&sg_leavingPending, false);
         dispatch_async(dispatch_get_main_queue(), end);
     });
 }

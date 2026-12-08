@@ -879,15 +879,19 @@ static void showWaiting(UITableViewCell *cell, BOOL waiting, NSString *switchTit
 
 // The same, scrolling only when `scroll`: rows that come by themselves do not move the page under the eye.
 - (BOOL)showRows:(BOOL)scroll then:(void (^)(void))done {
+    // While dismissing (e.g. interactive swipe-down of Bug mark), do NOT touch _shown or the table:
+    // mutating _shown without reloading UITableView desynchronizes cached row counts if the swipe is
+    // cancelled; viewWillAppear: recomputes _shown and calls reloadData cleanly on return.
+    if (self.isBeingDismissed || self.navigationController.isBeingDismissed) {
+        if (done) done();
+        return NO;
+    }
     NSArray<NSArray<SGModRow *> *> *next = [self rowsToShow];
     if ([next isEqualToArray:_shown]) return NO;
-    // Never run animated batch updates on an offscreen or dismissing table view (e.g. while a modal sheet
-    // like Bug mark is swiping down): update the model and let viewWillAppear: reload if it returns.
+    // Never run animated batch updates on an offscreen table view: sync model and reload without animation.
     if (![self isActiveForTableUpdates]) {
         _shown = next;
-        if (self.isViewLoaded && !self.isBeingDismissed && !self.navigationController.isBeingDismissed) {
-            [self.tableView reloadData];
-        }
+        if (self.isViewLoaded) [self.tableView reloadData];
         if (done) done();
         return YES;
     }

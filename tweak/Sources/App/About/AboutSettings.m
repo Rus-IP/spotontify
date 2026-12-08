@@ -93,8 +93,8 @@ static SGBugMarkSheetDelegate *bugMarkSheetDelegate(void) {
 }
 
 // Present over SGTopController once any in-flight modal transition settles, so a zip finishing or a flag hold
-// mid-dismissal never calls presentViewController: on a dismissing controller.
-static void presentSafely(UIViewController *controller, NSString *tag) {
+// mid-dismissal never calls presentViewController: on a dismissing or already-presenting controller.
+static void presentSafely(UIViewController *controller, NSString *tag, BOOL (^canPresent)(UIViewController *top)) {
     __block int tries = 0;
     __block void (^attempt)(void);
     attempt = ^{
@@ -103,12 +103,20 @@ static void presentSafely(UIViewController *controller, NSString *tag) {
             attempt = nil;
             return;
         }
-        if ((top.isBeingDismissed || top.isBeingPresented || top.transitionCoordinator) && ++tries < 20) {
+        if ((top.isBeingDismissed || top.isBeingPresented || top.presentedViewController || top.transitionCoordinator) && ++tries < 20) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), attempt);
             return;
         }
         attempt = nil;
         if (controller.presentingViewController) return;
+        if (top.isBeingDismissed || top.isBeingPresented || top.presentedViewController) {
+            SGLog(@"[diag:c5-bugmark] skipped %@: top %@ still busy after %d tries", tag, NSStringFromClass(top.class), tries);
+            return;
+        }
+        if (canPresent && !canPresent(top)) {
+            SGLog(@"[diag:c5-bugmark] skipped %@: precondition no longer met (tries=%d)", tag, tries);
+            return;
+        }
         if ([controller isKindOfClass:UIActivityViewController.class]) {
             controller.popoverPresentationController.sourceView = top.view;
         }
@@ -141,11 +149,11 @@ static void shareBugMarks(void) {
                                                                                         : @"Double-tap the flag button floating over Spotify to make one."
                                                                    preferredStyle:UIAlertControllerStyleAlert];
             [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
-            presentSafely(alert, @"no-zip-alert");
+            presentSafely(alert, @"no-zip-alert", nil);
             return;
         }
         UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[zip] applicationActivities:nil];
-        presentSafely(sheet, @"share-sheet");
+        presentSafely(sheet, @"share-sheet", nil);
     });
 }
 
@@ -218,7 +226,16 @@ void SGBugMarkShowSettings(void) {
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:page];
     SGPresentDark(nav);
     nav.presentationController.delegate = bugMarkSheetDelegate();
-    presentSafely(nav, @"bugmark-sheet");
+    presentSafely(nav, @"bugmark-sheet", ^BOOL(UIViewController *curTop) {
+        if ([curTop isKindOfClass:UIAlertController.class]) return NO;
+        // Re-check after any retry delay so a cancelled swipe-down never ends up with a second Bug mark sheet.
+        for (SGModPage *shown in sg_bugMarkPages.allObjects) {
+            if (shown != weakPage && shown.viewIfLoaded.window && !shown.isBeingDismissed && !shown.navigationController.isBeingDismissed) {
+                return NO;
+            }
+        }
+        return YES;
+    });
 }
 
 // Which build this is, whether GitHub has a newer release, and where to reach the mod: without these

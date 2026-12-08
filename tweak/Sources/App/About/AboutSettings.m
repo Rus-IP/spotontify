@@ -69,12 +69,62 @@ static void refreshZipRows(void) {
     }
 }
 
+// Minimal lifecycle trace for Bug mark sheet dismissal so any future crash during swipe-down leaves the exact phase.
+@interface SGBugMarkSheetDelegate : NSObject <UIAdaptivePresentationControllerDelegate>
+@end
+
+@implementation SGBugMarkSheetDelegate
+- (void)presentationControllerWillDismiss:(UIPresentationController *)presentationController {
+    SGLog(@"[diag:c5-bugmark] sheet willDismiss (zipping=%d)", sg_zipping);
+}
+- (void)presentationControllerDidDismiss:(UIPresentationController *)presentationController {
+    SGLog(@"[diag:c5-bugmark] sheet didDismiss (zipping=%d)", sg_zipping);
+}
+- (void)presentationControllerDidAttemptToDismiss:(UIPresentationController *)presentationController {
+    SGLog(@"[diag:c5-bugmark] sheet didAttemptToDismiss (zipping=%d)", sg_zipping);
+}
+@end
+
+static SGBugMarkSheetDelegate *bugMarkSheetDelegate(void) {
+    static SGBugMarkSheetDelegate *delegate;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ delegate = [SGBugMarkSheetDelegate new]; });
+    return delegate;
+}
+
+// Present over SGTopController once any in-flight modal transition settles, so a zip finishing or a flag hold
+// mid-dismissal never calls presentViewController: on a dismissing controller.
+static void presentSafely(UIViewController *controller, NSString *tag) {
+    __block int tries = 0;
+    __block void (^attempt)(void);
+    attempt = ^{
+        UIViewController *top = SGTopController();
+        if (!top) {
+            attempt = nil;
+            return;
+        }
+        if ((top.isBeingDismissed || top.isBeingPresented || top.transitionCoordinator) && ++tries < 20) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), attempt);
+            return;
+        }
+        attempt = nil;
+        if (controller.presentingViewController) return;
+        if ([controller isKindOfClass:UIActivityViewController.class]) {
+            controller.popoverPresentationController.sourceView = top.view;
+        }
+        SGLog(@"[diag:c5-bugmark] present %@ on %@ (tries=%d)", tag, NSStringFromClass(top.class), tries);
+        [top presentViewController:controller animated:YES completion:nil];
+    };
+    attempt();
+}
+
 static void shareBugMarks(void) {
     // One zip at a time: a second tap would present a sheet over the first.
     if (sg_zipping) return;
     sg_zipping = YES;
     sg_zipStep = @"Getting the marks ready";
     sg_zipFraction = 0;
+    SGLog(@"[diag:c5-bugmark] share-start");
     refreshZipRows();
     SGBugMarkZip(^(NSString *step, double fraction) {
         if (!sg_zipping) return;
@@ -85,19 +135,17 @@ static void shareBugMarks(void) {
         sg_zipping = NO;
         sg_zipStep = nil;
         refreshZipRows();
-        UIViewController *top = SGTopController();
         if (!zip) {
             UIAlertController *alert = [UIAlertController alertControllerWithTitle:files ? @"Couldn't make the zip" : @"No marks yet"
                                                                           message:files ? @"Try again in a moment."
                                                                                         : @"Double-tap the flag button floating over Spotify to make one."
                                                                    preferredStyle:UIAlertControllerStyleAlert];
             [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
-            [top presentViewController:alert animated:YES completion:nil];
+            presentSafely(alert, @"no-zip-alert");
             return;
         }
         UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[zip] applicationActivities:nil];
-        sheet.popoverPresentationController.sourceView = top.view;
-        [top presentViewController:sheet animated:YES completion:nil];
+        presentSafely(sheet, @"share-sheet");
     });
 }
 
@@ -157,14 +205,20 @@ void SGBugMarkShowSettings(void) {
     if (!top) return;
     // Not over an alert (the mark's comment, a reset's question), and not a second page while one is on screen.
     if ([top isKindOfClass:UIAlertController.class]) return;
-    for (SGModPage *shown in sg_bugMarkPages.allObjects) if (shown.viewIfLoaded.window) return;
+    for (SGModPage *shown in sg_bugMarkPages.allObjects) {
+        if (shown.viewIfLoaded.window && !shown.isBeingDismissed && !shown.navigationController.isBeingDismissed) return;
+    }
     UIViewController *page = bugMarkPage();
     __weak UIViewController *weakPage = page;
     page.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
-        primaryAction:[UIAction actionWithHandler:^(UIAction *action) { [weakPage dismissViewControllerAnimated:YES completion:nil]; }]];
+        primaryAction:[UIAction actionWithHandler:^(UIAction *action) {
+            SGLog(@"[diag:c5-bugmark] done-tap (zipping=%d)", sg_zipping);
+            [weakPage dismissViewControllerAnimated:YES completion:nil];
+        }]];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:page];
     SGPresentDark(nav);
-    [top presentViewController:nav animated:YES completion:nil];
+    nav.presentationController.delegate = bugMarkSheetDelegate();
+    presentSafely(nav, @"bugmark-sheet");
 }
 
 // Which build this is, whether GitHub has a newer release, and where to reach the mod: without these

@@ -19,6 +19,26 @@ static void SGRMorphPollUntil(NSTimeInterval delay, NSTimeInterval interval, NSI
 // How long what a cold open could not show at first (the player's field, then its header, title and controls) takes
 // to fade in once it is there.
 static const NSTimeInterval kSGRMorphColdFade = 0.12;
+// How long a paused interactive close may sit with no scrub updates and no active touch gesture before the
+// watchdog recovers it so a lost pan/cancel never freezes the app behind UITransitionView.
+static const NSTimeInterval kSGRMorphStallIdleSec = 1.2;
+
+static BOOL SGRMorphHasActiveGestureInView(UIView *view) {
+    if (!view) return NO;
+    for (UIGestureRecognizer *gr in view.gestureRecognizers) {
+        UIGestureRecognizerState st = gr.state;
+        if (st == UIGestureRecognizerStateBegan || st == UIGestureRecognizerStateChanged) return YES;
+    }
+    for (UIView *sub in view.subviews) {
+        if (SGRMorphHasActiveGestureInView(sub)) return YES;
+    }
+    return NO;
+}
+
+static BOOL SGRMorphHasActiveGesture(SGRMorphStage *stage) {
+    UIView *root = stage.sheetPositionHost.window ?: stage.overlayView.window ?: stage.sheetPositionHost.superview;
+    return SGRMorphHasActiveGestureInView(root);
+}
 #endif
 
 @implementation SGRMorphAnimator {
@@ -49,6 +69,7 @@ static const NSTimeInterval kSGRMorphColdFade = 0.12;
     NSTimeInterval _coldFadesEnd;
     BOOL _coldTeardownHeld;
     NSTimeInterval _lastTimestamp;
+    NSTimeInterval _lastInteractionUptime;
     CGFloat _smoothedVelocityPtPerSec;
 }
 
@@ -112,6 +133,7 @@ static const NSTimeInterval kSGRMorphColdFade = 0.12;
     }
     _lastFraction = f;
     _lastTimestamp = now;
+    _lastInteractionUptime = now;
     _hasLastFraction = YES;
 
     _fractionComplete = f;
@@ -175,6 +197,7 @@ static const NSTimeInterval kSGRMorphColdFade = 0.12;
     _state = UIViewAnimatingStateActive;
     _running = NO;
     _hasLastFraction = NO;
+    _lastInteractionUptime = NSProcessInfo.processInfo.systemUptime;
     _smoothedVelocityPtPerSec = 0.0;
 
     if (_scrubAnimator) return;
@@ -290,6 +313,44 @@ static const NSTimeInterval kSGRMorphColdFade = 0.12;
 
     [_scrubAnimator pauseAnimation];
     _scrubAnimator.fractionComplete = _fractionComplete;
+
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    if (!_presenting) {
+        NSUInteger watchGen = _generation;
+        __weak typeof(self) weakSelf = self;
+        SGRMorphPollUntil(0.25, 0.25, 120, ^BOOL{
+            __strong typeof(self) s = weakSelf;
+            if (!s || s->_finalized || s->_generation != watchGen || !s->_interactive || s->_running) return NO;
+            id<UIViewControllerContextTransitioning> ctx = s->_transitionContext;
+            BOOL ctxInteractive = ctx && (![ctx respondsToSelector:@selector(isInteractive)] || ctx.isInteractive);
+            if (!ctxInteractive) {
+                BOOL rev = ctx && [ctx respondsToSelector:@selector(transitionWasCancelled)]
+                    ? ctx.transitionWasCancelled
+                    : (s->_fractionComplete < 0.25);
+                SGLog(@"[diag:c5-morph] watchdog: paused close lost interactive context (ctx=%d cancel=%d f=%.2f) -> continuing rev=%d",
+                      ctx != nil, rev, s->_fractionComplete, rev);
+                s->_reversed = rev;
+                [s continueAnimationWithTimingParameters:nil durationFactor:1.0];
+                return NO;
+            }
+            NSTimeInterval idle = NSProcessInfo.processInfo.systemUptime - s->_lastInteractionUptime;
+            if (idle >= kSGRMorphStallIdleSec && !SGRMorphHasActiveGesture(s->_stage)) {
+                BOOL rev = (s->_fractionComplete < 0.25);
+                SGLog(@"[diag:c5-morph] watchdog: orphaned paused close idle=%.2fs f=%.2f -> recovering rev=%d",
+                      idle, s->_fractionComplete, rev);
+                s->_reversed = rev;
+                if (rev && [ctx respondsToSelector:@selector(cancelInteractiveTransition)]) {
+                    [ctx cancelInteractiveTransition];
+                } else if (!rev && [ctx respondsToSelector:@selector(finishInteractiveTransition)]) {
+                    [ctx finishInteractiveTransition];
+                }
+                [s continueAnimationWithTimingParameters:nil durationFactor:1.0];
+                return NO;
+            }
+            return YES;
+        });
+    }
+    #endif
 }
 
 - (void)continueAnimationWithTimingParameters:(nullable id<UITimingCurveProvider>)parameters

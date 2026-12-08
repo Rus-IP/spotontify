@@ -298,16 +298,34 @@ BOOL SGAdoptFonts(UIView *list, UIView *row, BOOL drawer) {
     return sg_spotifyFont[drawer] != nil;
 }
 
+static BOOL isAppPresentationWindow(UIWindow *window) {
+    if (!window || window.hidden || window.alpha <= 0 || !window.rootViewController) return NO;
+    // Skip hidden host windows placed below normal level (e.g. SGR26SheetWindow), floating overlays
+    // (SGBugMarkWindow), FLEX, and system keyboard/text-effects windows.
+    if (window.windowLevel < UIWindowLevelNormal) return NO;
+    NSString *name = NSStringFromClass(window.class);
+    if ([name isEqualToString:@"SGBugMarkWindow"] || [name isEqualToString:@"SGR26SheetWindow"]
+        || [name isEqualToString:@"SGRSheetWindow"] || [name isEqualToString:@"FLEXWindow"]
+        || [name hasPrefix:@"UIRemoteKeyboard"] || [name hasPrefix:@"UITextEffects"]) return NO;
+    return YES;
+}
+
 UIViewController *SGTopController(void) {
-    UIViewController *top = nil;
+    UIViewController *fallback = nil;
+    UIViewController *keyRoot = nil;
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        BOOL active = scene.activationState == UISceneActivationStateForegroundActive;
         for (UIWindow *window in ((UIWindowScene *)scene).windows) {
-            if (window.hidden) continue;
-            if (!top || window.isKeyWindow) top = window.rootViewController;
+            if (!isAppPresentationWindow(window)) continue;
+            if (window.isKeyWindow && (!keyRoot || active)) keyRoot = window.rootViewController;
+            else if (!fallback || active) fallback = window.rootViewController;
         }
     }
-    while (top.presentedViewController) top = top.presentedViewController;
+    UIViewController *top = keyRoot ?: fallback;
+    while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) {
+        top = top.presentedViewController;
+    }
     return top;
 }
 

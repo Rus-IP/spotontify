@@ -704,6 +704,16 @@ static void takeOverCompactTransition(id transition, id<UIViewControllerContextT
                                             ![rawOrig isKindOfClass:SGRMorphAnimator.class])
         ? (UIViewPropertyAnimator *)rawOrig
         : nil;
+    // Capture Spotify's animator and context state BEFORE stopping origAnimator: on a fast flick whose gesture
+    // ended before startInteractiveTransition: ran, Spotify's %orig consumes pendingTerminalIntent and leaves
+    // origAnimator already running (or context non-interactive/cancelled). Pausing morphAnimator unconditionally
+    // then leaves the close stage frozen over the whole app with nothing left to call continueAnimation.
+    BOOL origRunning = origAnimator && origAnimator.isRunning;
+    BOOL origStopped = origAnimator && origAnimator.state == UIViewAnimatingStateStopped;
+    BOOL origReversed = origAnimator && origAnimator.isReversed;
+    CGFloat origFraction = origAnimator ? origAnimator.fractionComplete : 0.0;
+    BOOL ctxInteractive = [context respondsToSelector:@selector(isInteractive)] ? context.isInteractive : interactive;
+    BOOL ctxCancelled = [context respondsToSelector:@selector(transitionWasCancelled)] ? context.transitionWasCancelled : NO;
     if (origAnimator.state == UIViewAnimatingStateActive) {
         [origAnimator stopAnimation:NO];
     }
@@ -753,6 +763,16 @@ static void takeOverCompactTransition(id transition, id<UIViewControllerContextT
     if (interactive) {
         if (presenting) {
             [morphAnimator startAutoOpenInteractive];
+        } else if (origRunning || origStopped || !ctxInteractive || ctxCancelled) {
+            BOOL rev = origReversed || ctxCancelled;
+            SGLog(@"[diag:c5-morph] interactive close already terminal after orig (origRun=%d origStop=%d origRev=%d origF=%.2f ctxInter=%d ctxCancel=%d) -> continuing rev=%d",
+                  origRunning, origStopped, origReversed, origFraction, ctxInteractive, ctxCancelled, rev);
+            [morphAnimator pauseAnimation];
+            if (isfinite(origFraction) && origFraction > 0.0 && origFraction < 1.0) {
+                morphAnimator.fractionComplete = origFraction;
+            }
+            morphAnimator.reversed = rev;
+            [morphAnimator continueAnimationWithTimingParameters:nil durationFactor:1.0];
         } else {
             [morphAnimator pauseAnimation];
         }
@@ -760,8 +780,8 @@ static void takeOverCompactTransition(id transition, id<UIViewControllerContextT
         [morphAnimator startAnimation];
     }
 
-    SGLog(@"[diag:morph] takeover pres=%d inter=%d autoOpen=%d ovFrame=%@ ovAlpha=%.2f",
-          presenting, interactive, (presenting && interactive), NSStringFromCGRect(overlay.frame), overlay.alpha);
+    SGLog(@"[diag:morph] takeover pres=%d inter=%d autoOpen=%d origRun=%d ctxInter=%d ovFrame=%@ ovAlpha=%.2f",
+          presenting, interactive, (presenting && interactive), origRunning, ctxInteractive, NSStringFromCGRect(overlay.frame), overlay.alpha);
 
     static NSUInteger logged;
     if (logged++ < 3) {

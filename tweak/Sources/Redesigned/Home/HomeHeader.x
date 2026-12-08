@@ -1495,8 +1495,9 @@ static void layoutTint(UIView *view) {
         // Filter data may replace the existing page without replacing its
         // identity. Clear its old Friday override only at the top of the feed;
         // scrolling the Friday banner offscreen must never clear its color.
-        UIScrollView *feed = nil;
-        for (UIView *v in page.subviews) if ([v isKindOfClass:UIScrollView.class]) { feed = (UIScrollView *)v; break; }
+        if (!feed) {
+            for (UIView *v in page.subviews) if ([v isKindOfClass:UIScrollView.class]) { feed = (UIScrollView *)v; break; }
+        }
         if (feed && feed.contentOffset.y <= -feed.adjustedContentInset.top + 12) {
             objc_setAssociatedObject(page, &kFridayColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
@@ -1762,11 +1763,12 @@ static void layoutHeaderBand(UIView *element) {
 }
 
 static void updateHeaderBand(UIScrollView *feed) {
+    if (feed && sg_feed && feed != sg_feed) return;
     SGRHomeHeaderBandView *band = sg_headerBand;
     if (!band) return;
     CGFloat scrolled = feed ? (feed.contentOffset.y + feed.adjustedContentInset.top) : 0;
     CGFloat alpha = MIN(1.0, MAX(0.0, scrolled / kBandFadeSpan));
-    if (fabs(band.alpha - alpha) > 0.005) band.alpha = alpha;
+    if (fabs(band.alpha - alpha) > 0.005 || ((alpha == 0 || alpha == 1) && band.alpha != alpha)) band.alpha = alpha;
 }
 
 static void followFeed(UIScrollView *feed) {

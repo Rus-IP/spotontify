@@ -216,7 +216,8 @@ static UICollectionViewCompositionalLayoutSectionProvider playlistEndGapProvider
         }
 
         NSNumber *key = @(section);
-        BOOL topUnspaced = !made.supplementariesFollowContentInsets || made.contentInsets.top < kEndSectionGap;
+        BOOL topUnspaced = made.supplementaryContentInsetsReference == UIContentInsetsReferenceNone ||
+                           made.contentInsets.top < kEndSectionGap;
         BOOL tightHeader = section > 0 && sectionHasTopBoundaryHeader(made) && topUnspaced;
         if (tightHeader) {
             if (![headerSections containsObject:key]) {

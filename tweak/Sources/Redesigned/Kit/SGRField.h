@@ -100,3 +100,17 @@ extern const NSTimeInterval SGRFieldHoldLimit;
 // is held whatever it waits for. Longer than SGRFieldHoldLimit: the skeleton is the something shown at once.
 extern const NSTimeInterval SGRFieldListSettle;
 extern const NSTimeInterval SGRFieldListLimit;
+
+// Frame-0 push skeletons: mounted directly on the pushed host controller's view (e.g.
+// MusicAppPageHostingViewController.view) as SPNavigationController pushes it, so the skeleton slides in from
+// the very first frame (before LoadableTemplateViewController creates or crossfades the inner page) and is
+// seamlessly adopted by SGRArtworkField once the inner page mounts.
+typedef BOOL (^SGRPushSkeletonHandler)(UIViewController *page, NSString *uri, CGRect fallbackBounds);
+void SGRRegisterPushSkeleton(SGRPushSkeletonHandler handler);
+BOOL SGRFieldRunPushSkeleton(UIViewController *page, NSString *uri, CGRect fallbackBounds);
+void SGRFieldMountHostSkeleton(UIView *hostView,
+                               CGRect fallbackBounds,
+                               NSString *(^keyForBounds)(UIView *host, CGSize size),
+                               void (^draw)(SGRSkeleton *skeleton, UIView *host));
+BOOL SGRFieldHasPendingHostSkeleton(UIView *view);
+BOOL SGRFieldExistsInSubtree(UIView *view);

@@ -23,3 +23,7 @@ SGLinkRoute SGSpotifyURIRoute(NSURL *uri, NSString **via);
 // link (https://open.spotify.com/[intl-xx/]playlist/<id>?si=…) turned into spotify:playlist:<id>.
 // nil when there is nothing a URI can be made of.
 NSURL *SGSpotifyURIFromText(NSString *text);
+
+// The last URI handed to SPTLinkDispatcherImplementation if it arrived within `maxAge` seconds,
+// consumed on read so a navigation can inform an immediately pushed host controller at frame 0.
+NSString *SGConsumeRecentNavigatedURI(CFTimeInterval maxAge);

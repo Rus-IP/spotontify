@@ -3,9 +3,28 @@
 #import "Core/SGCore.h"
 #import "Headers/SPTLinkDispatcherImplementation.h"
 #import "Links.h"
+#import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 
 static __weak SPTLinkDispatcherImplementation *sg_linkDispatcher;
+static NSString *sg_recentURI;
+static CFTimeInterval sg_recentURIAt = -1;
+
+static void noteNavigatedURI(NSURL *uri) {
+    NSString *text = uri.absoluteString;
+    if (!text.length) return;
+    sg_recentURI = [text copy];
+    sg_recentURIAt = CACurrentMediaTime();
+}
+
+NSString *SGConsumeRecentNavigatedURI(CFTimeInterval maxAge) {
+    NSString *uri = sg_recentURI;
+    CFTimeInterval at = sg_recentURIAt;
+    sg_recentURI = nil;
+    sg_recentURIAt = -1;
+    if (!uri.length || at < 0 || CACurrentMediaTime() - at > maxAge) return nil;
+    return uri;
+}
 
 id SGLinkDispatcher(void) {
     return sg_linkDispatcher;
@@ -296,14 +315,18 @@ NSURL *SGSpotifyURIFromText(NSString *text) {
     sg_linkDispatcher = (SPTLinkDispatcherImplementation *)self;
     NSURL *rewritten = rewrittenURI(uri.absoluteString);
     if (rewritten) SGLog(@"links: navigateToURI rewriting %@ -> %@", uri, rewritten);
-    %orig(rewritten ?: uri, options, reason, completionHandler, resultHandler);
+    NSURL *target = rewritten ?: uri;
+    noteNavigatedURI(target);
+    %orig(target, options, reason, completionHandler, resultHandler);
 }
 
 - (BOOL)navigateToInternalURI:(NSURL *)uri options:(long long)options reason:(id)reason resultHandler:(id)resultHandler {
     sg_linkDispatcher = (SPTLinkDispatcherImplementation *)self;
     NSURL *rewritten = rewrittenURI(uri.absoluteString);
     if (rewritten) SGLog(@"links: navigateToInternalURI rewriting %@ -> %@", uri, rewritten);
-    return %orig(rewritten ?: uri, options, reason, resultHandler);
+    NSURL *target = rewritten ?: uri;
+    noteNavigatedURI(target);
+    return %orig(target, options, reason, resultHandler);
 }
 
 - (void)URISchemeDispatcher:(id)dispatcher showInvalidSpotifyLinkMessageForURI:(NSURL *)uri {

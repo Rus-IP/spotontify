@@ -479,8 +479,8 @@ static void titleViewLaidOut(UIView *titleView) {
     }
     SGRCreditChange *change = objc_getAssociatedObject(cell, &kChangeKey);
     BOOL unshifted = change && indicator &&
-                     (change.indicator != indicator ||
-                      (CGAffineTransformIsIdentity(indicator.transform) && !CGAffineTransformIsIdentity(change.shift)));
+                     CGAffineTransformIsIdentity(indicator.transform) &&
+                     !CGAffineTransformIsIdentity(change.shift);
     if (toggled || unshifted) [cell setNeedsLayout];
 }
 

@@ -5,23 +5,30 @@
 #import "Links.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
+#import <os/lock.h>
 
 static __weak SPTLinkDispatcherImplementation *sg_linkDispatcher;
+static os_unfair_lock sg_recentLock = OS_UNFAIR_LOCK_INIT;
 static NSString *sg_recentURI;
 static CFTimeInterval sg_recentURIAt = -1;
 
 static void noteNavigatedURI(NSURL *uri) {
-    NSString *text = uri.absoluteString;
+    NSString *text = [uri.absoluteString copy];
     if (!text.length) return;
-    sg_recentURI = [text copy];
-    sg_recentURIAt = CACurrentMediaTime();
+    CFTimeInterval now = CACurrentMediaTime();
+    os_unfair_lock_lock(&sg_recentLock);
+    sg_recentURI = text;
+    sg_recentURIAt = now;
+    os_unfair_lock_unlock(&sg_recentLock);
 }
 
 NSString *SGConsumeRecentNavigatedURI(CFTimeInterval maxAge) {
+    os_unfair_lock_lock(&sg_recentLock);
     NSString *uri = sg_recentURI;
     CFTimeInterval at = sg_recentURIAt;
     sg_recentURI = nil;
     sg_recentURIAt = -1;
+    os_unfair_lock_unlock(&sg_recentLock);
     if (!uri.length || at < 0 || CACurrentMediaTime() - at > maxAge) return nil;
     return uri;
 }

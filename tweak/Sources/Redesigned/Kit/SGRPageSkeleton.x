@@ -38,25 +38,17 @@ static NSString *stripQueryAndFragment(NSString *uri) {
 
 %hook SPNavigationController
 - (void)pushViewController:(UIViewController *)page animated:(BOOL)animated {
-    NSString *recent = SGConsumeRecentNavigatedURI(kRecentNavAge);
-    BOOL isHosting = page && [NSStringFromClass(page.class) containsString:@"MusicAppPageHostingViewController"];
-    CGRect navBounds = ((UINavigationController *)self).viewIfLoaded.bounds;
-    BOOL mounted = NO;
-    if (page) {
-        NSString *uri = uriFromController(page, 0);
-        if (!uri.length && isHosting) uri = recent;
-        NSString *clean = stripQueryAndFragment(uri);
-        if (clean.length) mounted = SGRFieldRunPushSkeleton(page, clean, navBounds);
-    }
     %orig;
-    if (!mounted && page) {
-        NSString *uri = uriFromController(page, 0);
-        NSString *clean = stripQueryAndFragment(uri);
-        UIView *loaded = page.viewIfLoaded;
-        if (clean.length && (!loaded || !SGRFieldExistsInSubtree(loaded))) {
-            SGRFieldRunPushSkeleton(page, clean, ((UINavigationController *)self).view.bounds);
-        }
+    if (!page) return;
+    UIView *loaded = page.viewIfLoaded;
+    if (loaded && SGRFieldExistsInSubtree(loaded)) return;
+    NSString *uri = uriFromController(page, 0);
+    if (!uri.length && [NSStringFromClass(page.class) containsString:@"MusicAppPageHostingViewController"]) {
+        uri = SGConsumeRecentNavigatedURI(kRecentNavAge);
     }
+    NSString *clean = stripQueryAndFragment(uri);
+    if (!clean.length) return;
+    SGRFieldRunPushSkeleton(page, clean, ((UINavigationController *)self).view.bounds);
 }
 %end
 

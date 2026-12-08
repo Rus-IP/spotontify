@@ -227,6 +227,7 @@ static UICollectionViewCompositionalLayoutSectionProvider playlistEndGapProvider
             }
         } else if ([headerSections containsObject:key]) {
             [headerSections removeObject:key];
+            schedulePlaylistGapInvalidate(owner);
         }
 
         NSInteger count = list.numberOfSections;
@@ -245,20 +246,26 @@ static UICollectionViewCompositionalLayoutSectionProvider playlistEndGapProvider
     };
 }
 
+static _Thread_local BOOL sg_wrappingPlaylistProvider;
+
 %hook UICollectionViewCompositionalLayout
 - (instancetype)initWithSectionProvider:(UICollectionViewCompositionalLayoutSectionProvider)provider
                           configuration:(UICollectionViewCompositionalLayoutConfiguration *)configuration {
-    if (!provider) return %orig;
+    if (!provider || sg_wrappingPlaylistProvider) return %orig;
     __block __weak UICollectionViewCompositionalLayout *made = nil;
+    sg_wrappingPlaylistProvider = YES;
     UICollectionViewCompositionalLayout *layout = %orig(playlistEndGapProvider(provider, ^{ return made; }), configuration);
+    sg_wrappingPlaylistProvider = NO;
     made = layout;
     return layout;
 }
 
 - (instancetype)initWithSectionProvider:(UICollectionViewCompositionalLayoutSectionProvider)provider {
-    if (!provider) return %orig;
+    if (!provider || sg_wrappingPlaylistProvider) return %orig;
     __block __weak UICollectionViewCompositionalLayout *made = nil;
+    sg_wrappingPlaylistProvider = YES;
     UICollectionViewCompositionalLayout *layout = %orig(playlistEndGapProvider(provider, ^{ return made; }));
+    sg_wrappingPlaylistProvider = NO;
     made = layout;
     return layout;
 }

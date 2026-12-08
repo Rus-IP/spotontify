@@ -114,3 +114,4 @@ void SGRFieldMountHostSkeleton(UIView *hostView,
                                void (^draw)(SGRSkeleton *skeleton, UIView *host));
 BOOL SGRFieldHasPendingHostSkeleton(UIView *view);
 BOOL SGRFieldExistsInSubtree(UIView *view);
+BOOL SGRFieldHasSkeleton(SGRArtworkField *field);

@@ -116,19 +116,21 @@ static NSInteger compactStateFromModel(UIViewController *vc) {
     return -1;
 }
 
-static BOOL isCompactPlaylist(UIViewController *vc, UIView *page, BOOL *outExplicitArtless) {
+// Returns: 1 = compact (model or short artless PL.Header), 0 = media (model or tall/artwork PL.Header),
+// -1 = undecided (view model not attached yet and PL.Header not laid out yet).
+static NSInteger playlistCompactState(UIViewController *vc, UIView *page, BOOL *outExplicitArtless) {
     NSInteger state = compactStateFromModel(vc);
     if (outExplicitArtless) *outExplicitArtless = (state == 1);
-    if (state >= 0) return state == 1;
-    // View model not attached yet: fall back only if PL.Header is already laid out short with no artwork view.
+    if (state >= 0) return state;
     for (UIView *sub in page.subviews) {
-        if ([sub.accessibilityIdentifier isEqualToString:@"PL.Header"] &&
-            sub.bounds.size.height > 1 && sub.bounds.size.height < 320 &&
-            !SGRFindByIdentifier(sub, @"Components.Header.UI.ArtworkImage", NULL)) {
-            return YES;
+        if (![sub.accessibilityIdentifier isEqualToString:@"PL.Header"]) continue;
+        if (sub.bounds.size.height <= 1) return -1;
+        if (sub.bounds.size.height < 320 && !SGRFindByIdentifier(sub, @"Components.Header.UI.ArtworkImage", NULL)) {
+            return 1;
         }
+        return 0;
     }
-    return NO;
+    return -1;
 }
 
 static NSString *playlistSkeletonKey(UIView *view, CGSize size, BOOL compact) {
@@ -205,9 +207,11 @@ static void drawPlaylistSkeleton(SGRArtworkField *field, UIView *page, BOOL comp
     SGRArtworkField *field = putFieldUnder(page);
     [field holdPage:page list:list];
     BOOL explicitArtless = NO;
-    BOOL compact = isCompactPlaylist((UIViewController *)self, page, &explicitArtless);
+    NSInteger compactState = playlistCompactState((UIViewController *)self, page, &explicitArtless);
     if (explicitArtless) [field showPage];
-    drawPlaylistSkeleton(field, page, compact);
+    if (compactState >= 0 || !SGRFieldHasSkeleton(field)) {
+        drawPlaylistSkeleton(field, page, compactState == 1);
+    }
 }
 
 // The page the repaint hook keeps clear is the one on screen; another playlist pushed over this one sets

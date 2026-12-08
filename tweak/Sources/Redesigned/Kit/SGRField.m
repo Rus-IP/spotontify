@@ -712,6 +712,10 @@ static BOOL listState(UIScrollView *list, NSString **outPrint) {
     return _veil != nil;
 }
 
+- (BOOL)sgr_hasSkeleton {
+    return _skeleton.drawn;
+}
+
 - (void)drawSkeletonFor:(NSString *)key draw:(void (^)(SGRSkeleton *skeleton))draw {
     if (!draw || !_veil || (_skeleton.drawn && [key isEqualToString:_skeletonKey])) return;
     if (!_skeleton) {
@@ -830,3 +834,7 @@ static BOOL listState(UIScrollView *list, NSString **outPrint) {
 }
 
 @end
+
+BOOL SGRFieldHasSkeleton(SGRArtworkField *field) {
+    return field && [field sgr_hasSkeleton];
+}

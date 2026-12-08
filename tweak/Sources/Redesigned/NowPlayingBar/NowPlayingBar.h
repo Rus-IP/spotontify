@@ -40,6 +40,9 @@ void SGRNowPlayingBarRestoreLegacyCard(void);
 // Resets any active touch-down plump scale/rim on the mini-player card without animation
 // so card geometry reads at exact un-plumped rest state before starting a player morph.
 void SGRNowPlayingBarPlumpReset(void);
+// Restarts the mini-player's marquee labels at their leading rest position (tx = 0) so revealing the
+// live bar after a close morph (whose rendered image is always at tx = 0) never snaps sideways.
+void SGRNowPlayingBarResetMarquee(void);
 // The player's morph keeps the real tab bar where it is and drops Spotify's tab bar stand-in (BarTransition.x).
 void SGRTabBarStandInDropped(UIView *standIn);
 // How far the bar stands below where Spotify puts it, in the minimized tab bar's row; 0 with the tab bar expanded. The

@@ -49,7 +49,10 @@ SGRMorphWindow SGRMorphOpenJamWindow(void) {
 }
 
 SGRMorphWindow SGRMorphOpenAnimatedCoverWindow(void) {
-    return (SGRMorphWindow){ 0.60, 1.00 };
+    // Dissolve the mini-player's static thumbnail with the bar content before the full-bleed
+    // animated artwork fades in (SGRMorphOpenPlayerWindow starts at 0.48), so the square cover
+    // never sits on top of the expanding animated cover.
+    return (SGRMorphWindow){ 0.00, 0.30 };
 }
 
 SGRMorphWindow SGRMorphOpenCoverShadowWindow(void) {

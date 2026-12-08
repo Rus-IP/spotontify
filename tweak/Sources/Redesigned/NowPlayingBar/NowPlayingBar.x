@@ -22,6 +22,7 @@
 // In the minimized tab bar's row the card docks as it does outside a Jam, and the strip rides above it at
 // its width, on its own pane.
 #import "Core/SGCore.h"
+#import "Redesigned/Kit/SGRBridges.h"
 #import "Redesigned/Kit/SGRRepaint.h"
 #import "Redesigned/Kit/SGRGlass.h"
 #import "Redesigned/Kit/SGRTokens.h"
@@ -50,6 +51,77 @@ static __weak UIView *sg_progress;
 static __weak UIViewController *sg_container;
 // The container's view while it stands in the minimized tab bar's row, below the page that holds it.
 static __weak UIView *sg_inline;
+
+// Cover overlay inside `sg_cardArtwork`, fed directly from SGRBridges' decoded in-memory cache so
+// track changes never show Spotify's stale previous cover or unloaded music-note placeholder icon.
+@interface SGRBarCoverView : UIImageView
+@end
+@implementation SGRBarCoverView
+@end
+
+static SGRBarCoverView *sg_barCover;
+static BOOL sg_barCoverHadImage;
+static BOOL sg_syncingBarCover;
+
+static void syncBarArtwork(void) {
+    if (sg_syncingBarCover) return;
+    UIView *holder = sg_cardArtwork;
+    if (!holder) return;
+    sg_syncingBarCover = YES;
+    if (!sg_barCover) {
+        sg_barCover = [SGRBarCoverView new];
+        sg_barCover.contentMode = UIViewContentModeScaleAspectFill;
+        sg_barCover.clipsToBounds = YES;
+        sg_barCover.userInteractionEnabled = NO;
+        sg_barCover.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        sg_barCover.backgroundColor = [UIColor colorWithWhite:0.14 alpha:1.0];
+    }
+    if (sg_barCover.superview != holder) {
+        sg_barCover.frame = holder.bounds;
+        [holder addSubview:sg_barCover];
+    } else {
+        if (!CGRectEqualToRect(sg_barCover.frame, holder.bounds)) sg_barCover.frame = holder.bounds;
+        if (holder.subviews.lastObject != sg_barCover) [holder bringSubviewToFront:sg_barCover];
+    }
+
+    SGRArtworkState state = SGRArtworkStateUnavailable;
+    UIImage *image = SGRCurrentTrackArtwork(&state, NULL);
+    if (state == SGRArtworkStateReady && image) {
+        sg_barCover.hidden = NO;
+        if (sg_barCover.image != image) {
+            if (!sg_barCoverHadImage && holder.window) {
+                CATransition *fade = [CATransition animation];
+                fade.type = kCATransitionFade;
+                fade.duration = 0.14;
+                [sg_barCover.layer addAnimation:fade forKey:@"sgr.cover"];
+            } else {
+                [sg_barCover.layer removeAnimationForKey:@"sgr.cover"];
+            }
+            sg_barCover.image = image;
+        }
+        sg_barCoverHadImage = YES;
+    } else if (state == SGRArtworkStateLoading) {
+        [sg_barCover.layer removeAnimationForKey:@"sgr.cover"];
+        sg_barCover.image = nil;
+        sg_barCover.hidden = NO;
+        sg_barCoverHadImage = NO;
+    } else {
+        [sg_barCover.layer removeAnimationForKey:@"sgr.cover"];
+        sg_barCover.image = nil;
+        sg_barCover.hidden = YES;
+        sg_barCoverHadImage = NO;
+    }
+    sg_syncingBarCover = NO;
+}
+
+@interface SGRBarCoverObserver : NSObject <SGPlayerStateObserver>
+@end
+@implementation SGRBarCoverObserver
+- (void)playerStateDidChange:(SPTPlayerState *)state {
+    syncBarArtwork();
+}
+@end
+static SGRBarCoverObserver *sg_barCoverObserver;
 
 UIView *SGRNowPlayingBarGlassPane(void) {
     return sg_cardGlass.window ? sg_cardGlass : nil;
@@ -257,7 +329,7 @@ static void roundView(UIView *view, CGFloat radius) {
 
 static void restyleCardContent(UIView *card) {
     SGForEachView(card, ^(UIView *v) {
-        if (inStrip(v, card)) return;
+        if (inStrip(v, card) || [v isKindOfClass:SGRBarCoverView.class]) return;
         CGSize size = v.bounds.size;
         BOOL square = size.width >= 36 && size.width <= 48 && fabs(size.width - size.height) < 1;
         if (!square || v.layer.cornerRadius <= 0) return;
@@ -273,6 +345,7 @@ static void restyleCardContent(UIView *card) {
         }
         sg_cardArtwork = outer;
     });
+    syncBarArtwork();
     __block UIView *progress = sg_progress;
     if (![progress isDescendantOfView:card]) {
         progress = nil;
@@ -581,6 +654,21 @@ static void placeTexts(UIView *bar) {
     });
 }
 
+void SGRNowPlayingBarResetMarquee(void) {
+    UIView *host = sg_container.viewIfLoaded;
+    if (!host) return;
+    [UIView performWithoutAnimation:^{
+        SGForEachView(host, ^(UIView *v) {
+            if (![v isKindOfClass:SGRBarText.class]) return;
+            SGRBarText *text = (SGRBarText *)v;
+            [text.title resetScroll];
+            [text.artists resetScroll];
+            [text.title layoutIfNeeded];
+            [text.artists layoutIfNeeded];
+        });
+    }];
+}
+
 // In the minimized tab bar's row (TabBar.x): the bar narrowed to the slot by its edges, so Spotify's content
 // lays itself out to the width, and moved down by a transform on the container's view, which Spotify's
 // layout leaves alone. The slot is the track card's height and the card is centred in it; in a Jam the strip,
@@ -614,7 +702,7 @@ static void setInlineTranslationY(UIView *view, CGFloat targetY) {
     view.transform = t;
 }
 
-static void placeInline(UIViewController *container) {
+static void placeInline(UIViewController *container, BOOL updateTexts) {
     UIView *view = container.view;
     UIView *bar = container.childViewControllers.firstObject.viewIfLoaded;
     CGRect track = CGRectIsNull(sg_trackFrame) ? bar.frame : sg_trackFrame;
@@ -641,13 +729,13 @@ static void placeInline(UIViewController *container) {
         // Above the bar the card takes the glass row's edges (SGRTabBarGlassRow).
         CGRect row = bar && bar.superview == view ? SGRTabBarGlassRow(view.superview) : CGRectNull;
         if (!edgesTo(bar, row, origin)) restoreEdges(bar);
-        if (bar) placeTexts(bar);
+        if (bar && updateTexts) placeTexts(bar);
         return;
     }
     setInlineTranslationY(view, CGRectGetMidY(slot) - origin.y - CGRectGetMidY(track));
     tuckExtras(bar, YES);
     sg_inline = view;
-    placeTexts(bar);
+    if (updateTexts) placeTexts(bar);
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         NSMutableString *clips = [NSMutableString string];
@@ -665,9 +753,13 @@ static void placeInline(UIViewController *container) {
 void SGRNowPlayingBarFollowTabBar(void) {
     UIViewController *container = sg_container;
     if (!container.isViewLoaded) return;
-    placeInline(container);
+    // Update bar edges & inline state first, then lay out at the settled width before placing texts
+    // so SGMarqueeLabel never lays out once at the stale pre-collapse width and again at the narrow width.
+    placeInline(container, NO);
     [container.view setNeedsLayout];
     [container.view layoutIfNeeded];
+    UIView *bar = container.childViewControllers.firstObject.viewIfLoaded;
+    if (bar) placeTexts(bar);
     SGRSnackbarFollowNowPlayingBar();
     SGRTooltipFollowNowPlayingBar();
     SGRChatComposerFollowTabBar();
@@ -820,7 +912,7 @@ static void styleNowPlayingBar(UIViewController *container) {
     // A card's, or in a Jam the box round the track's content; outside a Jam without a card the bar's own
     // frame stands for it, as before, since that box is padded.
     sg_trackFrame = card || strip ? trackFrame(bar, card, strip, stripFrame, container.view, &stripAbove) : CGRectNull;
-    placeInline(container);
+    placeInline(container, YES);
     // Styling is scoped to the actual compact bar, never Spotify's identical
     // controls at the top of a DJ request sheet (inPresented/inSheet above).
     SGRPlayerAppleMiniConnectIn(bar);
@@ -964,6 +1056,14 @@ static void restyleAfterPlayer(void) {
 %ctor {
     if (!SGRedesignedUI()) return;
     %init;
+    sg_barCoverObserver = [SGRBarCoverObserver new];
+    SGAddPlayerStateObserver(sg_barCoverObserver);
+    for (NSNotificationName name in @[SGRNowPlayingArtworkDidChangeNotification, SGRNowPlayingArtworkStateDidChangeNotification]) {
+        [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
+            if (NSThread.isMainThread) syncBarArtwork();
+            else dispatch_async(dispatch_get_main_queue(), ^{ syncBarArtwork(); });
+        }];
+    }
     // Below iOS 26 only: the redesign's iOS 26 bar stays as it is on main.
     if (SGBelowiOS26()) {
         [NSNotificationCenter.defaultCenter addObserverForName:SGPlayerTransitionEndedNotification object:nil queue:nil

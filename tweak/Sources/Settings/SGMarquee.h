@@ -9,4 +9,6 @@
 @property (nonatomic, copy) NSString *text;
 @property (nonatomic, strong) UIFont *font;
 @property (nonatomic, strong) UIColor *textColor;
+// Restarts the marquee at its leading rest position (x = 0) so a reveal from a static snapshot never jumps.
+- (void)resetScroll;
 @end

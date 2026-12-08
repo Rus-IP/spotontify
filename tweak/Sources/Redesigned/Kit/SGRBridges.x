@@ -11,6 +11,7 @@
 #pragma mark - now playing artwork
 
 NSNotificationName const SGRNowPlayingArtworkDidChangeNotification = @"spotifyglass.redesign.nowPlayingArtworkDidChange";
+NSNotificationName const SGRNowPlayingArtworkStateDidChangeNotification = @"spotifyglass.redesign.nowPlayingArtworkStateDidChange";
 
 // The picture published, the track it was published for, the picture it is (its key) and how it was had.
 static UIImage *sg_artwork;
@@ -19,14 +20,26 @@ static SGRArtworkQuality sg_artworkQuality;
 static NSUInteger sg_artworkSerial;
 // The playing track and the picture its metadata names.
 static NSString *sg_wantedURI, *sg_wantedKey;
+static NSUInteger sg_wantedGen;
+static BOOL sg_wantedHasURL, sg_wantedFailed;
 // Every picture published, held weakly, with the key it was published as. A view still showing one of
 // these while another picture is wanted is showing the last track's.
 static NSMapTable<UIImage *, NSString *> *sg_published;
+// Bounded in-memory cache of decoded covers for instant swaps across nearby tracks (future + reverse).
+static NSCache<NSString *, UIImage *> *sg_artworkCache;
 static NSURLSessionDataTask *sg_fetch;
+static NSMutableDictionary<NSString *, NSURLSessionDataTask *> *sg_prefetchTasks;
+static NSMutableSet<NSString *> *sg_prefetchFiles;
+static NSOrderedSet<NSString *> *sg_lastPrefetchKeys;
 
 // Retries of a fetch that failed, and how long before each.
 static const NSTimeInterval kFetchRetry = 2;
 static const NSUInteger kFetchAttempts = 2;
+// Memory-bounded decoded cover cache and queue prefetch window (upcoming + recent tracks).
+static const NSUInteger kArtworkCacheCount = 24;
+static const NSUInteger kArtworkCacheBytes = 32 * 1024 * 1024;
+static const NSUInteger kPrefetchFuture = 5;
+static const NSUInteger kPrefetchReverse = 2;
 
 static void artworkLog(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
 static void artworkLog(NSString *format, ...) {
@@ -69,7 +82,20 @@ static NSString *pictureOf(SPTPlayerTrack *track, NSURL **url) {
     return nil;
 }
 
+static void cacheArtwork(NSString *key, UIImage *image) {
+    if (!key.length || !image || !sg_artworkCache) return;
+    CGFloat scale = image.scale > 0 ? image.scale : 1;
+    NSUInteger pixels = (NSUInteger)(image.size.width * scale * image.size.height * scale);
+    NSUInteger cost = pixels > 0 ? pixels * 4 : 640 * 640 * 4;
+    [sg_artworkCache setObject:image forKey:key cost:cost];
+}
+
+static void postArtworkState(void) {
+    [NSNotificationCenter.defaultCenter postNotificationName:SGRNowPlayingArtworkStateDidChangeNotification object:nil];
+}
+
 static void publish(UIImage *image, NSString *key, SGRArtworkQuality quality) {
+    if (quality == SGRArtworkQualityExact) cacheArtwork(key, image);
     sg_artwork = image;
     sg_artworkURI = sg_wantedURI;
     sg_artworkKey = key;
@@ -100,41 +126,65 @@ static NSURLSession *artworkSession(void) {
 }
 
 // A stored cover is read and decoded off the main thread; there is nothing to try again.
-static void loadStoredPicture(NSString *key, NSURL *url) {
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+static void loadStoredPicture(NSString *key, NSURL *url, NSUInteger gen, BOOL prefetch) {
+    if (prefetch) {
+        if ([sg_prefetchFiles containsObject:key]) return;
+        [sg_prefetchFiles addObject:key];
+    }
+    qos_class_t qos = prefetch ? QOS_CLASS_UTILITY : QOS_CLASS_USER_INITIATED;
+    dispatch_async(dispatch_get_global_queue(qos, 0), ^{
         UIImage *image = [UIImage imageWithContentsOfFile:url.path];
         image = image.imageByPreparingForDisplay ?: image;
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (!image) artworkLog(@"%@ not read, the screens stand in", key);
-            else if ([key isEqualToString:sg_wantedKey]) publish(image, key, SGRArtworkQualityExact);
+            if (prefetch) [sg_prefetchFiles removeObject:key];
+            if (image) {
+                cacheArtwork(key, image);
+                if ([key isEqualToString:sg_wantedKey]
+                    && !([sg_artworkKey isEqualToString:key] && sg_artworkQuality == SGRArtworkQualityExact)) {
+                    publish(image, key, SGRArtworkQualityExact);
+                }
+            } else if (!prefetch && gen == sg_wantedGen && [key isEqualToString:sg_wantedKey]) {
+                artworkLog(@"%@ not read, the screens stand in", key);
+                sg_wantedFailed = YES;
+                postArtworkState();
+            }
         });
     });
 }
 
-static void fetchPicture(NSString *key, NSURL *url, NSUInteger attempt) {
+static void fetchPicture(NSString *key, NSURL *url, NSUInteger gen, NSUInteger attempt) {
     if (url.isFileURL) {
-        loadStoredPicture(key, url);
+        loadStoredPicture(key, url, gen, NO);
         return;
     }
     CFTimeInterval started = CACurrentMediaTime();
-    sg_fetch = [artworkSession() dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+    __block __weak NSURLSessionDataTask *weakTask = nil;
+    NSURLSessionDataTask *task = [artworkSession() dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
         UIImage *image = data.length && status == 200 ? [UIImage imageWithData:data] : nil;
         // Decoded here, off the main thread, rather than on the first frame that draws it.
         image = image.imageByPreparingForDisplay ?: image;
         dispatch_async(dispatch_get_main_queue(), ^{
+            NSURLSessionDataTask *t = weakTask;
+            if (t && sg_fetch == t) sg_fetch = nil;
+            if (image) cacheArtwork(key, image);
             if (error.code == NSURLErrorCancelled) return;
-            // A newer track asked for another picture meanwhile: this one would put the old one back.
-            if (![key isEqualToString:sg_wantedKey]) {
-                artworkLog(@"%@ came after the track moved on to %@, dropped", key, sg_wantedKey);
+            // A newer track asked for another picture meanwhile: keep it cached, do not overwrite current.
+            if (gen != sg_wantedGen || ![key isEqualToString:sg_wantedKey]) {
+                artworkLog(@"%@ came after the track moved on to %@, cached", key, sg_wantedKey);
                 return;
             }
             if (!image) {
                 artworkLog(@"%@ not fetched (%ld, %@), attempt %lu", key, (long)status, error.localizedDescription, (unsigned long)attempt + 1);
-                if (attempt + 1 >= kFetchAttempts) return;
+                if (attempt + 1 >= kFetchAttempts) {
+                    sg_wantedFailed = YES;
+                    postArtworkState();
+                    return;
+                }
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kFetchRetry * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    if ([key isEqualToString:sg_wantedKey] && !([sg_artworkKey isEqualToString:key] && sg_artworkQuality == SGRArtworkQualityExact)) {
-                        fetchPicture(key, url, attempt + 1);
+                    if (gen == sg_wantedGen && [key isEqualToString:sg_wantedKey]
+                        && !([sg_artworkKey isEqualToString:key] && sg_artworkQuality == SGRArtworkQualityExact)) {
+                        fetchPicture(key, url, gen, attempt + 1);
                     }
                 });
                 return;
@@ -143,7 +193,99 @@ static void fetchPicture(NSString *key, NSURL *url, NSUInteger attempt) {
             publish(image, key, SGRArtworkQualityExact);
         });
     }];
-    [sg_fetch resume];
+    weakTask = task;
+    task.priority = NSURLSessionTaskPriorityHigh;
+    sg_fetch = task;
+    [task resume];
+}
+
+static void prefetchPicture(NSString *key, NSURL *url) {
+    if (!key.length || !url || [sg_artworkCache objectForKey:key]) return;
+    if (url.isFileURL) {
+        loadStoredPicture(key, url, 0, YES);
+        return;
+    }
+    if (sg_prefetchTasks[key]) return;
+    __block __weak NSURLSessionDataTask *weakTask = nil;
+    NSURLSessionDataTask *task = [artworkSession() dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        UIImage *image = data.length && status == 200 ? [UIImage imageWithData:data] : nil;
+        image = image.imageByPreparingForDisplay ?: image;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSURLSessionDataTask *t = weakTask;
+            if (t && sg_prefetchTasks[key] == t) [sg_prefetchTasks removeObjectForKey:key];
+            if (image) {
+                cacheArtwork(key, image);
+                if ([key isEqualToString:sg_wantedKey]
+                    && !([sg_artworkKey isEqualToString:key] && sg_artworkQuality == SGRArtworkQualityExact)) {
+                    publish(image, key, SGRArtworkQualityExact);
+                }
+                return;
+            }
+            if (error.code == NSURLErrorCancelled) return;
+            // If the user switched to this track while its prefetch was in flight and it failed,
+            // fall through to the primary retry path so it gets another attempt or falls back cleanly.
+            if ([key isEqualToString:sg_wantedKey] && !sg_fetch
+                && !([sg_artworkKey isEqualToString:key] && sg_artworkQuality == SGRArtworkQualityExact)) {
+                fetchPicture(key, url, sg_wantedGen, 1);
+            }
+        });
+    }];
+    weakTask = task;
+    task.priority = NSURLSessionTaskPriorityLow;
+    sg_prefetchTasks[key] = task;
+    [task resume];
+}
+
+// Preloads covers for the next few tracks in `state.future` and the most recent tracks in `state.reverse`
+// so switching tracks swaps from RAM in 0 ms, cancelling prefetches that fall out of the window.
+static void prefetchNearby(SPTPlayerState *state) {
+    if (!state || !sg_artworkCache) return;
+    NSMutableOrderedSet<NSString *> *desiredKeys = [NSMutableOrderedSet orderedSetWithCapacity:kPrefetchFuture + kPrefetchReverse];
+    NSMutableDictionary<NSString *, NSURL *> *desiredURLs = [NSMutableDictionary dictionaryWithCapacity:kPrefetchFuture + kPrefetchReverse];
+
+    void (^collect)(id<NSFastEnumeration>, NSUInteger) = ^(id<NSFastEnumeration> tracks, NSUInteger limit) {
+        NSUInteger added = 0;
+        for (id raw in tracks) {
+            if (added >= limit) break;
+            if (![raw respondsToSelector:@selector(metadata)]) continue;
+            NSURL *url = nil;
+            NSString *key = pictureOf((SPTPlayerTrack *)raw, &url);
+            if (!key.length || !url || [key isEqualToString:sg_wantedKey]) continue;
+            if (![desiredKeys containsObject:key]) {
+                [desiredKeys addObject:key];
+                desiredURLs[key] = url;
+            }
+            added++;
+        }
+    };
+
+    id future = [state respondsToSelector:@selector(future)] ? state.future : nil;
+    if ([future isKindOfClass:NSArray.class]) collect((NSArray *)future, kPrefetchFuture);
+    id reverse = [state respondsToSelector:@selector(reverse)] ? state.reverse : nil;
+    if ([reverse isKindOfClass:NSArray.class]) collect([(NSArray *)reverse reverseObjectEnumerator], kPrefetchReverse);
+
+    BOOL allReadyOrPending = [desiredKeys isEqualToOrderedSet:sg_lastPrefetchKeys];
+    if (allReadyOrPending) {
+        for (NSString *key in desiredKeys) {
+            if (![sg_artworkCache objectForKey:key] && !sg_prefetchTasks[key] && ![sg_prefetchFiles containsObject:key]) {
+                allReadyOrPending = NO;
+                break;
+            }
+        }
+        if (allReadyOrPending) return;
+    }
+    sg_lastPrefetchKeys = [desiredKeys copy];
+
+    for (NSString *inFlight in [sg_prefetchTasks allKeys]) {
+        if (![desiredKeys containsObject:inFlight] && ![inFlight isEqualToString:sg_wantedKey]) {
+            [sg_prefetchTasks[inFlight] cancel];
+            [sg_prefetchTasks removeObjectForKey:inFlight];
+        }
+    }
+    for (NSString *key in desiredKeys) {
+        prefetchPicture(key, desiredURLs[key]);
+    }
 }
 
 // A local file whose metadata names no picture: its own cover, found where Spotify shows it elsewhere
@@ -161,22 +303,64 @@ static BOOL publishLocalCover(void) {
 // Brings the playing track's picture up to date with the player's state, and fetches a picture newly
 // wanted. Called on every state report and before any view read is believed, whichever comes first.
 static void followPlayer(void) {
-    SPTPlayerTrack *track = SGPlayerState().track;
+    SPTPlayerState *state = SGPlayerState();
+    SPTPlayerTrack *track = state.track;
     NSString *uri = SGURIString(track.URI);
     if (!uri) return;
-    // The same track is looked at again only while its metadata has named no picture yet.
-    if ([uri isEqualToString:sg_wantedURI] && ![sg_wantedKey hasPrefix:@"track:"]) return;
+    // The same track is looked at again only while its metadata has named no picture yet;
+    // queue changes can still update the nearby prefetch window.
+    if ([uri isEqualToString:sg_wantedURI] && ![sg_wantedKey hasPrefix:@"track:"]) {
+        prefetchNearby(state);
+        return;
+    }
     sg_wantedURI = uri;
     NSURL *url = nil;
     // A track whose metadata names no picture is its own key: only the screens can show it then.
     NSString *key = pictureOf(track, &url) ?: [@"track:" stringByAppendingString:uri];
-    if ([key isEqualToString:sg_wantedKey]) return;
+    if ([key isEqualToString:sg_wantedKey]) {
+        if ([sg_artworkKey isEqualToString:key]) sg_artworkURI = uri;
+        prefetchNearby(state);
+        postArtworkState();
+        return;
+    }
     sg_wantedKey = key;
+    sg_wantedGen++;
+    sg_wantedHasURL = (url != nil);
+    sg_wantedFailed = NO;
     [sg_fetch cancel];
     sg_fetch = nil;
-    if ([key isEqualToString:sg_artworkKey] && sg_artworkQuality == SGRArtworkQualityExact) return;
-    if (url) fetchPicture(key, url, 0);
-    else publishLocalCover();
+
+    if ([key isEqualToString:sg_artworkKey] && sg_artworkQuality == SGRArtworkQualityExact) {
+        sg_artworkURI = uri;
+        prefetchNearby(state);
+        postArtworkState();
+        return;
+    }
+    UIImage *cached = [sg_artworkCache objectForKey:key];
+    if (cached) {
+        publish(cached, key, SGRArtworkQualityExact);
+        prefetchNearby(state);
+        return;
+    }
+    NSURLSessionDataTask *inFlight = sg_prefetchTasks[key];
+    if (inFlight) {
+        inFlight.priority = NSURLSessionTaskPriorityHigh;
+        prefetchNearby(state);
+        postArtworkState();
+        return;
+    }
+    if ([sg_prefetchFiles containsObject:key]) {
+        prefetchNearby(state);
+        postArtworkState();
+        return;
+    }
+    if (url) {
+        fetchPicture(key, url, sg_wantedGen, 0);
+        postArtworkState();
+    } else {
+        if (!publishLocalCover()) postArtworkState();
+    }
+    prefetchNearby(state);
 }
 
 void SGRSetNowPlayingArtwork(UIImage *image, NSString *trackURI, SGRArtworkQuality quality) {
@@ -207,6 +391,33 @@ UIImage *SGRNowPlayingArtwork(NSString **trackURI, NSString **identity) {
     return sg_artwork;
 }
 
+UIImage *SGRCurrentTrackArtwork(SGRArtworkState *state, NSString **trackURI) {
+    followPlayer();
+    if (trackURI) *trackURI = sg_wantedURI;
+    if (!sg_wantedKey) {
+        if (state) *state = SGRArtworkStateUnavailable;
+        return nil;
+    }
+    if ([sg_artworkKey isEqualToString:sg_wantedKey] && sg_artwork) {
+        if (sg_artworkQuality >= SGRArtworkQualityHigh || !sg_wantedHasURL || sg_wantedFailed) {
+            if (state) *state = SGRArtworkStateReady;
+            return sg_artwork;
+        }
+    }
+    UIImage *cached = [sg_artworkCache objectForKey:sg_wantedKey];
+    if (cached) {
+        publish(cached, sg_wantedKey, SGRArtworkQualityExact);
+        if (state) *state = SGRArtworkStateReady;
+        return cached;
+    }
+    if (sg_wantedHasURL && !sg_wantedFailed) {
+        if (state) *state = SGRArtworkStateLoading;
+        return nil;
+    }
+    if (state) *state = SGRArtworkStateUnavailable;
+    return nil;
+}
+
 // The player's reports, in the order they come.
 @interface SGRArtworkFollower : NSObject <SGPlayerStateObserver>
 @end
@@ -229,11 +440,11 @@ static void publishBarArtwork(void) {
     UIView *holder = SGRFindByIdentifier(card, @"Encore.ImageView", &kBarImageKey);
     UIImageView *cover = nil;
     for (UIView *sub in holder.subviews) {
-        if ([sub isKindOfClass:UIImageView.class]) cover = (UIImageView *)sub;
+        if ([sub isMemberOfClass:UIImageView.class]) cover = (UIImageView *)sub;
     }
     UIImage *image = cover.image;
     NSString *uri = SGURIString(SGPlayerState().track.URI);
-    if (!image || !uri) return;
+    if (!image || !uri || image.renderingMode == UIImageRenderingModeAlwaysTemplate || image.isSymbolImage) return;
     SGRSetNowPlayingArtwork(image, uri, SGRArtworkQualityLow);
 }
 
@@ -319,6 +530,11 @@ void SGRObservePlayerTransition(id owner, void (^began)(id owner), void (^ended)
     // By pointer: two images of one picture are still two reads.
     sg_published = [[NSMapTable alloc] initWithKeyOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality
                                              valueOptions:NSPointerFunctionsStrongMemory capacity:16];
+    sg_artworkCache = [NSCache new];
+    sg_artworkCache.countLimit = kArtworkCacheCount;
+    sg_artworkCache.totalCostLimit = kArtworkCacheBytes;
+    sg_prefetchTasks = [NSMutableDictionary dictionary];
+    sg_prefetchFiles = [NSMutableSet set];
     // Ahead of the watchers, so the picture a track wants is known before any screen is read for it.
     sg_follower = [SGRArtworkFollower new];
     SGAddPlayerStateObserver(sg_follower);

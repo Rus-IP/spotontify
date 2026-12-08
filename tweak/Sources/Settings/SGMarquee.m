@@ -59,16 +59,38 @@ static NSString *const kScroll = @"sg.marquee";
     [self setNeedsLayout];
 }
 
+- (void)resetScroll {
+    _scrolled = -1;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [_label.layer removeAnimationForKey:kScroll];
+    [CATransaction commit];
+    [self setNeedsLayout];
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGSize size = self.bounds.size;
+    if (size.width <= 0 || size.height <= 0) {
+        _scrolled = 0;
+        [_label.layer removeAnimationForKey:kScroll];
+        return;
+    }
     CGFloat textWidth = ceil([_label sizeThatFits:CGSizeMake(CGFLOAT_MAX, size.height)].width);
     CGFloat overflow = textWidth - size.width;
     BOOL scrolls = overflow > 0.5 && !UIAccessibilityIsReduceMotionEnabled() && self.window;
-    _label.lineBreakMode = scrolls ? NSLineBreakByClipping : NSLineBreakByTruncatingTail;
     CGRect frame = CGRectMake(0, 0, scrolls ? textWidth : size.width, size.height);
-    if (!CGRectEqualToRect(_label.frame, frame)) _label.frame = frame;
+    // Keep the inner label's width change out of enclosing spring/layout animations (e.g. tab bar
+    // minimize), so the glyphs never bounce horizontally while the outer view resizes.
+    [UIView performWithoutAnimation:^{
+        self->_label.lineBreakMode = scrolls ? NSLineBreakByClipping : NSLineBreakByTruncatingTail;
+        if (!CGRectEqualToRect(self->_label.frame, frame)) self->_label.frame = frame;
+    }];
 
+    // Standalone CALayer properties animate implicitly (0.25s) unless disabled, which wiped the
+    // trailing fade mask from zero frame when scrolling first turned on during a collapse.
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     self.layer.mask = scrolls ? _fade : nil;
     if (scrolls) {
         _fade.frame = self.bounds;
@@ -77,9 +99,10 @@ static NSString *const kScroll = @"sg.marquee";
         _fade.colors = @[(id)UIColor.blackColor.CGColor, (id)UIColor.blackColor.CGColor, (id)UIColor.clearColor.CGColor];
         _fade.locations = @[@0, @(1 - edge), @1];
     }
+    [CATransaction commit];
 
     CGFloat travel = scrolls ? overflow + kFade : 0;
-    if (travel == _scrolled && [_label.layer animationForKey:kScroll]) return;
+    if (_scrolled >= 0 && fabs(travel - _scrolled) <= 0.5 && (!scrolls || [_label.layer animationForKey:kScroll])) return;
     _scrolled = travel;
     [_label.layer removeAnimationForKey:kScroll];
     if (!scrolls) return;

@@ -1351,6 +1351,11 @@ static UIImage *SGRMorphRenderButtonGlyph(UIView *button, UIView *glassSubview) 
     [_scrimView removeFromSuperview];
     [_jamStripView removeFromSuperview];
     #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    if (!presenting && completed) {
+        // The close snapshot was rendered at the marquee's leading rest (tx = 0); reset the live bar's
+        // marquee in the same transaction so revealing the real mini-player never jumps mid-scroll.
+        SGRNowPlayingBarResetMarquee();
+    }
     for (SGRMorphHeaderProxy *proxy in _headerProxies) {
         UIView *btn = proxy.sourceButton;
         if (btn) {

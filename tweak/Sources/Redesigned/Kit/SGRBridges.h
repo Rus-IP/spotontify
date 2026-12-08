@@ -28,8 +28,16 @@ typedef NS_ENUM(NSInteger, SGRArtworkQuality) {
     SGRArtworkQualityHigh,    // the player's own cover
     SGRArtworkQualityExact,   // the picture the track's metadata names, fetched by the Kit
 };
+typedef NS_ENUM(NSInteger, SGRArtworkState) {
+    SGRArtworkStateUnavailable,  // no cover URL (or offline fetch failed): let Spotify's view show
+    SGRArtworkStateLoading,      // exact cover fetch in flight for the playing track
+    SGRArtworkStateReady,        // exact/cached cover ready for the playing track
+};
 // Posted when the artwork changes, object nil, userInfo image, trackURI and quality.
 extern NSNotificationName const SGRNowPlayingArtworkDidChangeNotification;
+// Posted on the main thread when the playing track's artwork readiness changes (track switched to an
+// uncached cover, or a fetch failed and fell back to Spotify's view).
+extern NSNotificationName const SGRNowPlayingArtworkStateDidChangeNotification;
 // A picture read off a screen for `trackURI`: ignored unless that track is still the one playing, when
 // it is a picture already published for another track, when a better one is in for this picture, and
 // when it is the same image again.
@@ -38,6 +46,8 @@ void SGRSetNowPlayingArtwork(UIImage *image, NSString *trackURI, SGRArtworkQuali
 // animated:]: the same identity is the same picture) are filled when asked for. Until the playing
 // track's own picture is in, this is the last one.
 UIImage *SGRNowPlayingArtwork(NSString **trackURI, NSString **identity);
+// The playing track's own cover if cached or fetched (never a previous track's cover), and its readiness.
+UIImage *SGRCurrentTrackArtwork(SGRArtworkState *state, NSString **trackURI);
 
 #pragma mark - the player's open and close
 

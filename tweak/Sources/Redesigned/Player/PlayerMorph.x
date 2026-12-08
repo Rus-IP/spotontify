@@ -372,7 +372,7 @@ static CGFloat screenRadius(void) {
                 self->_cover.layer.cornerRadius = lerp(from.size.width / 2, SGRRadiusArtwork * SGRPlayerCoverScale() * scale, t);
                 // Over an animated artwork the player's cover is hidden: fade the flown thumbnail out
                 // early (matching SGRMorphOpenAnimatedCoverWindow) before the full-bleed clip appears.
-                self->_cover.alpha = SGRPlayerMotionShowing() ? 1 - ramp(0, 0.30, t) : 1;
+                self->_cover.alpha = SGRPlayerMotionShowing() ? 1 - ramp(0.15, 0.48, t) : 1;
             }
         }
     }];

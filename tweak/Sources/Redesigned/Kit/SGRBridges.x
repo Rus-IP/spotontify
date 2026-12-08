@@ -94,6 +94,13 @@ static void postArtworkState(void) {
     [NSNotificationCenter.defaultCenter postNotificationName:SGRNowPlayingArtworkStateDidChangeNotification object:nil];
 }
 
+static BOOL isOfflineError(NSError *error) {
+    if (![error.domain isEqualToString:NSURLErrorDomain]) return NO;
+    return error.code == NSURLErrorNotConnectedToInternet
+        || error.code == NSURLErrorDataNotAllowed
+        || error.code == NSURLErrorNetworkConnectionLost;
+}
+
 static void publish(UIImage *image, NSString *key, SGRArtworkQuality quality) {
     if (quality == SGRArtworkQualityExact) cacheArtwork(key, image);
     sg_artwork = image;
@@ -143,7 +150,8 @@ static void loadStoredPicture(NSString *key, NSURL *url, NSUInteger gen, BOOL pr
                     && !([sg_artworkKey isEqualToString:key] && sg_artworkQuality == SGRArtworkQualityExact)) {
                     publish(image, key, SGRArtworkQualityExact);
                 }
-            } else if (!prefetch && gen == sg_wantedGen && [key isEqualToString:sg_wantedKey]) {
+            } else if ([key isEqualToString:sg_wantedKey] && (prefetch || gen == sg_wantedGen)
+                       && ![sg_artworkCache objectForKey:key]) {
                 artworkLog(@"%@ not read, the screens stand in", key);
                 sg_wantedFailed = YES;
                 postArtworkState();
@@ -176,7 +184,7 @@ static void fetchPicture(NSString *key, NSURL *url, NSUInteger gen, NSUInteger a
             }
             if (!image) {
                 artworkLog(@"%@ not fetched (%ld, %@), attempt %lu", key, (long)status, error.localizedDescription, (unsigned long)attempt + 1);
-                if (attempt + 1 >= kFetchAttempts) {
+                if (isOfflineError(error) || attempt + 1 >= kFetchAttempts) {
                     sg_wantedFailed = YES;
                     postArtworkState();
                     return;
@@ -227,7 +235,12 @@ static void prefetchPicture(NSString *key, NSURL *url) {
             // fall through to the primary retry path so it gets another attempt or falls back cleanly.
             if ([key isEqualToString:sg_wantedKey] && !sg_fetch
                 && !([sg_artworkKey isEqualToString:key] && sg_artworkQuality == SGRArtworkQualityExact)) {
-                fetchPicture(key, url, sg_wantedGen, 1);
+                if (isOfflineError(error)) {
+                    sg_wantedFailed = YES;
+                    postArtworkState();
+                } else {
+                    fetchPicture(key, url, sg_wantedGen, 1);
+                }
             }
         });
     }];

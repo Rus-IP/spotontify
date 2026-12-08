@@ -49,10 +49,9 @@ SGRMorphWindow SGRMorphOpenJamWindow(void) {
 }
 
 SGRMorphWindow SGRMorphOpenAnimatedCoverWindow(void) {
-    // Dissolve the mini-player's static thumbnail with the bar content before the full-bleed
-    // animated artwork fades in (SGRMorphOpenPlayerWindow starts at 0.48), so the square cover
-    // never sits on top of the expanding animated cover.
-    return (SGRMorphWindow){ 0.00, 0.30 };
+    // Dissolve the mini-player's static thumbnail right into SGRMorphOpenPlayerWindow (0.48..0.86),
+    // so the square cover never overlaps the expanding animated cover and leaves no empty glass gap.
+    return (SGRMorphWindow){ 0.15, 0.48 };
 }
 
 SGRMorphWindow SGRMorphOpenCoverShadowWindow(void) {
@@ -356,7 +355,7 @@ SGRMorphFrameState SGRMorphEvaluateOpen(SGRMorphEndpoints ep, CGFloat p) {
     CGFloat playerAlpha = SGRMorphSmoothstep(playerWin.start, playerWin.end, t);
     CGFloat jamAlpha = ep.hasJamStrip ? (1.0 - SGRMorphSmoothstep(jamWin.start, jamWin.end, t)) : 0.0;
     CGFloat coverAlpha = ep.animatedArtwork ? (1.0 - SGRMorphSmoothstep(animWin.start, animWin.end, t)) : 1.0;
-    CGFloat coverShadowAlpha = coverAlpha * SGRMorphSmoothstep(shadowWin.start, shadowWin.end, t);
+    CGFloat coverShadowAlpha = ep.animatedArtwork ? 0.0 : SGRMorphSmoothstep(shadowWin.start, shadowWin.end, t);
 
     CGRect coverStartLocal = SGRMorphBarArtworkLocalRect(ep);
     CGRect coverEndLocal = SGRMorphPlayerCoverLocalRect(ep);

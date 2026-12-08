@@ -106,6 +106,7 @@ CGFloat SGRNowPlayingBarInlineShift(void) { return 0; }
 void SGRNowPlayingBarRestoreLegacyCard(void) {}
 BOOL SGRLegacyTabBarMinimized(void) { return NO; }
 void SGRNowPlayingBarPlumpReset(void) {}
+void SGRNowPlayingBarResetMarquee(void) {}
 BOOL SGRTabBarMinimized(void) { return NO; }
 UIView *SGRDarkenGlass(UIView *pane, const void *key, CGFloat radius, CGFloat alpha) { return nil; }
 

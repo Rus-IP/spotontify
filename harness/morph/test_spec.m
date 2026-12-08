@@ -322,15 +322,16 @@ static void test_evaluate_open_expanded_and_compact(void) {
         CHECK(CGRectEqualToRect(s1.coverRect, d0.coverRect), "open p=1 coverRect == dragDown 0 coverRect");
     }
 
-    // Animated artwork fades coverAlpha 1 -> 0 across 0.00..0.30 (before player fades in at 0.48),
+    // Animated artwork fades coverAlpha 1 -> 0 across 0.15..0.48 (meeting player fade-in at 0.48),
     // leaving coverShadowAlpha == 0 throughout.
     SGRMorphEndpoints animEp = makeReferenceEndpoints(NO, YES, NO);
     CHECK_NEAR(SGRMorphEvaluateOpen(animEp, 0.00).coverAlpha, 1.0, 1e-6, "anim cover p=0.00");
     CHECK_NEAR(SGRMorphEvaluateOpen(animEp, 0.00).coverShadowAlpha, 0.0, 1e-6, "anim shadow p=0.00");
-    CGFloat midCover = SGRMorphEvaluateOpen(animEp, 0.15).coverAlpha;
-    CHECK(midCover > 0.0 && midCover < 1.0, "anim cover p=0.15 mid-fade");
-    CHECK_NEAR(SGRMorphEvaluateOpen(animEp, 0.30).coverAlpha, 0.0, 1e-6, "anim cover p=0.30");
-    CHECK_NEAR(SGRMorphEvaluateOpen(animEp, 0.48).coverAlpha, 0.0, 1e-6, "anim cover gone before player fade-in");
+    CHECK_NEAR(SGRMorphEvaluateOpen(animEp, 0.15).coverAlpha, 1.0, 1e-6, "anim cover p=0.15");
+    CGFloat midCover = SGRMorphEvaluateOpen(animEp, 0.315).coverAlpha;
+    CHECK(midCover > 0.0 && midCover < 1.0, "anim cover p=0.315 mid-fade");
+    CHECK_NEAR(SGRMorphEvaluateOpen(animEp, 0.46).coverShadowAlpha, 0.0, 1e-6, "anim shadow p=0.46");
+    CHECK_NEAR(SGRMorphEvaluateOpen(animEp, 0.48).coverAlpha, 0.0, 1e-6, "anim cover gone at player fade-in");
     CHECK_NEAR(SGRMorphEvaluateOpen(animEp, 0.60).coverShadowAlpha, 0.0, 1e-6, "anim shadow p=0.60");
     CHECK_NEAR(SGRMorphEvaluateOpen(animEp, 1.00).coverAlpha, 0.0, 1e-6, "anim cover p=1.00");
     CHECK_NEAR(SGRMorphEvaluateOpen(animEp, 1.00).coverShadowAlpha, 0.0, 1e-6, "anim shadow p=1.00");

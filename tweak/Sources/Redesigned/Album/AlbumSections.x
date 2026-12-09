@@ -66,14 +66,17 @@ static BOOL isKept(UIView *content) {
 // Kept on the cell so its own passes, which size the content to the cell again, do not undo it.
 static void settle(UICollectionViewCell *cell, CGFloat natural, CGFloat lead) {
     UIView *content = cell.contentView;
-    objc_setAssociatedObject(cell, &kSettledKey, @[@(natural), @(lead)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSArray<NSNumber *> *stored = objc_getAssociatedObject(cell, &kSettledKey);
+    if (!stored || stored[0].doubleValue != natural || stored[1].doubleValue != lead) {
+        objc_setAssociatedObject(cell, &kSettledKey, @[@(natural), @(lead)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     if (content.autoresizingMask & UIViewAutoresizingFlexibleHeight) content.autoresizingMask &= ~UIViewAutoresizingFlexibleHeight;
     CGRect frame = CGRectMake(0, lead, cell.bounds.size.width, natural);
     if (!CGRectEqualToRect(content.frame, frame)) content.frame = frame;
     BOOL dropped = lead == 0;
     if (content.hidden != dropped) content.hidden = dropped;
     if (!cell.clipsToBounds) cell.clipsToBounds = YES;
-    cell.accessibilityElementsHidden = dropped;
+    if (cell.accessibilityElementsHidden != dropped) cell.accessibilityElementsHidden = dropped;
 }
 
 static void unsettle(UICollectionViewCell *cell) {
@@ -232,11 +235,23 @@ static void logOnce(NSString *what) {
     return result;
 }
 
-// The cell's own passes size the content to the cell again.
+// Skip %orig while settled (both dropped lead == 0 and kept lead > 0): -[UICollectionViewCell layoutSubviews]
+// resets contentView.frame back to cell.bounds, fighting settle()'s frame and deadlocking iOS 26's interactive
+// sheet-dismissal layout pass (see HomeSections.x). Visible kept cells still clear their cell paint here since
+// AlbumField.x's layoutSubviews sits below us in the %orig chain.
 - (void)layoutSubviews {
+    UICollectionViewCell *cell = (UICollectionViewCell *)self;
+    NSArray<NSNumber *> *settled = objc_getAssociatedObject(cell, &kSettledKey);
+    if (settled) {
+        if (isFooterContent(cell.contentView.subviews.firstObject) && SGRAlbumPageOf(cell)) {
+            CGFloat lead = settled[1].doubleValue;
+            settle(cell, settled[0].doubleValue, lead);
+            if (lead > 0) SGRClearCellPaint(cell);
+            return;
+        }
+        unsettle(cell);
+    }
     %orig;
-    NSArray<NSNumber *> *settled = objc_getAssociatedObject(self, &kSettledKey);
-    if (settled) settle((UICollectionViewCell *)self, settled[0].doubleValue, settled[1].doubleValue);
 }
 
 - (void)prepareForReuse {

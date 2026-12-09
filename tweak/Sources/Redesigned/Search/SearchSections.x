@@ -85,13 +85,16 @@ static void shift(UICollectionViewCell *cell) {
 
 static void collapse(UICollectionViewCell *cell, CGFloat natural) {
     UIView *content = cell.contentView;
-    objc_setAssociatedObject(cell, &kCollapsedKey, @(natural), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSNumber *stored = objc_getAssociatedObject(cell, &kCollapsedKey);
+    if (!stored || stored.doubleValue != natural) {
+        objc_setAssociatedObject(cell, &kCollapsedKey, @(natural), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     if (content.autoresizingMask & UIViewAutoresizingFlexibleHeight) content.autoresizingMask &= ~UIViewAutoresizingFlexibleHeight;
     CGRect frame = CGRectMake(0, 0, cell.bounds.size.width, natural);
     if (!CGRectEqualToRect(content.frame, frame)) content.frame = frame;
     if (!content.hidden) content.hidden = YES;
     if (!cell.clipsToBounds) cell.clipsToBounds = YES;
-    cell.accessibilityElementsHidden = YES;
+    if (!cell.accessibilityElementsHidden) cell.accessibilityElementsHidden = YES;
 }
 
 static void expand(UICollectionViewCell *cell) {
@@ -191,12 +194,19 @@ static void measureSoon(void) {
     if (isBrowseCell(cell.contentView)) shift(cell);
 }
 
-// The cell's own passes may size the content to the cell again, and a cell laid out before the gap was known takes it here.
+// Skip %orig while collapsed (see HomeSections.x: avoids 0 <-> natural layout ping-pong during interactive sheet dismissal).
 - (void)layoutSubviews {
-    %orig;
     UICollectionViewCell *cell = (UICollectionViewCell *)self;
     NSNumber *natural = objc_getAssociatedObject(cell, &kCollapsedKey);
-    if (natural) collapse(cell, natural.doubleValue);
+    if (natural) {
+        if (isBrowseCell(cell.contentView)) {
+            collapse(cell, natural.doubleValue);
+            if (sg_gap > 0) shift(cell);
+            return;
+        }
+        expand(cell);
+    }
+    %orig;
     if (sg_gap > 0 && isBrowseCell(cell.contentView)) shift(cell);
 }
 

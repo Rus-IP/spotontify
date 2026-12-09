@@ -126,13 +126,16 @@ static BOOL onPageList(UICollectionViewCell *cell) {
 
 static void settle(UICollectionViewCell *cell, CGFloat natural) {
     UIView *content = cell.contentView;
-    objc_setAssociatedObject(cell, &kSettledKey, @(natural), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSNumber *stored = objc_getAssociatedObject(cell, &kSettledKey);
+    if (!stored || stored.doubleValue != natural) {
+        objc_setAssociatedObject(cell, &kSettledKey, @(natural), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     if (content.autoresizingMask & UIViewAutoresizingFlexibleHeight) content.autoresizingMask &= ~UIViewAutoresizingFlexibleHeight;
     CGRect frame = CGRectMake(0, 0, cell.bounds.size.width, natural);
     if (!CGRectEqualToRect(content.frame, frame)) content.frame = frame;
     if (!content.hidden) content.hidden = YES;
     if (!cell.clipsToBounds) cell.clipsToBounds = YES;
-    cell.accessibilityElementsHidden = YES;
+    if (!cell.accessibilityElementsHidden) cell.accessibilityElementsHidden = YES;
 }
 
 static void unsettle(UICollectionViewCell *cell) {
@@ -224,12 +227,18 @@ static void logOnce(NSString *what) {
     return result;
 }
 
-// The cell's own passes size the content to the cell again.
+// Skip %orig while dropped/settled (see HomeSections.x: avoids 0 <-> natural layout ping-pong during interactive sheet dismissal).
 - (void)layoutSubviews {
-    %orig;
     UICollectionViewCell *cell = (UICollectionViewCell *)self;
     NSNumber *settled = objc_getAssociatedObject(self, &kSettledKey);
-    if (settled) settle(cell, settled.doubleValue);
+    if (settled) {
+        if (onPageList(cell)) {
+            settle(cell, settled.doubleValue);
+            return;
+        }
+        unsettle(cell);
+    }
+    %orig;
     if (onPageList(cell)) {
         // What the cell paints over the field -- the "You liked" row, every carousel's collection and the
         // fade Popular's "See more" draws over its last track (device, trees/continuous/3.txt 2026-09-18).

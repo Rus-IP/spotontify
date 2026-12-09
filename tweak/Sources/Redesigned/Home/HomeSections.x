@@ -577,13 +577,16 @@ void SGRHomeMeasureAgain(UIView *view) {
 // held the main thread for up to 1.5 s at a time where dropped sections scrolled in (home perf, 2026-09-17).
 static void collapse(UICollectionViewCell *cell, CGFloat natural) {
     UIView *content = cell.contentView;
-    objc_setAssociatedObject(cell, &kCollapsedKey, @(natural), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSNumber *stored = objc_getAssociatedObject(cell, &kCollapsedKey);
+    if (!stored || stored.doubleValue != natural) {
+        objc_setAssociatedObject(cell, &kCollapsedKey, @(natural), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     if (content.autoresizingMask & UIViewAutoresizingFlexibleHeight) content.autoresizingMask &= ~UIViewAutoresizingFlexibleHeight;
     CGRect frame = CGRectMake(0, 0, cell.bounds.size.width, natural);
     if (!CGRectEqualToRect(content.frame, frame)) content.frame = frame;
     if (!content.hidden) content.hidden = YES;
     if (!cell.clipsToBounds) cell.clipsToBounds = YES;
-    cell.accessibilityElementsHidden = YES;
+    if (!cell.accessibilityElementsHidden) cell.accessibilityElementsHidden = YES;
 }
 
 static void expand(UICollectionViewCell *cell) {
@@ -636,16 +639,22 @@ static void expand(UICollectionViewCell *cell) {
     return result;
 }
 
-// The cell's own passes may size the content to the cell again. Also guard against a model-hidden section cell ever
-// being dequeued at < 1pt height without passing through preferredLayoutAttributesFittingAttributes:.
+// The cell's own passes may size the content to the cell again. Skip %orig while collapsed:
+// -[UICollectionViewCell layoutSubviews] resets contentView.frame back to cell.bounds (height 0), which fights
+// collapse()'s natural height and deadlocks iOS 26's interactive sheet-dismissal layout pass in an infinite loop.
+// Also guard against a model-hidden section cell ever being dequeued at < 1pt height without passing through
+// preferredLayoutAttributesFittingAttributes:.
 - (void)layoutSubviews {
-    %orig;
     UICollectionViewCell *cell = (UICollectionViewCell *)self;
     NSNumber *natural = objc_getAssociatedObject(cell, &kCollapsedKey);
     if (natural) {
-        collapse(cell, natural.doubleValue);
-        return;
+        if (isSection(cell.contentView)) {
+            collapse(cell, natural.doubleValue);
+            return;
+        }
+        expand(cell);
     }
+    %orig;
     if (cell.bounds.size.height < 1 && isSection(cell.contentView)) {
         UIView *v = cell.superview;
         while (v && ![v isKindOfClass:UICollectionView.class]) v = v.superview;

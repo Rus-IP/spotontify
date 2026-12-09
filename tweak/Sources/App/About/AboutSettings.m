@@ -94,36 +94,36 @@ static SGBugMarkSheetDelegate *bugMarkSheetDelegate(void) {
 
 // Present over SGTopController once any in-flight modal transition settles, so a zip finishing or a flag hold
 // mid-dismissal never calls presentViewController: on a dismissing or already-presenting controller.
+// A plain recursive helper avoids a self-retaining __block block, which ARC frees mid-execution if cleared
+// synchronously before the remaining captures are read.
+static void presentSafelyAttempt(UIViewController *controller, NSString *tag,
+                                 BOOL (^canPresent)(UIViewController *top), int tries) {
+    UIViewController *top = SGTopController();
+    if (!top) return;
+    if ((top.isBeingDismissed || top.isBeingPresented || top.presentedViewController || top.transitionCoordinator) && tries < 20) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            presentSafelyAttempt(controller, tag, canPresent, tries + 1);
+        });
+        return;
+    }
+    if (controller.presentingViewController) return;
+    if (top.isBeingDismissed || top.isBeingPresented || top.presentedViewController) {
+        SGLog(@"[diag:c5-bugmark] skipped %@: top %@ still busy after %d tries", tag, NSStringFromClass(top.class), tries);
+        return;
+    }
+    if (canPresent && !canPresent(top)) {
+        SGLog(@"[diag:c5-bugmark] skipped %@: precondition no longer met (tries=%d)", tag, tries);
+        return;
+    }
+    if ([controller isKindOfClass:UIActivityViewController.class]) {
+        controller.popoverPresentationController.sourceView = top.view;
+    }
+    SGLog(@"[diag:c5-bugmark] present %@ on %@ (tries=%d)", tag, NSStringFromClass(top.class), tries);
+    [top presentViewController:controller animated:YES completion:nil];
+}
+
 static void presentSafely(UIViewController *controller, NSString *tag, BOOL (^canPresent)(UIViewController *top)) {
-    __block int tries = 0;
-    __block void (^attempt)(void);
-    attempt = ^{
-        UIViewController *top = SGTopController();
-        if (!top) {
-            attempt = nil;
-            return;
-        }
-        if ((top.isBeingDismissed || top.isBeingPresented || top.presentedViewController || top.transitionCoordinator) && ++tries < 20) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), attempt);
-            return;
-        }
-        attempt = nil;
-        if (controller.presentingViewController) return;
-        if (top.isBeingDismissed || top.isBeingPresented || top.presentedViewController) {
-            SGLog(@"[diag:c5-bugmark] skipped %@: top %@ still busy after %d tries", tag, NSStringFromClass(top.class), tries);
-            return;
-        }
-        if (canPresent && !canPresent(top)) {
-            SGLog(@"[diag:c5-bugmark] skipped %@: precondition no longer met (tries=%d)", tag, tries);
-            return;
-        }
-        if ([controller isKindOfClass:UIActivityViewController.class]) {
-            controller.popoverPresentationController.sourceView = top.view;
-        }
-        SGLog(@"[diag:c5-bugmark] present %@ on %@ (tries=%d)", tag, NSStringFromClass(top.class), tries);
-        [top presentViewController:controller animated:YES completion:nil];
-    };
-    attempt();
+    presentSafelyAttempt(controller, tag, canPresent, 0);
 }
 
 static void shareBugMarks(void) {

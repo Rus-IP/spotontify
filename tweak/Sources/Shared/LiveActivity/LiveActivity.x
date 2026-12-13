@@ -37,7 +37,8 @@ API_AVAILABLE(ios(17.0))
          translation:(NSString *)translation cover:(NSData *)cover textSize:(NSInteger)textSize
            alignment:(NSInteger)alignment noLyrics:(BOOL)noLyrics withoutLyrics:(NSInteger)withoutLyrics
              colors:(NSInteger)colors accent:(NSString *)accent progressBar:(BOOL)progressBar
-               liked:(NSNumber *)liked contextURI:(NSString *)contextURI contextName:(NSString *)contextName;
+               liked:(NSNumber *)liked contextURI:(NSString *)contextURI contextName:(NSString *)contextName
+              locked:(NSInteger)locked;
 + (void)end;
 + (void)endWithCompletion:(void (^)(void))completion;
 + (void)endBeforeSuspend;
@@ -115,8 +116,9 @@ static NSDate *sg_likedAskedAt;
 static NSUInteger sg_likedTurn;
 // The repeat mode a tap on the card asked for, -1 for none. Spotify's state takes a moment to show it, and the tick
 // the tap runs reads the old one, so the card shows the mode asked for until the state agrees or kRepeatHold passes:
-// otherwise the button lit before the tap stays lit beside the one the system lit on the tap.
-static const NSTimeInterval kRepeatHold = 30;
+// otherwise the button lit before the tap stays lit beside the one the system lit on the tap. Short, so a command
+// Spotify set aside without a word does not keep the card wrong for long; a refused mode is not asked at all.
+static const NSTimeInterval kRepeatHold = 6;
 static NSInteger sg_repeatAsked = -1;
 static NSDate *sg_repeatAskedAt;
 
@@ -739,6 +741,19 @@ static void tick(void) API_AVAILABLE(ios(17.0)) {
     NSString *title = track.trackTitle ?: @"", *artist = track.artistName ?: @"";
     BOOL shuffle = panel && state.options.shufflingContext;
     NSInteger repeatMode = panel || strip ? repeatModeOf(state.options) : 0;
+    // The modes Spotify refuses now (radio, autoplay): the card draws their buttons dimmed, as Spotify's go grey.
+    NSArray *lockReasons = nil;
+    SGPlayerModes locked = panel || strip ? SGPlayerRefusedModes(state, &lockReasons) : 0;
+    if (panel || strip) {
+        static NSString *toldLocks;
+        NSString *now = [NSString stringWithFormat:@"refused %lu, reasons shuffle %@, repeat context %@, repeat track %@, provider %@",
+                         (unsigned long)locked, lockReasons[0], lockReasons[1], lockReasons[2], providerOf(track) ?: @"-"];
+        now = [[now componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet] componentsJoinedByString:@" "];
+        if (![now isEqualToString:toldLocks]) {
+            toldLocks = now;
+            SGLog(@"[diag:la-repeat] %@", now);
+        }
+    }
     if (sg_repeatAsked >= 0) {
         if (repeatMode == sg_repeatAsked || -sg_repeatAskedAt.timeIntervalSinceNow > kRepeatHold) {
             if (repeatMode != sg_repeatAsked) SGLog(@"live activity: repeat %ld asked, the player still says %ld", (long)sg_repeatAsked, (long)repeatMode);
@@ -772,7 +787,7 @@ static void tick(void) API_AVAILABLE(ios(17.0)) {
         @((long long)sleepEnd.timeIntervalSince1970), @(sleepMode), tint ?: @"", translation ?: @"",
         paused ? @0 : @((long long)trackStart.timeIntervalSince1970), paused ? @(round(pausedAt.doubleValue * 100)) : @0,
         cover ? sg_artTrack : @"", @(textSize), @(alignment), @(noLyrics), @(withoutLyrics), @(colors), accent ?: @"", @(progressBar),
-        liked ?: @-1, contextURI ?: @"", contextName ?: @"", titles, artists, uris];
+        liked ?: @-1, contextURI ?: @"", contextName ?: @"", @(locked), titles, artists, uris];
     if (!forceSend && [fields isEqualToArray:sg_shownFields]) return;
 
     NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithObjects:@(view).stringValue, paused ? @"1" : @"0", line, next,
@@ -781,7 +796,7 @@ static void tick(void) API_AVAILABLE(ios(17.0)) {
         paused ? @"" : @((long long)trackStart.timeIntervalSince1970).stringValue, paused ? @(round(pausedAt.doubleValue * 100)).stringValue : @"",
         cover ? sg_artTrack : @"", @(textSize).stringValue, @(alignment).stringValue, noLyrics ? @"1" : @"0",
         @(withoutLyrics).stringValue, @(colors).stringValue, accent ?: @"", progressBar ? @"1" : @"0",
-        liked ? liked.stringValue : @"", contextURI ?: @"", contextName ?: @"", nil];
+        liked ? liked.stringValue : @"", contextURI ?: @"", contextName ?: @"", @(locked).stringValue, nil];
     for (NSUInteger i = 0; i < titles.count; i++) [parts addObject:[NSString stringWithFormat:@"%@\t%@\t%@", titles[i], artists[i], uris[i]]];
     send([parts componentsJoinedByString:@"\n"], fields, playing, forceSend, ^{
         [SGLiveActivityBridge showWithView:view paused:paused line:line nextLine:next titles:titles artists:artists uris:uris
@@ -791,7 +806,7 @@ static void tick(void) API_AVAILABLE(ios(17.0)) {
                                        tint:tint trackStart:trackStart trackEnd:trackEnd pausedAt:pausedAt translation:translation
                                       cover:cover textSize:textSize alignment:alignment noLyrics:noLyrics
                               withoutLyrics:withoutLyrics colors:colors accent:accent progressBar:progressBar
-                                      liked:liked contextURI:contextURI contextName:contextName];
+                                      liked:liked contextURI:contextURI contextName:contextName locked:locked];
     });
 }
 
@@ -832,6 +847,13 @@ static void playQueued(NSString *uri) {
     SGLog(@"live activity: play %@ -> %@", uri, result);
 }
 
+// A tap on a mode Spotify refuses now: nothing is sent, and the card is drawn again so a button the system lit on
+// the tap goes back to what plays.
+static void refused(NSString *action) {
+    SGLog(@"live activity: %@ not sent, Spotify refuses it here", action);
+    sg_shownFields = nil;
+}
+
 // A tap in the control menu, one of SGLiveActivityActionIntent's actions.
 static void runAction(NSString *action) {
     id<SPTPlayer> player = SGKaraokePlayer();
@@ -848,10 +870,12 @@ static void runAction(NSString *action) {
     } else if ([name isEqualToString:@"next"]) {
         result = [player skipToNextTrackWithOptions:nil];
     } else if ([name isEqualToString:@"shuffle"]) {
+        if (SGPlayerRefusedModes(state, NULL) & SGPlayerModeShuffle) { refused(action); return; }
         result = [player setShufflingContext:!state.options.shufflingContext];
     } else if ([name isEqualToString:@"repeat"] && value.length) {
         // The strip's: one button a mode, so a tap sets that mode whatever the card showed when it was tapped.
         NSInteger mode = MAX(0, MIN(2, value.integerValue));
+        if (SGPlayerRefusedModes(state, NULL) & SGRepeatModesToggled(state.options, mode)) { refused(action); return; }
         sg_repeatAsked = mode;
         sg_repeatAskedAt = [NSDate date];
         switch (mode) {
@@ -885,6 +909,7 @@ static void runAction(NSString *action) {
     } else if ([name isEqualToString:@"repeat"]) {
         // Off, then the playlist or album, then the track, then off again, the way Spotify's button goes.
         NSInteger from = sg_repeatAsked >= 0 ? sg_repeatAsked : repeatModeOf(state.options);
+        if (SGPlayerRefusedModes(state, NULL) & SGRepeatModesToggled(state.options, (from + 1) % 3)) { refused(action); return; }
         sg_repeatAsked = (from + 1) % 3;
         sg_repeatAskedAt = [NSDate date];
         switch (from) {

@@ -313,9 +313,19 @@ static BOOL perform(SGHeadAction action) {
             [player skipToPreviousTrackWithOptions:nil];
             return YES;
         case SGHeadActionShuffle:
+            // A mode Spotify refuses here (radio, autoplay) is not asked for, as its own button is grey.
+            if (SGPlayerRefusedModes(state, NULL) & SGPlayerModeShuffle) {
+                SGLog(@"head gestures: shuffle not sent, Spotify refuses it here");
+                return NO;
+            }
             [player setShufflingContext:!state.options.shufflingContext];
             return YES;
-        case SGHeadActionRepeat:
+        case SGHeadActionRepeat: {
+            NSInteger next = state.options.repeatingTrack ? 0 : state.options.repeatingContext ? 2 : 1;
+            if (SGPlayerRefusedModes(state, NULL) & SGRepeatModesToggled(state.options, next)) {
+                SGLog(@"head gestures: repeat not sent, Spotify refuses it here");
+                return NO;
+            }
             // Off, then the playlist or album, then the track, then off again, the way Spotify's button goes.
             if (state.options.repeatingTrack) {
                 [player setRepeatingTrack:NO];
@@ -326,6 +336,7 @@ static BOOL perform(SGHeadAction action) {
                 [player setRepeatingContext:YES];
             }
             return YES;
+        }
         default:
             return NO;
     }

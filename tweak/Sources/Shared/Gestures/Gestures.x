@@ -49,18 +49,9 @@ static void performOnPlayer(SGGestureAction action, id<SPTPlayer> player, SPTPla
             [player skipToPreviousTrackWithOptions:nil];
             break;
         case SGGestureShuffle:
-            // A mode Spotify refuses here (radio, autoplay) is not asked for, as its own button is grey.
-            if (SGPlayerRefusedModes(state, NULL) & SGPlayerModeShuffle) {
-                SGLog(@"gestures: shuffle not sent, Spotify refuses it here");
-                break;
-            }
             [player setShufflingContext:!state.options.shufflingContext];
             break;
         case SGGestureRepeat:
-            if (SGPlayerRefusedModes(state, NULL) & SGRepeatModesToggled(state.options, (repeatModeOf(state.options) + 1) % 3)) {
-                SGLog(@"gestures: repeat not sent, Spotify refuses it here");
-                break;
-            }
             // Off, then the playlist or album, then the track, then off again, the way Spotify's button goes.
             if (state.options.repeatingTrack) {
                 [player setRepeatingTrack:NO];
@@ -79,6 +70,15 @@ static void perform(SGGestureAction action) {
     id<SPTPlayer> core = player ? nil : SGPlayer();
     SPTPlayerState *state = core ? SGPlayerState() : nil;
     if (!player && !state) return;
+    // A mode Spotify refuses here (radio, autoplay) is not asked for on either path, and gives no haptic, as its own
+    // button is grey: the core's state says so whichever controller is told.
+    SPTPlayerState *now = SGPlayerState();
+    SGPlayerModes refused = SGPlayerRefusedModes(now, NULL);
+    if ((action == SGGestureShuffle && (refused & SGPlayerModeShuffle)) ||
+        (action == SGGestureRepeat && (refused & SGRepeatModesToggled(now.options, (repeatModeOf(now.options) + 1) % 3)))) {
+        SGLog(@"gestures: %@ not sent, Spotify refuses it here", action == SGGestureShuffle ? @"shuffle" : @"repeat");
+        return;
+    }
     if (action != SGGestureNothing && sg_observer) sg_observer(action);
     if (!player) {
         performOnPlayer(action, core, state);

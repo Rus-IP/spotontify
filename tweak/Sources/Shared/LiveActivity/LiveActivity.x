@@ -851,6 +851,7 @@ static void playQueued(NSString *uri) {
 // the tap goes back to what plays.
 static void refused(NSString *action) {
     SGLog(@"live activity: %@ not sent, Spotify refuses it here", action);
+    sg_shown = nil;
     sg_shownFields = nil;
 }
 

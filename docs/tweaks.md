@@ -524,8 +524,9 @@ Shared:
                   opens through the card's widgetURL and a Link, then a button for each repeat mode (repeat:0|1|2, each
                   setting its mode rather than stepping on) and a heart that only adds to Liked Songs. A button not lit
                   is a Toggle, so the system lights it at the tap; a lit one is a plain button. Spotify's state shows a new
-                  repeat mode a moment late, so the card shows the mode tapped until the state agrees (30 s at most), or
-                  the button lit before stays lit beside the new one. The name has no fill behind it and fades out at its
+                  repeat mode a moment late, so the card shows the mode tapped until the state agrees (6 s at most), or
+                  the button lit before stays lit beside the new one. A mode Spotify refuses for what plays (radio,
+                  autoplay: SPTPlayerRestrictions' disallowToggling…Reasons) is drawn dimmed and nothing is sent for it. The name has no fill behind it and fades out at its
                   end when it does not fit. Whether the song is liked
                   is asked of the collection platform's state provider (HeadGestures.x's SGTrackLiked) at each track and
                   every 10 s, and a player state observer sends a new track to the strip at once. The log follows it: what

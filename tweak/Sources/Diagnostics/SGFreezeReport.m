@@ -105,21 +105,25 @@ static void fetchFreezeLogAsync(uint64_t stallID) {
 static unsigned sg_lateCounts[3];   // over 100, 250, 500 ms
 static double sg_lateWorst;
 static uint64_t sg_lateSince;
-static void notePingLateness(double late, uint64_t now) {
-    if (!sg_lateSince) sg_lateSince = now;
-    if (late > 0.1) sg_lateCounts[0]++;
-    if (late > 0.25) sg_lateCounts[1]++;
-    if (late > 0.5) sg_lateCounts[2]++;
-    if (late > sg_lateWorst) sg_lateWorst = late;
-    if (seconds(now - sg_lateSince) < 60) return;
-    if (sg_lateCounts[0]) {
+// Logs what was counted since sg_lateSince, if anything ran late, and starts afresh (0 when off screen).
+static void flushPingLateness(uint64_t now, BOOL onScreen) {
+    if (sg_lateSince && sg_lateCounts[0]) {
         SGLog(@"[diag:perf] main answered late in the last %.0f s: over 100 ms x%u, over 250 ms x%u, over 500 ms x%u, worst %.0f ms, thermal %ld",
               seconds(now - sg_lateSince), sg_lateCounts[0], sg_lateCounts[1], sg_lateCounts[2], sg_lateWorst * 1000,
               (long)NSProcessInfo.processInfo.thermalState);
     }
     sg_lateCounts[0] = sg_lateCounts[1] = sg_lateCounts[2] = 0;
     sg_lateWorst = 0;
-    sg_lateSince = now;
+    sg_lateSince = onScreen ? now : 0;
+}
+
+static void notePingLateness(double late, uint64_t now) {
+    if (!sg_lateSince) sg_lateSince = now;
+    if (late > 0.1) sg_lateCounts[0]++;
+    if (late > 0.25) sg_lateCounts[1]++;
+    if (late > 0.5) sg_lateCounts[2]++;
+    if (late > sg_lateWorst) sg_lateWorst = late;
+    if (seconds(now - sg_lateSince) >= 60) flushPingLateness(now, YES);
 }
 
 static void *watch(void *unused) {
@@ -151,6 +155,8 @@ static void *watch(void *unused) {
                 if (!watching) {
                     atomic_store(&sg_ping, 0);
                     sent = 0;
+                    // Off screen: what a short visit counted is told now, and the next minute starts on return.
+                    if (sg_lateSince) flushPingLateness(now, NO);
                     continue;
                 }
                 uint64_t answered = atomic_load(&sg_answeredAt);

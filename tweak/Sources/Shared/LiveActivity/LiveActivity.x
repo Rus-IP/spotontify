@@ -112,6 +112,9 @@ static const NSTimeInterval kLikedAgain = 10;
 static NSString *sg_likedTrack;
 static NSNumber *sg_liked;
 static NSDate *sg_likedAskedAt;
+// The collection platform could not say for this track (on 9.2.2 it never has: SPTCollectionPlatformState answers no
+// isInCollection), so it is not asked again every kLikedAgain for nothing; a new track asks afresh.
+static BOOL sg_likedUnanswered;
 static NSUInteger sg_likedTurn;
 // The repeat mode a tap on the card asked for, -1 for none. Spotify's state takes a moment to show it, and the tick
 // the tap runs reads the old one, so the card shows the mode asked for until the state agrees or kRepeatHold passes:
@@ -260,17 +263,19 @@ static NSNumber *likedState(SPTPlayerTrack *track) API_AVAILABLE(ios(17.0)) {
         sg_likedTrack = uri;
         sg_liked = nil;
         sg_likedAskedAt = nil;
+        sg_likedUnanswered = NO;
         sg_likedTurn++;
         static int logged;
         if (logged++ < 3) SGLog(@"live activity: %@, in_collection in its metadata %@, context %@", uri,
                                 track.metadata[@"collection.in_collection"], SGPlayerState().contextMetadata[@"context_description"]);
     }
-    if (!sg_likedAskedAt || -sg_likedAskedAt.timeIntervalSinceNow > kLikedAgain) {
+    if (!sg_likedAskedAt || (!sg_likedUnanswered && -sg_likedAskedAt.timeIntervalSinceNow > kLikedAgain)) {
         sg_likedAskedAt = [NSDate date];
         NSUInteger turn = sg_likedTurn;
         SGTrackLiked(uri, ^(BOOL known, BOOL liked) {
             if (turn != sg_likedTurn) return;
             if (!known) {
+                sg_likedUnanswered = YES;
                 // The core's own word, when the track carries it, until the platform answers.
                 id meta = track.metadata[@"collection.in_collection"];
                 if (!sg_liked && [meta respondsToSelector:@selector(boolValue)]) sg_liked = @([meta boolValue]);

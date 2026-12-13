@@ -14,8 +14,7 @@ on:
         options: [artifacts, filebin, both]
       runner:
         description: "GitHub-hosted macOS runner"
-        # ARM: since the macos-15-intel image of 2026-12-07, Homebrew has no Intel bottles for ccache's and ldid's
-        # dependencies and builds them from source (llvm, rust, python), for hours.
+        # ARM first; scripts/ci/build.sh takes macos-15-intel when no ARM runner starts in 10 minutes.
         default: macos-15
         type: choice
         options: [macos-15, macos-latest, macos-15-intel]
@@ -61,6 +60,8 @@ env:
 jobs:
   build:
     runs-on: ${{ inputs.runner || 'macos-15' }}
+    # A normal build takes 5-15 minutes; nothing may hang for hours again.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
         with:
@@ -90,10 +91,16 @@ jobs:
           path: theos/vendor/swift-support/.theos_build
           key: theos-swift-${{ runner.os }}-${{ runner.arch }}-${{ steps.swiftkey.outputs.key }}
 
+      # The install script comes from this workflow's own commit, so a branch made before it still builds.
+      - uses: actions/checkout@v5
+        with:
+          path: .ci-tools
+          sparse-checkout: scripts/ci
+
+      # Pinned binaries plus bottles only: fails in seconds (exit 3) when brew would compile anything.
       - name: Install tools
-        run: |
-          brew install make dpkg ldid ccache
-          python3 -m pip install --break-system-packages git+https://github.com/asdfzxcvbn/pyzule-rw.git
+        timeout-minutes: 10
+        run: .ci-tools/scripts/ci/install-tools.sh
 
       - name: Download IPA
         env:

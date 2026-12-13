@@ -12,6 +12,8 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <MediaPlayer/MediaPlayer.h>
+#import <AVFoundation/AVFoundation.h>
+#import <CallKit/CallKit.h>
 #import <substrate.h>
 #import "Core/SGCore.h"
 #import "Shared/Player/PlayerState.h"
@@ -141,6 +143,40 @@ static UIBackgroundTaskIdentifier sg_pauseTask;
 static NSUInteger sg_pauseTaskGen;
 static NSDate *sg_pausedInBgSince;
 static BOOL sg_pauseEnding;
+// When an audio interruption began, nil when none is on, and whether Spotify was playing then. A call stops
+// Spotify and it goes on after, so through a call that cut into playback the card is kept rather than ended as an
+// idle pause: iOS suspends Spotify meanwhile and wakes it at the interruption's end (log 2026-12-12 20:42-20:43).
+// Only a call, as CallKit sees one going on: another app's audio, a recorder or Siri may never end the
+// interruption, and Spotify, suspended, could not end the card then (issue #21's zombie); those keep the countdown.
+// No longer than kInterruptionKeep either, once Spotify runs to check.
+static NSDate *sg_interruptedSince;
+static BOOL sg_interruptedWhilePlaying;
+static BOOL sg_lastTickPlaying;
+// Spotify's pause for the interruption has reached a tick: only after it does "playing" mean the interruption is over,
+// as ticks right after Began still read the state from before the pause.
+static BOOL sg_interruptionPauseSeen;
+// A call was seen within kCallWindow of Began: the interruption is the call's, not another app's audio that a later
+// call happens to overlap.
+static BOOL sg_interruptedByCall;
+static const NSTimeInterval kInterruptionKeep = 10 * 60, kCallWindow = 5;
+
+static BOOL callGoingOn(void) {
+    static CXCallObserver *calls;
+    if (!calls) calls = [CXCallObserver new];
+    for (CXCall *call in calls.calls) {
+        if (!call.hasEnded) return YES;
+    }
+    return NO;
+}
+
+static BOOL interruptionHolds(void) {
+    if (!sg_interruptedSince || !sg_interruptedWhilePlaying) return NO;
+    NSTimeInterval since = -sg_interruptedSince.timeIntervalSinceNow;
+    if (since >= kInterruptionKeep) return NO;
+    BOOL call = callGoingOn();
+    if (call && since < kCallWindow) sg_interruptedByCall = YES;
+    return call && sg_interruptedByCall;
+}
 
 static BOOL isInBackground(void) {
     return !sg_enteringForeground && UIApplication.sharedApplication.applicationState == UIApplicationStateBackground;
@@ -580,11 +616,10 @@ static void cancelPauseEnd(NSString *reason) API_AVAILABLE(ios(17.0)) {
 static void firePauseEndAsync(NSString *reason) API_AVAILABLE(ios(17.0)) {
     sg_pauseEnding = YES;
     NSUInteger gen = sg_pauseTaskGen;
-    if (SGHidden(@"spotifyglass.bugmark")) {
-        NSTimeInterval pausedFor = sg_pausedInBgSince ? -sg_pausedInBgSince.timeIntervalSinceNow : 0;
-        SGLog(@"[diag:la-life] pause-end firing (%@, paused %.0f s, left %@), card %@",
-              reason, pausedFor, backgroundTime(), SGLiveActivityBridge.lifeDescription);
-    }
+    // Always logged: the card going is what the owner sees, Bug mark or not.
+    NSTimeInterval pausedFor = sg_pausedInBgSince ? -sg_pausedInBgSince.timeIntervalSinceNow : 0;
+    SGLog(@"live activity: ending it, paused in the background (%@, paused %.0f s, left %@), card %@",
+          reason, pausedFor, backgroundTime(), SGLiveActivityBridge.lifeDescription);
     sg_shown = nil;
     sg_shownFields = nil;
     sg_noneAt = [NSDate date];
@@ -604,13 +639,19 @@ static void firePauseEndAsync(NSString *reason) API_AVAILABLE(ios(17.0)) {
 }
 
 // Ends a live card just before iOS suspends Spotify while idle in the background (issue #21), keeping short
-// pauses (< ~22 s) and brief audio interruptions alive.
+// pauses (< ~22 s) alive, and a call that cut into playback (interruptionHolds).
 static void updatePauseEnd(BOOL idle) API_AVAILABLE(ios(17.0)) {
+    if (idle && sg_interruptedSince) sg_interruptionPauseSeen = YES;
     if (!idle || !isInBackground()) {
+        // Playing again, after the interruption's pause, is its end too, should iOS not say so.
+        if (!idle && sg_interruptionPauseSeen) sg_interruptedSince = nil;
         cancelPauseEnd(!idle ? @"resumed" : @"foreground");
         return;
     }
     if (sg_pauseEnding) return;
+    // Paused by a call: the card is not ended. A background task already armed is left to run out (its expiration
+    // skips the end too), so the paused state still reaches the card before iOS suspends Spotify; none is armed.
+    if (interruptionHolds()) return;
     if (sg_noneAt && -sg_noneAt.timeIntervalSinceNow < kNoneBackoff) return;
     if (!SGLiveActivityBridge.isShowing) {
         sg_noneAt = [NSDate date];
@@ -623,13 +664,11 @@ static void updatePauseEnd(BOOL idle) API_AVAILABLE(ios(17.0)) {
         NSUInteger gen = ++sg_pauseTaskGen;
         UIBackgroundTaskIdentifier task = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"VitrineLiveActivityPauseEnd"
                                                                                      expirationHandler:^{
-            if (gen == sg_pauseTaskGen && isInBackground()) {
+            if (gen == sg_pauseTaskGen && isInBackground() && !interruptionHolds()) {
                 sg_pauseEnding = YES;
-                if (SGHidden(@"spotifyglass.bugmark")) {
-                    NSTimeInterval pausedFor = sg_pausedInBgSince ? -sg_pausedInBgSince.timeIntervalSinceNow : 0;
-                    SGLog(@"[diag:la-life] pause-end expiration firing (paused %.0f s), card %@",
-                          pausedFor, SGLiveActivityBridge.lifeDescription);
-                }
+                NSTimeInterval pausedFor = sg_pausedInBgSince ? -sg_pausedInBgSince.timeIntervalSinceNow : 0;
+                SGLog(@"live activity: ending it, the background time ran out (paused %.0f s), card %@",
+                      pausedFor, SGLiveActivityBridge.lifeDescription);
                 [SGLiveActivityBridge endBeforeSuspend];
                 sg_shown = nil;
                 sg_shownFields = nil;
@@ -673,6 +712,7 @@ static void tick(void) API_AVAILABLE(ios(17.0)) {
     SPTPlayerTrack *track = state.track;
     BOOL paused = !state || state.isPaused;
     BOOL playing = state && state.isPlaying && !paused;
+    sg_lastTickPlaying = playing;
     updatePauseEnd(!playing);
     if (!track.trackTitle.length) return;
     NSString *trackID = SGKaraokePlayingTrack();
@@ -1079,6 +1119,32 @@ static void setLiveActivityEnabled(BOOL on, BOOL allowPausedStart) API_AVAILABLE
             dispatch_async(dispatch_get_main_queue(), ^{
                 runAction(action);
                 if (sg_timer) tick();
+            });
+        }];
+        // Posted on the audio session's thread: no queue, and on to main without waiting (the CoreThread deadlock).
+        [center addObserverForName:AVAudioSessionInterruptionNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+            NSUInteger type = [note.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
+            // 1, AVAudioSessionInterruptionReasonAppWasSuspended: a late note that Spotify was suspended, no interruption.
+            NSUInteger reason = [note.userInfo[AVAudioSessionInterruptionReasonKey] unsignedIntegerValue];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (type == AVAudioSessionInterruptionTypeBegan && reason != 1) {
+                    if (!sg_interruptedSince) {
+                        sg_interruptedSince = [NSDate date];
+                        sg_interruptedWhilePlaying = sg_lastTickPlaying;
+                        sg_interruptionPauseSeen = NO;
+                        sg_interruptedByCall = NO;
+                    }
+                    SGLog(@"live activity: an audio interruption began (reason %lu, a call %@, was playing %@), card %@",
+                          (unsigned long)reason, callGoingOn() ? @"yes" : @"no", sg_interruptedWhilePlaying ? @"yes" : @"no",
+                          SGLiveActivityBridge.lifeDescription);
+                } else if (type == AVAudioSessionInterruptionTypeEnded) {
+                    NSTimeInterval lasted = sg_interruptedSince ? -sg_interruptedSince.timeIntervalSinceNow : 0;
+                    sg_interruptedSince = nil;
+                    SGLog(@"live activity: the audio interruption ended after %.0f s, card %@", lasted,
+                          SGLiveActivityBridge.lifeDescription);
+                    // No resume after it: the pause-end countdown starts now rather than at the next tick.
+                    if (sg_timer) tick();
+                }
             });
         }];
         // Swiped away while it plays, Spotify is told it is ending, and the card goes with it rather than

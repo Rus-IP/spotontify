@@ -89,6 +89,11 @@ jobs:
           key: theos-swift-${{ runner.os }}-${{ runner.arch }}-${{ steps.swiftkey.outputs.key }}
 
       - name: Install tools
+        # Homebrew builds no Intel bottles since September 2026: with its auto-update, newer dpkg dependencies
+        # (libunistring, pkgconf, gnu-tar…) were built from source, 20-30 min. The image's own formulae keep
+        # the versions it ships with.
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
         run: |
           brew install make dpkg ldid ccache
           python3 -m pip install --break-system-packages git+https://github.com/asdfzxcvbn/pyzule-rw.git

@@ -99,7 +99,35 @@ static void fetchFreezeLogAsync(uint64_t stallID) {
     });
 }
 
+// [diag:perf] Lags under the 2 s stall (owner's mark 6, 2026-12-12): how late main answered the watch's pings while
+// Spotify is on screen, summed up once a minute with the thermal state. Watch thread only. Remove when the lag
+// bug is closed.
+static unsigned sg_lateCounts[3];   // over 100, 250, 500 ms
+static double sg_lateWorst;
+static uint64_t sg_lateSince;
+// Logs what was counted since sg_lateSince, if anything ran late, and starts afresh (0 when off screen).
+static void flushPingLateness(uint64_t now, BOOL onScreen) {
+    if (sg_lateSince && sg_lateCounts[0]) {
+        SGLog(@"[diag:perf] main answered late in the last %.0f s: over 100 ms x%u, over 250 ms x%u, over 500 ms x%u, worst %.0f ms, thermal %ld",
+              seconds(now - sg_lateSince), sg_lateCounts[0], sg_lateCounts[1], sg_lateCounts[2], sg_lateWorst * 1000,
+              (long)NSProcessInfo.processInfo.thermalState);
+    }
+    sg_lateCounts[0] = sg_lateCounts[1] = sg_lateCounts[2] = 0;
+    sg_lateWorst = 0;
+    sg_lateSince = onScreen ? now : 0;
+}
+
+static void notePingLateness(double late, uint64_t now) {
+    if (!sg_lateSince) sg_lateSince = now;
+    if (late > 0.1) sg_lateCounts[0]++;
+    if (late > 0.25) sg_lateCounts[1]++;
+    if (late > 0.5) sg_lateCounts[2]++;
+    if (late > sg_lateWorst) sg_lateWorst = late;
+    if (seconds(now - sg_lateSince) >= 60) flushPingLateness(now, YES);
+}
+
 static void *watch(void *unused) {
+    uint64_t sent = 0;    // [diag:perf] when the last ping went out, 0 when none is to be measured
     uint64_t stall = 0;   // the ping a stall began with, 0 when none
     int stacks = 0;
     double lastStack = 0;
@@ -126,8 +154,14 @@ static void *watch(void *unused) {
                 }
                 if (!watching) {
                     atomic_store(&sg_ping, 0);
+                    sent = 0;
+                    // Off screen: what a short visit counted is told now, and the next minute starts on return.
+                    if (sg_lateSince) flushPingLateness(now, NO);
                     continue;
                 }
+                uint64_t answered = atomic_load(&sg_answeredAt);
+                if (sent && answered >= sent) notePingLateness(seconds(answered - sent), now);
+                sent = now;
                 atomic_store(&sg_ping, now);
                 dispatch_async(dispatch_get_main_queue(), ^{
                     atomic_store(&sg_answeredAt, mach_absolute_time());
@@ -139,6 +173,7 @@ static void *watch(void *unused) {
             // wait was not main's: ping again. With one on, it goes on, as main has not answered either.
             if (seconds(now - slept) > kAsleep && !stall) {
                 atomic_store(&sg_ping, 0);
+                sent = 0;
                 continue;
             }
             double stalled = seconds(now - ping);
@@ -181,8 +216,12 @@ static void saveLeavingLog(void) {
     atomic_store(&sg_leavingTask, (uint64_t)started);
     dispatch_async(sg_logQueue, ^{
         @autoreleasepool {
-            NSString *text = [NSString stringWithFormat:@"%@Spotify left the screen at %@\n\n%@\n", header(), stamp(NSDate.date),
-                              SGProcessLog(60, kLogLines, NULL)];
+            // [diag:perf] What each read costs: it runs at every leave, at most once a minute (mark 6, 2026-12-12).
+            uint64_t began = mach_absolute_time();
+            NSUInteger total = 0;
+            NSString *log = SGProcessLog(60, kLogLines, &total);
+            SGLog(@"[diag:perf] leaving log: %lu entries read in %.2f s", (unsigned long)total, seconds(mach_absolute_time() - began));
+            NSString *text = [NSString stringWithFormat:@"%@Spotify left the screen at %@\n\n%@\n", header(), stamp(NSDate.date), log];
             [text writeToFile:path(@"current-leaving.txt") atomically:YES encoding:NSUTF8StringEncoding error:nil];
         }
         atomic_store(&sg_leavingPending, false);

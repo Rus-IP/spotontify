@@ -528,7 +528,8 @@ Shared:
                   the button lit before stays lit beside the new one. The name has no fill behind it and fades out at its
                   end when it does not fit. Whether the song is liked
                   is asked of the collection platform's state provider (HeadGestures.x's SGTrackLiked) at each track and
-                  every 10 s, and a player state observer sends a new track to the strip at once. The log follows it: what
+                  every 10 s while it answers (on 9.2.2 it says it does not know, and is then asked once a track, the
+                  track's own collection.in_collection standing in), and a player state observer sends a new track to the strip at once. The log follows it: what
                   the strip shows when it moves, each liked answer and how long it took, and the URL Spotify opens with
                   (LiveActivity.h lists its files): a timer polls the player and
                   sends a new state only when what the view shows changes, local updates only, no push, and asks ActivityKit

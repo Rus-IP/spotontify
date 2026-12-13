@@ -285,6 +285,10 @@ static NSNumber *likedState(SPTPlayerTrack *track) API_AVAILABLE(ios(17.0)) {
             sg_liked = @(liked);
             if (sg_timer) tick();
         });
+    } else if (sg_likedUnanswered && !sg_liked) {
+        // Not asked again, but the core's word may come in a later state of the same track.
+        id meta = track.metadata[@"collection.in_collection"];
+        if ([meta respondsToSelector:@selector(boolValue)]) sg_liked = @([meta boolValue]);
     }
     return sg_liked;
 }

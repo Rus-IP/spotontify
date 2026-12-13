@@ -34,3 +34,18 @@ void SGSetPlayerStateLens(SPTPlayerState *(*lens)(SPTPlayerState *state));
 // Tells the now playing platform the last state again, through the lens, when what the lens shows has changed with no
 // new state from the core (the DJ's rows dragged). Main thread.
 void SGRetellPlayerState(void);
+
+// Which modes Spotify's player refuses to toggle in `state` now, the way its own buttons go grey (radio and autoplay
+// refuse repeat): a bit each, 0 when it allows them all or the state has no restrictions to read. Read from
+// -[SPTPlayerState restrictions] and SPTPlayerRestrictions' disallowToggling…Reasons sets, the getters
+// Shared/AdBlock/RadioModes.m hooks: with Spoof Premium on, that hook empties radio/autoplay-only reasons, so the
+// modes it lets through read as allowed here too. `reasons`, when given, gets the three sets as read (NSNull for
+// one not read), for a log line.
+typedef NS_OPTIONS(NSUInteger, SGPlayerModes) {
+    SGPlayerModeShuffle = 1 << 0,
+    SGPlayerModeRepeatContext = 1 << 1,
+    SGPlayerModeRepeatTrack = 1 << 2,
+};
+SGPlayerModes SGPlayerRefusedModes(SPTPlayerState *state, NSArray **reasons);
+// The modes a move from `options` to repeat `mode` (0 off, 1 the playlist or album, 2 the track) has to toggle.
+SGPlayerModes SGRepeatModesToggled(SPTPlayerOptions *options, NSInteger mode);

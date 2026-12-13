@@ -75,6 +75,9 @@ struct SGLyricsAttributes: ActivityAttributes {
         var liked: Bool?
         var contextURI: String?
         var contextName: String?
+        // The modes Spotify refuses to toggle now (radio, autoplay), SGPlayerModes' bits: 1 shuffle, 2 repeat the
+        // playlist or album, 4 repeat the track. Their buttons are drawn dimmed; nil reads as none refused.
+        var locked: Int?
     }
 }
 

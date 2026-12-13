@@ -18,6 +18,11 @@ void SGGestureSetObserver(void (^observer)(SGGestureAction action)) {
 
 #pragma mark - what a cell does
 
+// 0 off, 1 the playlist or album, 2 the track.
+static NSInteger repeatModeOf(SPTPlayerOptions *options) {
+    return options.repeatingTrack ? 2 : options.repeatingContext ? 1 : 0;
+}
+
 // 9.2.4 made the playback controller a Swift class with no Objective-C methods, so there the player itself is
 // told, as the head gestures tell it. The core still refuses what the account may not do.
 static void performOnPlayer(SGGestureAction action, id<SPTPlayer> player, SPTPlayerState *state) {
@@ -65,6 +70,15 @@ static void perform(SGGestureAction action) {
     id<SPTPlayer> core = player ? nil : SGPlayer();
     SPTPlayerState *state = core ? SGPlayerState() : nil;
     if (!player && !state) return;
+    // A mode Spotify refuses here (radio, autoplay) is not asked for on either path, and gives no haptic, as its own
+    // button is grey: the core's state says so whichever controller is told.
+    SPTPlayerState *now = SGPlayerState();
+    SGPlayerModes refused = SGPlayerRefusedModes(now, NULL);
+    if ((action == SGGestureShuffle && (refused & SGPlayerModeShuffle)) ||
+        (action == SGGestureRepeat && (refused & SGRepeatModesToggled(now.options, (repeatModeOf(now.options) + 1) % 3)))) {
+        SGLog(@"gestures: %@ not sent, Spotify refuses it here", action == SGGestureShuffle ? @"shuffle" : @"repeat");
+        return;
+    }
     if (action != SGGestureNothing && sg_observer) sg_observer(action);
     if (!player) {
         performOnPlayer(action, core, state);

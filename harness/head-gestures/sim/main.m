@@ -59,6 +59,9 @@ NSString *SGURIString(id uri) {
 }
 void SGAddPlayerStateObserver(id<SGPlayerStateObserver> observer) { sg_observer = observer; }
 SPTPlayerState *SGPlayerState(void) { return (SPTPlayerState *)sg_state; }
+// The simulator's player refuses no mode (Shared/Player/PlayerState.x reads Spotify's restrictions).
+SGPlayerModes SGPlayerRefusedModes(SPTPlayerState *state, NSArray **reasons) { if (reasons) *reasons = nil; return 0; }
+SGPlayerModes SGRepeatModesToggled(SPTPlayerOptions *options, NSInteger mode) { return 0; }
 
 // The player's commands the actions send, each written down as it comes.
 @interface FakePlayer : NSObject

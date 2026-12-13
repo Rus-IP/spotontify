@@ -585,7 +585,7 @@ private struct StripView: View {
                 Spacer(minLength: 0)
             }
             ForEach(0..<3, id: \.self) { mode in
-                StripRepeat(mode: mode, current: state.repeatMode)
+                StripRepeat(mode: mode, current: state.repeatMode, locked: state.locked ?? 0)
             }
             Rectangle()
                 .fill(.white.opacity(0.18))
@@ -663,13 +663,33 @@ private struct StripRepeat: View {
     let mode: Int
     let current: Int
 
+    // SGPlayerModes' bits Spotify refuses now.
+    var locked = 0
+
     private var label: String { ["Repeat Off", "Repeat All", "Repeat One"][mode] }
     private var symbol: String { mode == 2 ? "repeat.1" : "repeat" }
     private var intent: SGLiveActivityActionIntent { SGLiveActivityActionIntent("repeat:\(mode)") }
+    // The bits a move from `current` to this mode toggles, as SGRepeatModesToggled reads them: 2 the playlist or
+    // album, 4 the track.
+    private var refused: Bool {
+        var toggled = 0
+        if (mode >= 1) != (current >= 1) { toggled |= 2 }
+        if (mode == 2) != (current == 2) { toggled |= 4 }
+        return toggled & locked != 0
+    }
 
     var body: some View {
         Group {
-            if mode == current {
+            if refused {
+                // A button, not a picture: a tap on a picture would fall through to the card's link and open Spotify.
+                // The tweak sends nothing for it.
+                Button(intent: intent) {
+                    StripIcon(symbol: symbol, slashed: mode == 0, lit: false)
+                        .opacity(0.35)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Not available for what is playing")
+            } else if mode == current {
                 Button(intent: intent) {
                     StripIcon(symbol: symbol, slashed: mode == 0, lit: true)
                 }
@@ -834,6 +854,16 @@ private struct ChipButton: View {
 private struct ControlsPage: View {
     let state: State
 
+    // The repeat button's next mode, off → the playlist or album → the track → off, toggles a bit Spotify refuses
+    // now (SGPlayerModes: 2 the playlist or album, 4 the track).
+    private var repeatCycleRefused: Bool {
+        let from = min(max(state.repeatMode, 0), 2), to = (from + 1) % 3
+        var toggled = 0
+        if (to >= 1) != (from >= 1) { toggled |= 2 }
+        if (to == 2) != (from == 2) { toggled |= 4 }
+        return toggled & (state.locked ?? 0) != 0
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
@@ -852,13 +882,23 @@ private struct ControlsPage: View {
                     .accessibilityLabel(state.paused ? "Play" : "Pause")
                     .toggleStyle(ChipStyle(symbol: "play.fill", onSymbol: "pause.fill", label: "Play", onLabel: "Pause", lights: false))
                 ChipButton(action: "next", symbol: "forward.fill", label: "Next")
-                Toggle(isOn: state.shuffle, intent: SGLiveActivityActionIntent("shuffle")) { Text("Shuffle") }
-                    .accessibilityLabel("Shuffle")
-                    .accessibilityValue(state.shuffle ? "On" : "Off")
-                    .toggleStyle(ChipStyle(symbol: "shuffle", label: "Shuffle"))
-                // Three states, so a button: the new one shows once the render lands.
+                // Refused (radio, autoplay): a dimmed button, which the tweak sends nothing for.
+                if (state.locked ?? 0) & 1 != 0 {
+                    ChipButton(action: "shuffle", symbol: "shuffle", label: "Shuffle", lit: state.shuffle)
+                        .opacity(0.35)
+                        .accessibilityValue(state.shuffle ? "On" : "Off")
+                        .accessibilityHint("Not available for what is playing")
+                } else {
+                    Toggle(isOn: state.shuffle, intent: SGLiveActivityActionIntent("shuffle")) { Text("Shuffle") }
+                        .accessibilityLabel("Shuffle")
+                        .accessibilityValue(state.shuffle ? "On" : "Off")
+                        .toggleStyle(ChipStyle(symbol: "shuffle", label: "Shuffle"))
+                }
+                // Three states, so a button: the new one shows once the render lands. Dimmed when the next mode
+                // in the cycle is refused.
                 ChipButton(action: "repeat", symbol: state.repeatMode == 2 ? "repeat.1" : "repeat",
                            label: "Repeat", lit: state.repeatMode != 0)
+                    .opacity(repeatCycleRefused ? 0.35 : 1)
                     .accessibilityValue(["Off", "All", "One"][min(max(state.repeatMode, 0), 2)])
                     .invalidatableContent()
             }

@@ -1,6 +1,9 @@
 // PlayerState.h names the hooks and why they are the ones.
 #import "Core/SGCore.h"
 #import "PlayerState.h"
+#import <objc/message.h>
+#import <objc/runtime.h>
+#import <string.h>
 
 NSString *SGURIString(id uri) {
     if ([uri isKindOfClass:NSString.class]) return uri;
@@ -137,4 +140,43 @@ id SGPlayer(void) {
 %ctor {
     %init;
     SGRequireClasses(@[@"_TtC23NowPlaying_PlatformImpl28StatefulPlayerImplementation", @"SPTEsperantoPlayer", @"SPTPlayerState"]);
+}
+
+// An object getter taking no argument, as `selector` is on `receiver`: anything else is not called.
+static id objectOf(id receiver, SEL selector) {
+    if (!receiver) return nil;
+    Method method = class_getInstanceMethod(object_getClass(receiver), selector);
+    if (!method || method_getNumberOfArguments(method) != 2) return nil;
+    char type[8];
+    method_getReturnType(method, type, sizeof(type));
+    if (strcmp(type, @encode(id))) return nil;
+    return ((id (*)(id, SEL))objc_msgSend)(receiver, selector);
+}
+
+SGPlayerModes SGPlayerRefusedModes(SPTPlayerState *state, NSArray **reasons) {
+    static SEL restrictions, getters[3];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        restrictions = sel_registerName("restrictions");
+        getters[0] = sel_registerName("disallowTogglingShuffleReasons");
+        getters[1] = sel_registerName("disallowTogglingRepeatContextReasons");
+        getters[2] = sel_registerName("disallowTogglingRepeatTrackReasons");
+    });
+    id limits = objectOf(state, restrictions);
+    SGPlayerModes refused = 0;
+    id read[3];
+    for (NSUInteger i = 0; i < 3; i++) {
+        id set = objectOf(limits, getters[i]);
+        read[i] = set ?: NSNull.null;
+        if ([set isKindOfClass:NSSet.class] && [(NSSet *)set count]) refused |= (SGPlayerModes)1 << i;
+    }
+    if (reasons) *reasons = @[read[0], read[1], read[2]];
+    return refused;
+}
+
+SGPlayerModes SGRepeatModesToggled(SPTPlayerOptions *options, NSInteger mode) {
+    SGPlayerModes toggled = 0;
+    if ((mode >= 1) != options.repeatingContext) toggled |= SGPlayerModeRepeatContext;
+    if ((mode == 2) != options.repeatingTrack) toggled |= SGPlayerModeRepeatTrack;
+    return toggled;
 }

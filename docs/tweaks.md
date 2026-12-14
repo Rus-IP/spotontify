@@ -578,6 +578,20 @@ Shared:
                   sockets, two for each address family, every two seconds or so; it is relayed once every 3 s for each
                   family (on a busy Wi-Fi with 21 receivers, 124 rounds a minute became 31), and a new question goes at once. No setting. Tested on the Mac against
                   harness/connect/
+    FriendsActivity/ Spotify's own Listening Activity (friends' listening, its carousel and details sheet), off
+                  unless its switch is on, which is read at launch. On, the carousel's, sheet's and settings rows'
+                  remote flags are forced on (FriendsActivityGating.x, through SGRegisterFlagForcer), Spotify's product
+                  state allows the listening-activity feature, and the flags of Spotify's chat in the friend sheet and
+                  the drawer (reply field, Go to chat, reactions, invite by message) are forced off, as that chat does
+                  not work in this app; Jam's row stays. The Home avatar's pulse ring follows the live feed (its own
+                  switch, read live, on by default): feed responses Spotify fetches are read on the way past
+                  (HttpClientURLSession, JSON or protobuf), and while a ring is on screen and the app is active the
+                  feed is checked every 45 s. A friend counts as listening when the feed says is_playing, or, when it
+                  leaves that out, when the activity is under 15 minutes old; SGFriendsActivityLiveChangedNotification
+                  tells views when that turns (the redesign's Home badge). FriendsActivityAPI.m fetches the feed
+                  itself (POST /listening-activity/v1/feed with the headers Spotify last sent, SGSpclientHeaders) and
+                  resolves names, covers and contexts for the redesign's Home friends row
+                  (Redesigned/Home/HomeFriends.x). Its page is FriendsActivityPage.m
 
 Native:
 
@@ -1069,21 +1083,6 @@ Spotify's own through.
   (`spotifyglass.djqueue.session`) and taken back when the launch goes on in the DJ's session. The first state of a
   launch is not taken for the player coming to its track.
 
-## Make targets
-
-    make build      # out/vitrine-<version>.ipa with FLEX in it
-    make release    # the same without FLEX
-    make install    # build without FLEX, sign with your certificate, install over USB or Wi-Fi
-    make install FLEX=1   # the same with FLEX, which is what make trees reads through
-    make quick      # rebuild only the tweak into the app the last make install made, sign, install (seconds)
-    make trees      # record view trees screen by screen (FLEX build open on the phone, USB)
-    make session    # clean trees, as many snapshots per screen as you like: Enter saves, n goes to the next screen
-                    # (SCREENS="playlist artist" for some); every snapshot says whether the mod was at stock
-    make log        # stream [spotifyglass] log lines from the phone
-    make flags      # regenerate the flag table from the IPA
-
-## Diagnostics
-
 ### DJ state subscription caps (PR #227 review)
 
 Spotify 9.1.90 subscribes to `ESPGetStateRequest` **before** it chooses the
@@ -1101,6 +1100,21 @@ state (**+24 track references**) over a stable one-minute sample. These were
 one distinct sampled state per run; network bytes, CPU and heap were **not**
 measured. The compatibility trade-off and details for review are in
 `docs/pr227-getstate-cap-measurement.md`.
+
+## Make targets
+
+    make build      # out/vitrine-<version>.ipa with FLEX in it
+    make release    # the same without FLEX
+    make install    # build without FLEX, sign with your certificate, install over USB or Wi-Fi
+    make install FLEX=1   # the same with FLEX, which is what make trees reads through
+    make quick      # rebuild only the tweak into the app the last make install made, sign, install (seconds)
+    make trees      # record view trees screen by screen (FLEX build open on the phone, USB)
+    make session    # clean trees, as many snapshots per screen as you like: Enter saves, n goes to the next screen
+                    # (SCREENS="playlist artist" for some); every snapshot says whether the mod was at stock
+    make log        # stream [spotifyglass] log lines from the phone
+    make flags      # regenerate the flag table from the IPA
+
+## Diagnostics
 
 In every build, Mod > **Bug mark** (`Diagnostics/SGBugMark.m`, off unless `spotifyglass.bugmark` is set) floats a
 translucent button with MUI's FlagCircle over the app, as AssistiveTouch's does: a window of its own above the app's that

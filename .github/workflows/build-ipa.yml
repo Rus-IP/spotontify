@@ -4,8 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       ipa_url:
-        description: "Direct link to a decrypted Spotify IPA"
-        required: true
+        description: "Direct link to a decrypted Spotify IPA (blank = the SPOTIFY_IPA_URL repository secret)"
+        required: false
+        default: ""
         type: string
       upload_method:
         description: "Where to put the result"
@@ -14,7 +15,7 @@ on:
         options: [artifacts, filebin, both]
       runner:
         description: "GitHub-hosted macOS runner"
-        # ARM first; scripts/ci/build.sh takes macos-15-intel when no ARM runner starts in 10 minutes.
+        # ARM first; scripts/ci/build.sh takes macos-15-intel when no ARM runner starts in 2 minutes.
         default: macos-15
         type: choice
         options: [macos-15, macos-latest, macos-15-intel]
@@ -23,7 +24,7 @@ on:
         default: true
         type: boolean
       track:
-        description: "Optional track slug (blank = auto: test/combined* -> combined, else branch slug)"
+        description: "Optional track slug (blank = the built branch: dev -> dev, main -> main, fix/x -> x)"
         required: false
         default: ""
         type: string
@@ -60,7 +61,8 @@ env:
 jobs:
   build:
     runs-on: ${{ inputs.runner || 'macos-15' }}
-    # A normal build takes 5-15 minutes; nothing may hang for hours again.
+    # A normal build takes 5-10 minutes. These ceilings are the backstop when nothing watches the run;
+    # scripts/ci/build.sh holds each step to a tighter limit taken from recent successful runs.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
@@ -102,13 +104,25 @@ jobs:
         timeout-minutes: 10
         run: .ci-tools/scripts/ci/install-tools.sh
 
+      # The link lives only in the SPOTIFY_IPA_URL secret: never in the repository, never in a dispatch command.
       - name: Download IPA
+        timeout-minutes: 10
         env:
-          IPA_URL: ${{ inputs.ipa_url }}
+          IPA_URL: ${{ inputs.ipa_url || secrets.SPOTIFY_IPA_URL }}
         run: |
+          if [ -z "$IPA_URL" ]; then
+            echo "::error::No input IPA: set the SPOTIFY_IPA_URL repository secret (or pass ipa_url)."
+            exit 1
+          fi
           mkdir -p ipa
-          curl -fsSL "$IPA_URL" -o ipa/spotify.ipa
-          case "$(file --mime-type -b ipa/spotify.ipa)" in application/zip|application/x-ios-app) ;; *) echo "::error::Not an IPA"; exit 1 ;; esac
+          curl -fsSL --retry 3 "$IPA_URL" -o ipa/spotify.ipa
+          case "$(file --mime-type -b ipa/spotify.ipa)" in
+            application/zip|application/x-ios-app) ;;
+            text/html|text/plain)
+              echo "::error::The IPA link returned HTML: the Drive file is private or gone. Share it (anyone with the link, viewer) or update SPOTIFY_IPA_URL."
+              exit 1 ;;
+            *) echo "::error::Not an IPA ($(file -b ipa/spotify.ipa | cut -c1-80))"; exit 1 ;;
+          esac
 
       # An IPA that already carries Vitrine gets it injected a second time, and dyld then refuses to launch
       # the app ("duplicate linked dylib"), so only a clean decrypted Spotify IPA goes in.
@@ -131,8 +145,8 @@ jobs:
       # held against them. Depend mode hashes the headers -MMD lists, which leaves out -isystem ones (the audio
       # library's, tweak/Makefile) and the SDK behind the modules, so those are hashed as extra files. A run
       # restores the newest cache of the branch it was dispatched on or of main (GitHub's rule): a combined build
-      # dispatched on main with ref=test/combined-... shares main's cache and saves to it, while a run dispatched on
-      # a throwaway test/ or tmp/ branch never saves, as nothing after it could restore it.
+      # dispatched on main with ref=dev (or any branch) shares main's cache and saves to it, while a run dispatched
+      # on a throwaway test/ or tmp/ branch never saves, as nothing after it could restore it.
       - name: Set up ccache
         run: |
           {
@@ -157,6 +171,7 @@ jobs:
           restore-keys: ccache-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Build release IPA
+        timeout-minutes: 30
         env:
           BUNDLE_ID: ${{ secrets.VITRINE_BUNDLE_ID }}
         run: |
@@ -175,6 +190,7 @@ jobs:
       # Nothing is uploaded or published unless Spotify links the tweak, the Live Activity is in (pipeline.sh only
       # prints a line when it cannot build it), and no binary links one dylib twice, as such an IPA does not launch.
       - name: Check the built IPA
+        timeout-minutes: 10
         run: |
           set -euo pipefail
           IPA="$(ls out/*.ipa | head -1)"
@@ -200,7 +216,9 @@ jobs:
           done < <(find "$DIR/Payload" -type f -perm -u+x -print0)
           exit $bad
 
-      - uses: actions/upload-artifact@v5
+      - name: Upload artifact
+        uses: actions/upload-artifact@v5
+        timeout-minutes: 10
         if: inputs.upload_method != 'filebin'
         with:
           name: vitrine.ipa
@@ -211,6 +229,7 @@ jobs:
           retention-days: 1
 
       - name: Publish to Feather repo
+        timeout-minutes: 5
         if: ${{ inputs.publish != false && inputs.upload_method != 'filebin' }}
         env:
           GH_TOKEN: ${{ secrets.FEATHER_DISPATCH_TOKEN }}
@@ -226,8 +245,11 @@ jobs:
             echo "::error::FEATHER_DISPATCH_TOKEN is not set, so nothing was published. Set it, or dispatch with publish=false."
             exit 1
           fi
+          # Feather labels a build "#N <Spotify version from the IPA>:<this tag>": 1.0.0-beta.20 -> beta20,
+          # a release like 1.1.0 stays 1.1.0.
           RAW_VER="$(tr -d '[:space:]' < version.txt 2>/dev/null || true)"
-          export VERSION_TAG="${RAW_VER#1.0.0-}"
+          VERSION_TAG="${RAW_VER#1.0.0-}"
+          export VERSION_TAG="${VERSION_TAG/beta./beta}"
           export SHORT_SHA="$(git rev-parse --short HEAD)"
           python3 -c '
           import json, os

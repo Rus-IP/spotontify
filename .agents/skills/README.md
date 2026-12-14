@@ -15,6 +15,7 @@ reads. `.claude/skills/` links each one back here, so Claude Code and the agents
     phone-check/           install a build on the phone, drive it, take screenshots, read the tree and log
     clean-room-describer/  learn what upstream changed or what its users report, as behavior only
     spotify-version-check/ check the tweak against a new Spotify version, and read a Spotify method from the binary
+    tweaks-doc/            docs/tweaks.md by parts: what the files you touch need, `--for`, `--show`, `--list`
 
 The motion skills write their examples in CSS and JavaScript. The rules carry over to UIKit as they
 are: a spring is `-[UISpringTimingParameters initWithDampingRatio:initialVelocity:]` on a
@@ -23,7 +24,7 @@ is `UIAccessibilityIsReduceMotionEnabled()`.
 
 ## Where they come from
 
-`phone-check` and `clean-room-describer` are Vitrine's own. The rest are
+`phone-check`, `clean-room-describer` and `tweaks-doc` are Vitrine's own. The rest are
 copied unchanged unless noted. To update one, copy the upstream directory over it and redo the note.
 
 | Skill | Upstream | Commit | License |

@@ -1,6 +1,8 @@
 # Vitrine
 
-Theos tweak (Objective-C + Logos) for the decrypted Spotify iOS app. Read `docs/tweaks.md` before changing code.
+Theos tweak (Objective-C + Logos) for the decrypted Spotify iOS app. `docs/tweaks.md` is the guide (155 KB): never
+read it whole. Before changing code run `python3 .agents/skills/tweaks-doc/scripts/tweaks_doc.py --for <files you
+will touch>`; any other part: `--show <name>`, all parts: `--list`.
 
 ## Two looks, never both
 

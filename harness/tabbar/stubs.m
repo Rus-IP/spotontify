@@ -146,3 +146,21 @@ void SGPlayFeedback(SGFeedback feedback) { if (feedback == SGFeedbackTab) sgHarn
 // NowPlayingBar/BarConnect.x: the mock card has no device or Like button to hide.
 void SGRBarHideButtons(UIView *bar) {}
 BOOL SGRBarHidesButton(UIView *item) { return NO; }
+
+// Shared/Player/SGLastTrack.h & Redesigned/Kit/SGRMovingCover.h (NowPlayingBar.x).
+@interface SGShownTrack : NSObject
+@property (nonatomic, copy, readonly) NSString *uri, *title, *artist, *album;
+@property (nonatomic, readonly) BOOL current;
+@end
+@implementation SGShownTrack
+@end
+SGShownTrack *SGShownTrackNow(void) { return nil; }
+
+@interface SGRMovingCover : UIView
++ (instancetype)playing;
+- (void)leaveOver:(NSTimeInterval)duration;
+@end
+@implementation SGRMovingCover
++ (instancetype)playing { return nil; }
+- (void)leaveOver:(NSTimeInterval)duration {}
+@end

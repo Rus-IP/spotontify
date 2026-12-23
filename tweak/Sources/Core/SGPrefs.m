@@ -214,6 +214,8 @@ BOOL SGPrefsKeyIsInstallState(NSString *key) {
             @"spotifyglass.bugmark",
             // The icons learned from Spotify's own menus, as archived images, which no export can hold.
             @"spotifyglass.redesign.player.menuRows.glyphs",
+            // Measured full-screen player cover frames per screen size, for the cold-open morph.
+            @"spotifyglass.redesign.player.morphCoverRects",
             // Sing's models on this iPhone: where the Neural Engine copy last loaded from, and a paused download.
             @"spotifyglass.sing.neuralReadyOn", @"spotifyglass.sing.downloadPaused", @"spotifyglass.sing.light.downloadPaused",
             @"spotifyglass.sing.stems.downloadPaused",

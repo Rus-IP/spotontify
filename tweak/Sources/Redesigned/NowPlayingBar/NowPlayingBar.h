@@ -62,6 +62,12 @@ CGRect SGRNowPlayingCardFrameIn(UIView *host, CGFloat *radius);
 CGRect SGRNowPlayingRowIn(UIView *host);
 // Live glass pane owned by the real mini-card. Never reparent it during Spotify's interactive transition.
 UIView *SGRNowPlayingBarGlassPane(void);
+// Renders only the crisp mini-player text and buttons (hiding glass pane and artwork) on a clear canvas
+// so expanding the sheet never drags a frozen snapshot of the bar's glass backdrop upward.
+UIImage *SGRNowPlayingBarCleanContentImage(void);
+// The same while Spotify keeps the bar hidden under the player, for the close: the bar as it is now, with the
+// song that plays now, where Spotify's stand-in still has the one the player opened on.
+UIImage *SGRNowPlayingBarLiveContentImage(void);
 // Whether the player now opens from, or closes into, the minimized glass bar as it stands (SGRTabBarKeepsMinimized).
 BOOL SGRPlayerMeetsMinimizedBar(void);
 // The artwork on that card in `host`'s coordinates; CGRectNull when none was found.
@@ -78,6 +84,12 @@ void SGRNowPlayingBarFollowTabBar(void);
 void SGRRefreshNowPlayingBar(void);
 // Restyle the real mini card after an interactive player open is cancelled.
 void SGRNowPlayingBarRestoreLegacyCard(void);
+// Resets any active touch-down plump scale/rim on the mini-player card without animation
+// so card geometry reads at exact un-plumped rest state before starting a player morph.
+void SGRNowPlayingBarPlumpReset(void);
+// Restarts the mini-player's marquee labels at their leading rest position (tx = 0) so revealing the
+// live bar after a close morph (whose rendered image is always at tx = 0) never snaps sideways.
+void SGRNowPlayingBarResetMarquee(void);
 // The player's morph keeps the real tab bar and now playing bar where they are and drops stand-ins (BarTransition.x).
 void SGRTabBarStandInDropped(UIView *standIn);
 // How far the bar stands below where Spotify puts it, in the minimized tab bar's row; 0 with the tab bar expanded. The

@@ -37,6 +37,7 @@
 #import "Settings/SGMarquee.h"
 #import "Settings/SGPageStyle.h"
 #import "Shared/Player/PlayerState.h"
+#import "Shared/Player/SGLastTrack.h"
 #import "NowPlayingBar.h"
 #import "Redesigned/Kit/SGRGlassLook.h"
 #import "Redesigned/Navbar/Navbar.h"
@@ -222,6 +223,91 @@ static BOOL sg_owedLayout, sg_owedRefresh;
 
 UIView *SGRNowPlayingBarGlassPane(void) {
     return sg_cardGlass.window ? sg_cardGlass : nil;
+}
+
+// `hidden`: the bar may be hidden or faded out, as Spotify leaves it while the player is up. The close takes it
+// then, since Spotify's own stand-in of the bar (npbSnapshotView) still shows the song the player opened on
+// (issue #7). The bar's labels follow the song while it is hidden, so it is shown for the render and hidden
+// again inside one transaction, which never reaches the screen.
+static NSArray *showPlayingOnBar(UIView *host, CGRect crop);
+static void restoreBar(NSArray *saved);
+static void placeTexts(UIView *bar);
+// Until then the bar's pages show the song playing now whatever Spotify's labels hold: closed, the bar is paged on to a
+// song skipped to under the player only a moment after it shows, and the old name was on it for that second (mark 25
+// and the owner's note on issue #7, 4 Dec 2026).
+static CFTimeInterval sg_playingPinnedUntil;
+
+static UIImage *cleanContentImage(BOOL hidden) {
+    UIView *glass = sg_cardGlass;
+    UIView *host = glass.superview;
+    if (!glass || !host || !glass.window) return nil;
+    if (!hidden && host.alpha < 0.05) return nil;
+    CGRect crop = glass.frame;
+    if (CGRectIsEmpty(crop) || crop.size.width < 1.0 || crop.size.height < 1.0) return nil;
+
+    // Dismiss any active animated mini-player cover immediately so its AVPlayerLayer never
+    // lingers or flashes behind/over the flown cover during the morph.
+    [[SGRMovingCover playing] leaveOver:0];
+
+    UIView *artwork = sg_cardArtwork;
+    BOOL glassWasHidden = glass.hidden;
+    BOOL artWasHidden = artwork ? artwork.hidden : NO;
+
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt.opaque = NO;
+    fmt.scale = host.window.screen.scale > 0.0 ? host.window.screen.scale : UIScreen.mainScreen.scale;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:crop.size format:fmt];
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    // Only the host's own state reaches the render: renderInContext: draws its layer tree whatever its ancestors are.
+    BOOL hostWasHidden = host.hidden;
+    CGFloat hostAlpha = host.alpha;
+    if (hidden) {
+        host.hidden = NO;
+        host.alpha = 1.0;
+        [host layoutIfNeeded];
+    }
+    // Rendering the live bar was not enough (issue #7, mark 23 of 4 Dec 2026): hidden under the player, the bar is
+    // not paged on to a song skipped to there, so its page in sight still held the old one. For the render, that
+    // page's text is the song playing now.
+    NSArray *saved = hidden ? showPlayingOnBar(host, crop) : nil;
+    glass.hidden = YES;
+    if (artwork) artwork.hidden = YES;
+
+    UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGContextTranslateCTM(ctx.CGContext, -crop.origin.x, -crop.origin.y);
+        [host.layer renderInContext:ctx.CGContext];
+    }];
+
+    glass.hidden = glassWasHidden;
+    if (artwork) artwork.hidden = artWasHidden;
+    if (hidden) {
+        restoreBar(saved);
+        host.alpha = hostAlpha;
+        host.hidden = hostWasHidden;
+    }
+    [CATransaction commit];
+    static NSUInteger logged;
+    if (hidden) {
+        sg_playingPinnedUntil = CACurrentMediaTime() + 1.6;
+        __weak UIView *weakHost = host;
+        dispatch_async(dispatch_get_main_queue(), ^{ if (weakHost) placeTexts(weakHost); });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (weakHost) placeTexts(weakHost);
+        });
+    }
+    if (hidden && logged++ < 3) SGLog(@"player morph: close takes the live bar (host hidden=%d alpha=%.2f), %lu page text set to the song now",
+                                     hostWasHidden, hostAlpha, (unsigned long)saved.count / 3);
+    return image;
+}
+
+UIImage *SGRNowPlayingBarCleanContentImage(void) {
+    return cleanContentImage(NO);
+}
+
+UIImage *SGRNowPlayingBarLiveContentImage(void) {
+    return cleanContentImage(YES);
 }
 
 BOOL SGRPlayerMeetsMinimizedBar(void) {
@@ -1559,6 +1645,32 @@ static BOOL inSight(UIView *view, UIView *unit) {
     return YES;
 }
 
+static NSArray *showPlayingOnBar(UIView *host, CGRect crop) {
+    SGShownTrack *track = SGShownTrackNow();
+    if (!track.current || !track.title.length) return nil;
+    NSMutableArray *saved = [NSMutableArray array];
+    SGForEachView(host, ^(UIView *v) {
+        if (![v isKindOfClass:SGRBarText.class] || !CGRectIntersectsRect(SGFrameIn(v, host), crop)) return;
+        SGRBarText *text = (SGRBarText *)v;
+        [saved addObjectsFromArray:@[text, text.title.text ?: @"", text.artists.text ?: @""]];
+        text.title.text = track.title;
+        text.artists.text = track.artist ?: @"";
+        [text setNeedsLayout];
+        [text layoutIfNeeded];
+    });
+    return saved;
+}
+
+static void restoreBar(NSArray *saved) {
+    for (NSUInteger i = 0; i + 2 < saved.count; i += 3) {
+        SGRBarText *text = saved[i];
+        text.title.text = saved[i + 1];
+        text.artists.text = saved[i + 2];
+        [text setNeedsLayout];
+        [text layoutIfNeeded];
+    }
+}
+
 static BOOL sg_placingText;
 
 // The pages' texts, one of them in the middle of the bar at rest.
@@ -1638,6 +1750,14 @@ static void placeText(UIView *page) {
             artists = [line substringFromIndex:NSMaxRange(bullet)];
         }
     }
+    if (sg_playingPinnedUntil > CACurrentMediaTime()) {
+        UIView *glass = sg_cardGlass, *host = glass.superview;
+        SGShownTrack *now = SGShownTrackNow();
+        if (now.current && now.title.length && glass && host && CGRectIntersectsRect(SGFrameIn(page, host), glass.frame)) {
+            title = now.title;
+            artists = now.artist;
+        }
+    }
 
     SGRBarText *text = objc_getAssociatedObject(page, &kTextKey);
     BOOL made = !text;
@@ -1692,6 +1812,21 @@ static void placeTexts(UIView *bar) {
         if ([name isEqualToString:kPageId]) placeText(v);
         else if ([name isEqualToString:kDeviceLineId] && v.alpha > 0) v.alpha = 0;
     });
+}
+
+void SGRNowPlayingBarResetMarquee(void) {
+    UIView *host = sg_container.viewIfLoaded;
+    if (!host) return;
+    [UIView performWithoutAnimation:^{
+        SGForEachView(host, ^(UIView *v) {
+            if (![v isKindOfClass:SGRBarText.class]) return;
+            SGRBarText *text = (SGRBarText *)v;
+            [text.title resetScroll];
+            [text.artists resetScroll];
+            [text.title layoutIfNeeded];
+            [text.artists layoutIfNeeded];
+        });
+    }];
 }
 
 // In the minimized tab bar's row (TabBar.x): the bar narrowed to the slot by its edges, so Spotify's content

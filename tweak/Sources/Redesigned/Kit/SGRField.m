@@ -306,7 +306,7 @@ static BOOL ancestorFading(UIView *page, UIView *host) {
 
 #pragma mark - the moving field
 
-- (void)sgr_reloadArtwork {
+- (void)reloadArtworkIfNeeded {
     if (_solidBlack || !_image) return;
     UIImage *image = _image;
     NSString *identity = _identity;
@@ -318,6 +318,7 @@ static BOOL ancestorFading(UIView *page, UIView *host) {
 - (void)setFluid:(BOOL)fluid {
     if (fluid == _fluid) return;
     _fluid = fluid;
+    _generation++;
     if (fluid) self.flows = NO;
     if (fluid && !_fluidLayer) {
         _fluidLayer = [SGRFluidLayer layer];
@@ -330,7 +331,7 @@ static BOOL ancestorFading(UIView *page, UIView *host) {
         _backdrop.hidden = YES;
         if (_image) [_fluidLayer setArtwork:_image animated:NO];
     } else if (!_solidBlack && !_flows) {
-        [self sgr_reloadArtwork];
+        [self reloadArtworkIfNeeded];
     }
     [self watch];
     [self updateMotion];
@@ -340,6 +341,7 @@ static BOOL ancestorFading(UIView *page, UIView *host) {
 - (void)setFlows:(BOOL)flows {
     if (flows == _flows) return;
     _flows = flows;
+    _generation++;
     if (flows) self.fluid = NO;
     if (flows && !_flow) {
         _flow = [SGRFlowLayer layer];
@@ -350,10 +352,10 @@ static BOOL ancestorFading(UIView *page, UIView *host) {
     _black.hidden = _solidBlack || flows || _fluid;
     if (flows) {
         _backdrop.hidden = YES;
-        if (!_solidBlack) [self sgr_reloadArtwork];
+        if (!_solidBlack) [self reloadArtworkIfNeeded];
     } else {
         _flow.hidden = YES;
-        if (!_solidBlack && !_fluid) [self sgr_reloadArtwork];
+        if (!_solidBlack && !_fluid) [self reloadArtworkIfNeeded];
     }
     [self watch];
     [self updateMotion];
@@ -378,7 +380,7 @@ static BOOL ancestorFading(UIView *page, UIView *host) {
     if (black) _backdrop.hidden = YES;
     if (_photoLayer) _photoLayer.hidden = !black || !_photo;
     [CATransaction commit];
-    if (!black) [self sgr_reloadArtwork];
+    if (!black) [self reloadArtworkIfNeeded];
 }
 
 - (void)setPhoto:(UIImage *)photo {
@@ -417,6 +419,7 @@ static BOOL ancestorFading(UIView *page, UIView *host) {
     [CATransaction setDisableActions:YES];
     _fluidLayer.hidden = !_fluid || covered;
     [CATransaction commit];
+    [self updateMotion];   // a hidden layer's endless turn is still run by the render server
 }
 
 - (void)watch {
@@ -424,7 +427,8 @@ static BOOL ancestorFading(UIView *page, UIView *host) {
     _watching = YES;
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     for (NSNotificationName name in @[UIApplicationDidBecomeActiveNotification, UIApplicationWillResignActiveNotification,
-                                      NSProcessInfoPowerStateDidChangeNotification, UIAccessibilityReduceMotionStatusDidChangeNotification]) {
+                                      NSProcessInfoPowerStateDidChangeNotification, UIAccessibilityReduceMotionStatusDidChangeNotification,
+                                      SGRCoveringWindowDidChangeNotification]) {
         [center addObserver:self selector:@selector(updateMotionSoon) name:name object:nil];
     }
     SGRObservePlayerTransition(self, ^(id owner) { [owner updateMotion]; }, ^(id owner) { [owner updateMotion]; });
@@ -453,7 +457,7 @@ static BOOL ancestorFading(UIView *page, UIView *host) {
     // A locked phone keeps the player in its window, so being in front counts as much as being in one.
     BOOL front = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
     BOOL may = self.window && front && !SGRPlayerIsTransitioning() && !SGRReduceMotion()
-            && !NSProcessInfo.processInfo.lowPowerModeEnabled && !_motionHeld;
+            && !NSProcessInfo.processInfo.lowPowerModeEnabled && !_motionHeld && !_covered && !SGRCoveredByWindow(self);
     _fluidLayer.moving = may && _fluid;
     BOOL moving = may && _flows && !_flow.hidden;
     if (!_flow || moving == _flow.moving) return;

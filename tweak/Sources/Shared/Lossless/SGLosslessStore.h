@@ -6,11 +6,10 @@ NS_ASSUME_NONNULL_BEGIN
 // name) is the track's title and its length is within 2 s of the track's. Artists are not compared: a tag can
 // name the composer where Spotify names the performer.
 NSString *SGLosslessStoreDirectory(void);
-// Main thread. The file for the track, or nil.
 NSString *_Nullable SGLosslessStoreFile(NSString *uri, NSString *title, double duration);
-// Main thread. Whether a file is there for a track whose length is not known yet (an upcoming one): by the
-// index, else by title alone.
-BOOL SGLosslessStoreHas(NSString *uri, NSString *title);
+// Whether a file is there for an upcoming track: by the index, else by title and length, or by title
+// alone when `duration` is negative (not known).
+BOOL SGLosslessStoreHas(NSString *uri, NSString *title, double duration);
 // Main thread. The file matched the track's sound: look it up by the track from now on.
 void SGLosslessStoreRemember(NSString *uri, NSString *path);
 NS_ASSUME_NONNULL_END

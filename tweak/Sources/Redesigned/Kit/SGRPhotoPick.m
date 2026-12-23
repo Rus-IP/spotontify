@@ -256,6 +256,14 @@ static void showAlert(NSString *title, NSString *message) {
 
 static void present(NSURL *destination, CGSize fill, CGFloat longSide, BOOL video, NSData *(^encode)(UIImage *),
                     void (^done)(UIImage *image, NSURL *clip)) {
+    // The previous controller (e.g. a menu) may still be going away, and nothing can be presented until it has.
+    id<UIViewControllerTransitionCoordinator> leaving = SGTopController().isBeingDismissed ? SGTopController().transitionCoordinator : nil;
+    if (leaving) {
+        [leaving animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+            present(destination, fill, longSide, video, encode, done);
+        }];
+        return;
+    }
     static SGRPhotoPicker *delegate;
     if (!delegate) delegate = [SGRPhotoPicker new];
     PHPickerConfiguration *configuration = [PHPickerConfiguration new];
@@ -291,7 +299,6 @@ void SGRPickVideo(NSURL *destination, CGFloat longSide, void (^done)(UIImage *st
 }
 
 // A removal drops a pick of the same destination that has not been swapped in yet, so it cannot bring the picture back.
-// The lock covers only the count and the unlinks, so the main thread can call it and draw the page again at once.
 void SGRRemovePhoto(NSURL *destination) {
     NSError *failure = nil;
     BOOL removed;

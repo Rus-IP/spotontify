@@ -214,8 +214,10 @@ static void prefetchPicture(NSString *key, NSURL *url) {
         return;
     }
     if (sg_prefetchTasks[key]) return;
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+    request.allowsConstrainedNetworkAccess = NO;
     __block __weak NSURLSessionDataTask *weakTask = nil;
-    NSURLSessionDataTask *task = [artworkSession() dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+    NSURLSessionDataTask *task = [artworkSession() dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
         UIImage *image = data.length && status == 200 ? [UIImage imageWithData:data] : nil;
         image = image.imageByPreparingForDisplay ?: image;
@@ -253,7 +255,7 @@ static void prefetchPicture(NSString *key, NSURL *url) {
 // Preloads covers for the next few tracks in `state.future` and the most recent tracks in `state.reverse`
 // so switching tracks swaps from RAM in 0 ms, cancelling prefetches that fall out of the window.
 static void prefetchNearby(SPTPlayerState *state) {
-    if (!state || !sg_artworkCache) return;
+    if (!state || !sg_artworkCache || NSProcessInfo.processInfo.lowPowerModeEnabled) return;
     NSMutableOrderedSet<NSString *> *desiredKeys = [NSMutableOrderedSet orderedSetWithCapacity:kPrefetchFuture + kPrefetchReverse];
     NSMutableDictionary<NSString *, NSURL *> *desiredURLs = [NSMutableDictionary dictionaryWithCapacity:kPrefetchFuture + kPrefetchReverse];
 
@@ -326,14 +328,15 @@ static void followPlayer(void) {
         prefetchNearby(state);
         return;
     }
+    BOOL uriChanged = ![uri isEqualToString:sg_wantedURI];
     sg_wantedURI = uri;
     NSURL *url = nil;
     // A track whose metadata names no picture is its own key: only the screens can show it then.
     NSString *key = pictureOf(track, &url) ?: [@"track:" stringByAppendingString:uri];
+    if ([key isEqualToString:sg_artworkKey]) sg_artworkURI = uri;
     if ([key isEqualToString:sg_wantedKey]) {
-        if ([sg_artworkKey isEqualToString:key]) sg_artworkURI = uri;
         prefetchNearby(state);
-        postArtworkState();
+        if (uriChanged) postArtworkState();
         return;
     }
     sg_wantedKey = key;
@@ -342,7 +345,6 @@ static void followPlayer(void) {
     sg_wantedFailed = NO;
     [sg_fetch cancel];
     sg_fetch = nil;
-
     if ([key isEqualToString:sg_artworkKey] && sg_artworkQuality == SGRArtworkQualityExact) {
         sg_artworkURI = uri;
         prefetchNearby(state);
@@ -510,6 +512,20 @@ BOOL SGRPlayerIsTransitioning(void) {
 @end
 
 static char kTransitionKey;
+
+NSNotificationName const SGRCoveringWindowDidChangeNotification = @"SGRCoveringWindowDidChange";
+static __weak UIWindow *sg_coveringWindow;
+
+void SGRSetCoveringWindow(UIWindow *window) {
+    if (window == sg_coveringWindow) return;
+    sg_coveringWindow = window;
+    [NSNotificationCenter.defaultCenter postNotificationName:SGRCoveringWindowDidChangeNotification object:nil];
+}
+
+BOOL SGRCoveredByWindow(UIView *view) {
+    UIWindow *covering = sg_coveringWindow;
+    return covering && view.window && view.window != covering;
+}
 
 void SGRObservePlayerTransition(id owner, void (^began)(id owner), void (^ended)(id owner)) {
     if (!owner) return;

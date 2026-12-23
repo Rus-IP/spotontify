@@ -11,6 +11,12 @@ static inline double SGRTabRollShift(
                     platterHeight * 0.5 - platterX);
 }
 
+static inline double SGRTabProgressInset(double radius, double clearance) {
+    radius = fmax(0, radius);
+    clearance = fmax(0, fmin(radius, clearance));
+    return radius - sqrt(fmax(0, clearance * (2 * radius - clearance)));
+}
+
 #endif
 
 #pragma once
@@ -55,4 +61,32 @@ static inline double SGRTabNativeSlotCenter(double platterWidth, size_t count, s
 // Preserve the observed 4pt system gap plus the old 4pt inset on each side.
 static inline double SGRTabAdaptivePillWidth(double platterWidth, size_t count) {
     return count ? fmax(1, platterWidth / count - 12) : 0;
+}
+
+// All three compact shapes share a centerline. Search places the player
+// exactly one gap above its actual lower row, not the reserved host height.
+static inline double SGRTabCenteredOrigin(double middle, double side) {
+    return middle - side / 2;
+}
+static inline double SGRTabSearchPlayerShift(double rowTop, double gap, double side,
+                                             double hostOriginY, double trackMiddleY) {
+    return SGRTabCenteredOrigin(rowTop - gap, side) - hostOriginY - trackMiddleY;
+}
+static inline double SGRTabSearchFieldWidth(double hostWidth, double margin, double side, double gap) {
+    return fmax(0, hostWidth - 2 * margin - side - gap);
+}
+
+// iOS 26.3 Music: 21pt rails, 62pt Search, 8pt gap; with three
+// regular tabs the 402pt viewport leaves exactly 290pt for the platter.
+static inline double SGRTabPinnedSearchWidth(double hostWidth, double searchSide,
+                                            double gap, double preferredWidth) {
+    return fmax(0, fmin(preferredWidth, hostWidth - 42 - searchSide - gap));
+}
+static inline double SGRTabPinnedThreeSlotWidth(double platterWidth) {
+    return platterWidth > 8 ? (302.0 / 3.0) * fmin(1, (platterWidth - 8) / 282.0) : 0;
+}
+static inline double SGRTabPinnedThreeSlotCenter(double platterWidth, size_t index) {
+    double slot = SGRTabPinnedThreeSlotWidth(platterWidth);
+    if (!slot || index >= 3) return NAN;
+    return 4 + slot / 2 + index * (platterWidth - 8 - slot) / 2;
 }

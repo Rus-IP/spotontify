@@ -20,9 +20,6 @@
 // The block is drawn from its own measures and type (below), not from the redesign's Kit, so it sits on
 // Spotify's sheet under either look.
 //
-// The block keeps whether it was open for the rest of the session; speed and pitch last until Spotify
-// quits.
-//
 // Under the redesign, with the player's background Fluid or Animated, a row under the block switches
 // Animated artwork (SpeedPitch.h), which the redesign's PlayerMotion.x defines.
 //
@@ -35,6 +32,7 @@
 #import "Settings/SGPageStyle.h"
 #import "Shared/AudioEffects/AudioEffects.h"
 #import "Shared/Haptics/Haptics.h"
+#import "Shared/SponsorBlock/SGSponsorBlockEditor.h"
 #import "SpeedPitch.h"
 
 // A menu this soon after the more button's tap is the player's.
@@ -120,6 +118,7 @@ static char kBlockKey, kDecidedKey, kWatchedKey, kShownAtKey, kRowsInKey;
     UIImageView *_animatedIcon;
     UILabel *_animatedName;
     UISwitch *_animated;
+    UIButton *_sponsorBlock;
     float _shownSpeed, _shownPitch, _shownReverb;
     NSTimeInterval _speedSentAt;
     BOOL _speedPending;
@@ -267,13 +266,28 @@ static void placeTick(UISlider *slider) {
         [self addSubview:_animatedRow];
     }
 
+    // An episode's sheet, with SponsorBlock's submit and vote on.
+    if (SGSponsorBlockContributeAvailable()) {
+        UIButtonConfiguration *configuration = UIButtonConfiguration.plainButtonConfiguration;
+        configuration.title = @"SponsorBlock";
+        configuration.image = paintedSymbol(@"shield.lefthalf.filled", 18, UIImageSymbolWeightRegular, secondary());
+        configuration.imagePadding = kSideMargin;
+        configuration.baseForegroundColor = primary();
+        configuration.contentInsets = NSDirectionalEdgeInsetsMake(0, kSideMargin, 0, kSideMargin);
+        _sponsorBlock = [UIButton buttonWithConfiguration:configuration primaryAction:[UIAction actionWithHandler:^(UIAction *action) {
+            SGSponsorBlockShowContribute();
+        }]];
+        _sponsorBlock.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+        [self addSubview:_sponsorBlock];
+    }
+
     [self refresh];
     return self;
 }
 
 + (CGFloat)heightOpen:(BOOL)open {
     return kRowHeight + (open ? 3 * kSliderBlockHeight + kSwitchRowHeight + kPanelBottom : 0)
-         + (SGPlayerMenuOffersAnimatedArtwork() ? kRowHeight : 0);
+         + (SGPlayerMenuOffersAnimatedArtwork() ? kRowHeight : 0) + (SGSponsorBlockContributeAvailable() ? kRowHeight : 0);
 }
 
 // Set after init, which drew the values for the sheet's closed block: drawn again open.
@@ -297,6 +311,7 @@ static void placeTick(UISlider *slider) {
 
     _row.hidden = self.panelOnly;
     _animatedRow.hidden = self.panelOnly;
+    _sponsorBlock.hidden = self.panelOnly;
     _panel.frame = CGRectMake(0, self.panelOnly ? panelTop() : kRowHeight, width, 3 * kSliderBlockHeight + kSwitchRowHeight + kPanelBottom);
     CGFloat y = 0;
     for (NSArray<UIView *> *line in @[@[_speedName, _speedValue, _speed], @[_pitchName, _pitchValue, _pitch],
@@ -314,12 +329,12 @@ static void placeTick(UISlider *slider) {
     _follows.frame = CGRectMake(width - side - toggle.width, y + (kSwitchRowHeight - toggle.height) / 2, toggle.width, toggle.height);
     _followsName.frame = CGRectMake(side, y, CGRectGetMinX(_follows.frame) - side - kGrid, kSwitchRowHeight);
 
-    // Under the panel while it is open, under the row while it is closed.
     _animatedRow.frame = CGRectMake(0, sg_open ? CGRectGetMaxY(_panel.frame) : kRowHeight, width, kRowHeight);
     _animatedIcon.frame = _icon.frame;
     toggle = [_animated sizeThatFits:CGSizeZero];
     _animated.frame = CGRectMake(width - side - toggle.width, (kRowHeight - toggle.height) / 2, toggle.width, toggle.height);
     _animatedName.frame = CGRectMake(titleX, 0, MAX(0, CGRectGetMinX(_animated.frame) - kGrid - titleX), kRowHeight);
+    _sponsorBlock.frame = CGRectMake(0, self.bounds.size.height - kRowHeight, width, kRowHeight);
 }
 
 #pragma mark state
@@ -769,9 +784,8 @@ static void install(UIViewController *menu) {
     UIView *row = ((UIViewController *)self).viewIfLoaded;
     static __weak UIView *watched;
     if (watched && [watched isDescendantOfView:row]) return;
-    __block UIView *more = nil;
-    SGForEachView(row, ^(UIView *view) {
-        if (!more && [view.accessibilityIdentifier isEqualToString:@"Context menu"]) more = view;
+    UIView *more = SGFirstView(row, ^BOOL(UIView *view) {
+        return [view.accessibilityIdentifier isEqualToString:@"Context menu"];
     });
     watchMoreButton(more);
     if (more) watched = more;

@@ -43,7 +43,6 @@ NSString *SGSigningAppIdentifier(void) {
     return cached;
 }
 
-// Unreadable counts as fine: a guess here would cry wolf at a build that works.
 BOOL SGSigningOpensFromLockScreen(void) {
     NSString *appID = SGSigningAppIdentifier();
     return !appID || [appID isEqualToString:NSBundle.mainBundle.bundleIdentifier];
@@ -73,10 +72,14 @@ static void showFix(void) {
         SGOpenURL([SGRepoURL stringByAppendingString:@"#signing"]);
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:SGL(@"OK") style:UIAlertActionStyleCancel handler:nil]];
-    [top presentViewController:sheet animated:YES completion:nil];
+    // Shown at launch too, over whatever is on top, where the alert would take the system's style.
+    SGPresentDark(sheet);
+    // Recorded once it is up: a launch can end, at the tour's restart, before the held sheet is ever shown.
+    [top presentViewController:sheet animated:YES completion:^{
+        [NSUserDefaults.standardUserDefaults setObject:appID forKey:kWarned];
+    }];
 }
 
-// nil while the signature is sound, which is what keeps the row out of Mod Settings entirely.
 SGModRow *SGSigningWarningRow(void) {
     if (SGSigningOpensFromLockScreen()) return nil;
     return SGWarningRow(@"The lock screen cannot open Spotify",
@@ -93,7 +96,6 @@ void SGCheckSigningOnce(void) {
     SGLog(@"signing: installed as %@ but signed under %@; the now playing card cannot open this build",
           NSBundle.mainBundle.bundleIdentifier, appID);
     if ([[store stringForKey:kWarned] isEqualToString:appID]) return;
-    [store setObject:appID forKey:kWarned];
 
     // The first activation, plus a moment for Spotify's own start-up screens to get out of the way.
     __block id token = [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification

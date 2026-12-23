@@ -530,6 +530,7 @@ static void updatePollingTimer(void) {
                                                              block:^(NSTimer *timer) {
                 pollFeedIfNeeded(NO);
             }];
+            sg_pollTimer.tolerance = kFeedPollInterval * 0.1;
         }
         pollFeedIfNeeded(NO);
     } else if (sg_pollTimer) {

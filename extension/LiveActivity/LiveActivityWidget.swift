@@ -70,8 +70,32 @@ private extension View {
     }
 }
 
+private enum CoverImageCache {
+    private static let lock = NSLock()
+    private static var lastData: Data?
+    private static var lastImage: UIImage?
+
+    static func image(for data: Data?) -> UIImage? {
+        guard let data else { return nil }
+        lock.lock()
+        if let lastData, lastData == data, let lastImage {
+            lock.unlock()
+            return lastImage
+        }
+        lock.unlock()
+        let decoded = UIImage(data: data)
+        if let decoded {
+            lock.lock()
+            lastData = data
+            lastImage = decoded
+            lock.unlock()
+        }
+        return decoded
+    }
+}
+
 private func coverImage(_ state: State) -> UIImage? {
-    state.cover.flatMap(UIImage.init(data:))
+    CoverImageCache.image(for: state.cover)
 }
 
 // The cover, a few dozen pixels a side and drawn larger, so it reads as the cover and not as a picture of it.
@@ -150,7 +174,6 @@ private func lyricsActivity<A: ActivityAttributes, Card: View>(
             .widgetURL(contextURL(context.state))
     } dynamicIsland: { context in
         DynamicIsland {
-            // The row beside the camera: a note, and the sleep timer or whether it plays.
             DynamicIslandExpandedRegion(.leading) {
                 Image(systemName: "music.note")
                     .foregroundStyle(accentOf(context.state))
@@ -524,7 +547,6 @@ private struct QueueView: View {
                     .foregroundStyle(.white.opacity(0.6))
             }
             ForEach(Array(state.tracks.prefix(upNext).enumerated()), id: \.offset) { _, track in
-                // A tap skips ahead to the track.
                 Button(intent: SGPlayQueuedTrackIntent(track.uri)) {
                     (Text(track.title).fontWeight(.semibold) + Text("  " + track.artist).foregroundColor(.white.opacity(0.6)))
                         .font(.subheadline)

@@ -53,7 +53,6 @@ static UIView *glassContent(UIView *glass) {
     return glass;
 }
 
-// The film that makes a shape prominent, inside the effect's own content view so the corners clip it.
 static void keepFilm(UIView *shape, BOOL prominent, SGRGlassMode mode) {
     if (mode == SGRGlassModeSolid) {
         shape.backgroundColor = prominent ? [SGRSolidGlassFill() colorWithAlphaComponent:0.26] : SGRSolidGlassFill();
@@ -84,7 +83,8 @@ static void keepFilm(UIView *shape, BOOL prominent, SGRGlassMode mode) {
     }
 }
 
-static UIView *glassInside(UIView *control, const void *key, CGSize size, BOOL capsule, BOOL prominent) {
+// `radius` below 0 means half the shorter side.
+static UIView *glassInside(UIView *control, const void *key, CGSize size, BOOL capsule, BOOL prominent, CGFloat radius) {
     if (!control || !key) return nil;
     SGRGlassMode mode = glassMode();
     UIView *shape = objc_getAssociatedObject(control, key);
@@ -113,7 +113,7 @@ static UIView *glassInside(UIView *control, const void *key, CGSize size, BOOL c
     CGRect bounds = CGRectMake(0, 0, size.width, size.height);
     if (!CGRectEqualToRect(shape.bounds, bounds)) {
         shape.bounds = bounds;
-        SGShapeGlass(shape, MIN(size.width, size.height) / 2, capsule);
+        SGShapeGlass(shape, radius < 0 ? MIN(size.width, size.height) / 2 : radius, capsule);
     }
     keepFilm(shape, prominent, mode);
     // Every glass inside a control answers a press below iOS 26. From 26 it does not: the shape takes no touches,
@@ -125,11 +125,15 @@ static UIView *glassInside(UIView *control, const void *key, CGSize size, BOOL c
 }
 
 UIView *SGRGlassInside(UIView *control, const void *key, CGFloat side) {
-    return glassInside(control, key, CGSizeMake(side, side), YES, NO);
+    return glassInside(control, key, CGSizeMake(side, side), YES, NO, -1);
 }
 
 UIView *SGRGlassCapsuleInside(UIView *control, const void *key, CGSize size, BOOL prominent) {
-    return glassInside(control, key, size, YES, prominent);
+    return glassInside(control, key, size, YES, prominent, -1);
+}
+
+UIView *SGRGlassRoundedInside(UIView *control, const void *key, CGSize size, CGFloat radius) {
+    return glassInside(control, key, size, NO, NO, radius);
 }
 
 // How far apart two controls may stand and still share a group's capsule.
@@ -222,7 +226,11 @@ void SGRGlassGroupMenuTransition(UIView *source, BOOL opening, id<UIContextMenuI
     SGRGlassGroup *group = glassGroupForSource(source);
     UIView *holder = group.holder;
     UIView *pane = group.pane;
-    if (!pane || group.controls.count < 2 || (opening && source.window != holder.window)) return;
+    // A collapsed playlist still uses the shared holder even though More
+    // is its only live control. Hide that holder too, not only the glyph.
+    BOOL collapsedPlaylist = group.controls.count == 1 &&
+        [holder.accessibilityIdentifier isEqualToString:@"Vitrine.PlaylistTrailingGroup"];
+    if (!pane || (!collapsedPlaylist && group.controls.count < 2) || (opening && source.window != holder.window)) return;
     if (opening ? group.source != nil : group.source != source) return;
     if (opening) {
         group.source = source;
@@ -539,7 +547,7 @@ CGColorRef SGRSheetCardFill(void) {
 // device menu's -- fills its host. That one is not a card: tinted like one it laid a white 12% film over the whole
 // page, so it goes clear with the rest of the sheet's grey.
 BOOL SGRIsSwiftUICard(UIView *view) {
-    if (![NSStringFromClass(view.class) hasPrefix:@"SwiftUI"]) return NO;
+    if (!SGClassStartsWith(view.class, @"SwiftUI")) return NO;
     UIView *host = view.superview;
     CGSize size = view.bounds.size;
     if (host && size.width >= 1 && size.height >= 200 && size.width >= host.bounds.size.width - 1) return NO;
@@ -631,7 +639,6 @@ void SGRThickenSheetGlass(UIView *glass, CGFloat cornerRadius) {
     UIView *body = bodyLayer(host, &kSheetBodyKey);
     UIColor *tint = SGRReduceTransparency() ? SGRSolidGlassFill() : [UIColor colorWithWhite:1 alpha:0.24];
     if (![body.backgroundColor isEqual:tint]) body.backgroundColor = tint;
-    // The rim: a hairline of light round the pane, drawn over the body.
     UIView *rim = bodyLayer(host, &kSheetRimKey);
     if (rim.layer.borderWidth == 0) {
         rim.layer.borderWidth = 1.0 / UIScreen.mainScreen.scale;
@@ -741,7 +748,7 @@ static char kSheetChromeGlassKey, kSheetOriginalKey, kShadowHeldKey, kQueueSheet
 // UIKit's shadow round a presented sheet: the UIDropShadowView the pane sits in, a few plain views up.
 static UIView *dropShadowOf(UIView *v) {
     for (UIView *up = v.superview; up && ![up isKindOfClass:UIWindow.class]; up = up.superview) {
-        if ([NSStringFromClass(up.class) isEqualToString:@"UIDropShadowView"]) return up;
+        if (SGClassIs(up.class, @"UIDropShadowView")) return up;
     }
     return nil;
 }
@@ -939,10 +946,7 @@ static UIView *chromeSheetView(UIView *v) {
     CGFloat wide = v.bounds.size.width * SGRSheetBandShare;
     for (UIView *sub in v.subviews) stripSheetChrome(sub, glass, wide, 0);
     // Spotify repaints the grey on later passes; SGRRepaint.x keeps clearing it under this root.
-    if (sgr_sheetChromeRoot != v) {
-        sgr_sheetChromeRoot = v;
-        SGRWatchSheetPaint(v);
-    }
+    SGRSetSheetPaintRoot(v);
     return glass;
 }
 

@@ -93,12 +93,14 @@ static NSURL *urlOf(NSURLSessionTask *task) {
 // Only a real 200 makes the lyrics card show, so a track Spotify has none for is asked for as the
 // donor, whose reply then carries the sources' lines. Everything but the id stays as Spotify sent it.
 static NSURLRequest *donorRequestFor(NSURLRequest *request) {
-    NSString *address = request.URL.absoluteString;
-    if (![address containsString:kLyricsPath]) return nil;
+    NSURL *reqURL = request.URL;
+    NSString *path = reqURL.path;
+    if (!path || ![path containsString:kLyricsPath]) return nil;
     if ([NSURLProtocol propertyForKey:SGLyricsOwnRequestKey inRequest:request] || donorFor(request)) return nil;
-    NSString *track = lyricsTrack(request.URL);
+    NSString *track = lyricsTrack(reqURL);
     if (!track || [track isEqualToString:kDonorTrack]) return nil;
     if (SGLyricsSpotifyHas(track) != 0 || !SGLyricsMayHave(track)) return nil;
+    NSString *address = reqURL.absoluteString;
     NSRange range = [address rangeOfString:[kLyricsPath stringByAppendingString:track]];
     if (range.location == NSNotFound) return nil;
     NSString *donorAddress = [address stringByReplacingCharactersInRange:range withString:[kLyricsPath stringByAppendingString:kDonorTrack]];
@@ -531,6 +533,20 @@ static void completed(id delegate, NSURLSession *session, NSURLSessionTask *task
 
 #pragma mark - hooks
 
+// What the player-track hook did for one dictionary of a track, kept on the track.
+@interface SGTrackNote : NSObject {
+    @public
+    NSDictionary *metadata;
+    NSString *track;
+    unsigned epoch;
+    uint64_t missingEpoch;
+    BOOL has;
+    BOOL mayHave;
+}
+@end
+@implementation SGTrackNote
+@end
+
 %group SGLyricsReplies
 
 %hook SPTDataLoaderService
@@ -570,16 +586,34 @@ static void completed(id delegate, NSURLSession *session, NSURLSessionTask *task
 %group SGLyricsEveryTrack
 
 // Spotify's own verdict is noted before it is overridden, for the donor to go by. The getter runs for
-// every track in every list many times a second, so it does a few lookups and nothing more.
+// every track in every list many times a second, so a track object whose dictionary was noted already
+// costs one lookup: its id, the verdict and the dictionary they came from are kept on it.
 %hook SPTPlayerTrack
 - (NSDictionary *)metadata {
     NSDictionary *metadata = %orig;
-    NSString *track = trackOf(self);
-    if (!track) return metadata;
-    BOOL has = [@"true" isEqual:metadata[@"has_lyrics"]];
-    SGLyricsNoteSpotifyHas(track, has);
-    SGKaraokeRememberTrack(self, track);
-    if (has || !SGLyricsMayHave(track)) return metadata;
+    static char kNotedKey;
+    unsigned epoch = SGLyricsNotesEpoch();
+    SGTrackNote *note = objc_getAssociatedObject(self, &kNotedKey);
+    if (!note || note->metadata != metadata || note->epoch != epoch) {
+        note = [SGTrackNote new];
+        note->metadata = metadata;
+        note->epoch = epoch;
+        note->track = trackOf(self);
+        note->has = [@"true" isEqual:metadata[@"has_lyrics"]];
+        if (note->track) {
+            SGLyricsNoteSpotifyHas(note->track, note->has);
+            SGKaraokeRememberTrack(self, note->track);
+        }
+        objc_setAssociatedObject(self, &kNotedKey, note, OBJC_ASSOCIATION_RETAIN);
+    }
+    NSString *track = note->track;
+    if (!track || note->has) return metadata;
+    uint64_t missingEpoch = SGLyricsMissingEpoch();
+    if (note->missingEpoch != missingEpoch) {
+        note->mayHave = SGLyricsMayHave(track);
+        note->missingEpoch = missingEpoch;
+    }
+    if (!note->mayHave) return metadata;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ SGLog(@"lyrics: has_lyrics forced on, first for spotify:track:%@", track); });
     // The track keeps its metadata, so its forced copy is made once and kept beside the dictionary it copies.

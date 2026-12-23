@@ -16,6 +16,7 @@
 #import "Core/SGCore.h"
 #import "Navbar.h"
 #import "Shared/Navigation/Links.h"
+#import "Shared/Navigation/StockTabs.h"
 #import "Shared/Navigation/TabIcons.h"
 #import <objc/message.h>
 
@@ -111,7 +112,6 @@ static UIView *iconView(NSDictionary *entry) {
     self.alpha = highlighted ? 0.5 : 1;
 }
 
-// Through the app's own link dispatcher (Shared/Navigation/Links.h).
 - (void)open {
     NSURL *url = self.uri.length ? [NSURL URLWithString:self.uri] : nil;
     if (!SGOpenSpotifyURI(url)) SGLog(@"navbar: cannot open %@, dispatcher %@", self.uri, SGLinkDispatcher());
@@ -121,21 +121,23 @@ static UIView *iconView(NSDictionary *entry) {
 
 #pragma mark - composition
 
-// Spotify's items are told apart by the label under the icon: it survives the element views being
-// rebuilt, and it is the name the Navbar page lists them under.
+// Spotify's items are told apart by the label under the icon, looked up in Spotify's strings so that it is the same
+// tab in every language (Shared/Navigation/StockTabs.h): it survives the element views being rebuilt.
 static NSString *stockID(UIView *item) {
     __block NSString *text = nil;
-    SGForEachView(item, ^(UIView *v) {
-        if (!text && [v isKindOfClass:UILabel.class] && ((UILabel *)v).text.length) text = ((UILabel *)v).text;
+    SGFirstView(item, ^BOOL(UIView *v) {
+        if ([v isKindOfClass:UILabel.class] && ((UILabel *)v).text.length) text = ((UILabel *)v).text;
+        return text != nil;
     });
-    return text ?: NSStringFromClass(item.class);
+    return text ? SGStockTabOnBar(text) : NSStringFromClass(item.class);
 }
 
 static void measureItem(UIView *item) {
     __block UIView *icon = nil, *label = nil;
-    SGForEachView(item, ^(UIView *v) {
+    SGFirstView(item, ^BOOL(UIView *v) {
         if (!icon && SGClassNamed(v.class, @"IconView") && v.bounds.size.width > 1) icon = v;
         if (!label && [v isKindOfClass:UILabel.class] && ((UILabel *)v).text.length) label = v;
+        return icon && label;
     });
     if (icon) sg_iconBox = SGFrameIn(icon, item);
     if (!label) return;
@@ -156,6 +158,9 @@ void SGComposeTabBar(UIView *tabBar) {
     UIStackView *stack = SGRowIn(tabBar);
     if (!stack) return;
     sg_navbarRoot = tabBar;
+    // Before the lists are read, and not at launch: Spotify's strings are read for it.
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ SGMigrateNavbarNames(); });
 
     NSMutableDictionary<NSString *, UIView *> *stockViews = [NSMutableDictionary dictionary];
     for (UIView *item in stack.arrangedSubviews) {
@@ -241,10 +246,18 @@ void SGComposeTabBar(UIView *tabBar) {
 
 // Spotify placed the icon and the label for the width it measured (trees/test5.txt: x 28 in a
 // 134pt slot, the center of the 80pt it had with five tabs) and lays the item out no further
-// once the slot changes. Assigning the centers back sends them through the hooks below.
+// once the slot changes. Assigning the centers back sends them through the hooks below, which look no further
+// up for the slot than the deepest of these views sits in one.
+static NSUInteger sg_slotDepth;
+static CGFloat slotCentreX(UIView *view);
 static void centreContents(UIView *item) {
     SGForEachView(item, ^(UIView *v) {
-        if ([v isKindOfClass:%c(SPTEncoreIconView)] || [v isKindOfClass:%c(SPTEncoreLabel)]) v.center = v.center;
+        if (![v isKindOfClass:%c(SPTEncoreIconView)] && ![v isKindOfClass:%c(SPTEncoreLabel)]) return;
+        NSUInteger depth = 1;
+        for (UIView *up = v.superview; up && up != item; up = up.superview) depth++;
+        if (depth > sg_slotDepth) sg_slotDepth = depth;
+        CGFloat target = slotCentreX(v);
+        if (!isnan(target) && fabs(v.center.x - target) > 0.01) v.center = v.center;
     });
 }
 
@@ -283,7 +296,10 @@ static CGFloat slotCentreX(UIView *view) {
     UIStackView *row = sg_row;
     if (!row) return NAN;
     UIView *slot = nil;
-    for (UIView *v = view; v.superview; v = v.superview) if (v.superview == row) { slot = v; break; }
+    // Every Encore label and icon in the app comes through here. No depth seen yet means no row centred yet: the walk
+    // goes all the way up.
+    NSUInteger steps = 0, limit = sg_slotDepth ? sg_slotDepth : NSUIntegerMax;
+    for (UIView *v = view; v.superview && steps++ <= limit; v = v.superview) if (v.superview == row) { slot = v; break; }
     if (!slot) return NAN;
     return [slot convertPoint:CGPointMake(CGRectGetMidX(slot.bounds), 0) toView:view.superview].x;
 }

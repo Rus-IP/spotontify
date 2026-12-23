@@ -14,7 +14,7 @@
     copy.timing = _timing;
     copy.backing = _backing;
     copy.pronunciation = _pronunciation;
-    copy.translation = _translation;
+    copy.translation = self.translation;
     copy.translationMade = _translationMade;
     return copy;
 }
@@ -55,12 +55,18 @@ NSInteger SGKaraokeLeadLine(NSArray<SGKaraokeLine *> *lines, NSInteger ms) {
     return last;
 }
 
+BOOL SGKaraokeInBreak(NSArray<SGKaraokeLine *> *lines, NSInteger index, NSInteger ms) {
+    NSInteger sungEnd = SGKaraokeSungEnd(lines[(NSUInteger)index]);
+    if (ms <= sungEnd + SGKaraokeBreakMs) return NO;
+    // The whole gap, not what is left of it: measured from `ms`, the line came back for the last SGKaraokeBreakMs.
+    return index + 1 == (NSInteger)lines.count || lines[(NSUInteger)index + 1].start - sungEnd > 2 * SGKaraokeBreakMs;
+}
+
 NSInteger SGKaraokeMsToChange(NSArray<SGKaraokeLine *> *lines, NSInteger position, NSInteger wordsOf) {
     NSInteger next = NSIntegerMax;
     for (SGKaraokeLine *line in lines) {
         NSInteger sungEnd = SGKaraokeSungEnd(line);
-        NSInteger ats[] = {line.start, line.start - SGKaraokeBreakMs, sungEnd, line.end + SGKaraokeBreakMs + 1,
-                           sungEnd + SGKaraokeBreakMs + 1};
+        NSInteger ats[] = {line.start, sungEnd, sungEnd + SGKaraokeBreakMs + 1};
         for (size_t i = 0; i < sizeof ats / sizeof *ats; i++) {
             if (ats[i] > position && ats[i] < next) next = ats[i];
         }
@@ -219,7 +225,7 @@ SGKaraokeLine *SGKaraokePieceLine(NSArray<SGKaraokePiece *> *pieces, NSInteger s
 // Thai, Lao, Burmese and Khmer, which leave no space between words either, but whose syllables are a
 // letter with marks around it: they are split where the system's dictionary finds a word, not a
 // character at a time.
-static BOOL dictionaryScript(NSString *text) {
+static NSCharacterSet *dictionaryScripts(void) {
     static NSCharacterSet *set;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -227,6 +233,22 @@ static BOOL dictionaryScript(NSString *text) {
         [building addCharactersInRange:NSMakeRange(0x0E00, 0x100)];   // Thai and Lao
         [building addCharactersInRange:NSMakeRange(0x1000, 0xA0)];    // Myanmar
         [building addCharactersInRange:NSMakeRange(0x1780, 0x80)];    // Khmer
+        set = [building copy];
+    });
+    return set;
+}
+
+static BOOL dictionaryScript(NSString *text) {
+    return [text rangeOfCharacterFromSet:dictionaryScripts()].location != NSNotFound;
+}
+
+BOOL SGKaraokeWrapsBetweenPieces(NSString *text) {
+    static NSCharacterSet *set;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableCharacterSet *building = [unspacedScript() mutableCopy];
+        [building removeCharactersInRange:NSMakeRange(0xAC00, 0x2BA4)];   // Korean spaces its words
+        [building formUnionWithCharacterSet:dictionaryScripts()];
         set = [building copy];
     });
     return [text rangeOfCharacterFromSet:set].location != NSNotFound;

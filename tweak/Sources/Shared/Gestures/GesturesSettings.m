@@ -154,8 +154,10 @@ static NSString *cellLabel(SGGestureAction action) {
         }]];
     }];
     [sheet addAction:[UIAlertAction actionWithTitle:SGL(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
-    sheet.popoverPresentationController.sourceView = _grid;
-    sheet.popoverPresentationController.sourceRect = _grid.bounds;
+    // Over the middle of the page: hung from the grid, the list had room for all but its last rows and did not show it.
+    sheet.popoverPresentationController.sourceView = self.view.window;
+    sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.view.window.bounds), CGRectGetMidY(self.view.window.bounds), 0, 0);
+    sheet.popoverPresentationController.permittedArrowDirections = 0;
     [self presentViewController:sheet animated:YES completion:nil];
 }
 
@@ -186,7 +188,8 @@ static NSString *cellLabel(SGGestureAction action) {
 }
 
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
-    UITableViewCell *cell = SGDequeueCell(table, @"gesture");
+    // The choice rows set their own traits, so they keep cells of their own that no other row resets.
+    UITableViewCell *cell = SGDequeueCell(table, path.section == 1 || path.section == 2 ? @"gestureChoice" : @"gesture");
     switch (path.section) {
         case 0: {
             SGFillCell(cell, SGL(@"Double tap the player"), SGL(@"Tap a cell to set it"), nil, nil);
@@ -204,11 +207,7 @@ static NSString *cellLabel(SGGestureAction action) {
                                     : [NSString stringWithFormat:SGL(@"%@ seconds"), SGGestureStepChoices()[(NSUInteger)path.row]];
             SGFillCell(cell, title, nil, nil, nil);
             cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-            if (path.row == (split ? SGGestureSplit() : SGGestureStepChoice())) {
-                UIImageView *tick = SGSymbolView(@"checkmark", 13, UIImageSymbolWeightSemibold, 16);
-                tick.tintColor = SGGreen();
-                cell.accessoryView = tick;
-            }
+            SGCheckCell(cell, path.row == (split ? SGGestureSplit() : SGGestureStepChoice()), SGGreen());
             break;
         }
         default:

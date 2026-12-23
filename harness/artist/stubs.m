@@ -15,3 +15,26 @@ void SGRObservePlayerTransition(id owner, void (^began)(id owner), void (^ended)
 
 // Shared/AlbumQueue/AlbumQueueMenu.x: a tapped album header ⋯ records its album for the menu; no menu here.
 void SGAlbumQueueMarkSource(UIView *view) {}
+
+// The action-row fixture does not display About or a sheet.
+void SGRArtistDressAbout(UIView *cell) {}
+__weak UIView *sgr_sheetChromeRoot = nil;
+void SGRWatchSheetPaint(UIView *root) {}
+void SGRHoldClear(UIView *view) {}
+#import "Redesigned/Artist/Artist.h"
+#import "Shared/Player/PlayerState.h"
+#import "Shared/Navigation/Links.h"
+BOOL SGRHasLogo(NSString *artistID) { return NO; }
+void SGRLoadLogo(NSString *artistID, void (^done)(UIImage *)) { if (done) done(nil); }
+UIMenu *SGRLogoMenu(NSString *artistID, void (^changed)(void)) { return nil; }
+NSString *SGRPlainID(NSString *identifier) { return identifier; }
+NSString *SGURIString(id uri) { return [uri isKindOfClass:NSString.class] ? uri : nil; }
+void SGAddPlayerStateObserver(id<SGPlayerStateObserver> observer) { }
+SPTPlayerState *SGPlayerState(void) { return nil; }
+BOOL SGOpenSpotifyURI(NSURL *uri) { return NO; }
+
+// Shared/Pixie/PixieDownloads.m: the picker is always there, and is main.m's test presenter.
+#import "Shared/Pixie/PixieDownloads.h"
+extern void SAPShowArtistDownloads(NSString *uri, NSString *name, UIViewController *presenter);
+BOOL SGPixieCanShowArtistDownloads(void) { return YES; }
+void SGPixieShowArtistDownloads(NSString *uri, NSString *name, UIViewController *presenter) { SAPShowArtistDownloads(uri, name, presenter); }

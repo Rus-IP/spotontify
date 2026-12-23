@@ -60,9 +60,12 @@
 }
 @end
 
-// SpotifySleepTimer.m's player state observer, and Spotify's own Fade out flag as forced (nil for not).
-static id<SGPlayerStateObserver> sg_observer;
-void SGAddPlayerStateObserver(id<SGPlayerStateObserver> observer) { sg_observer = observer; }
+// The timers' player state observers (SpotifySleepTimer.m's, and SleepTimer.m's that brings a check back), and Spotify's own Fade out flag as forced (nil for not).
+static NSMutableArray<id<SGPlayerStateObserver>> *sg_observers;
+void SGAddPlayerStateObserver(id<SGPlayerStateObserver> observer) {
+    if (!sg_observers) sg_observers = [NSMutableArray array];
+    [sg_observers addObject:observer];
+}
 static NSNumber *sg_spotifyFadeForced;
 id SGForcedFlagValue(NSString *key) {
     return [key isEqualToString:@"ios-feature-sleeptimer.enable_fade_out"] ? sg_spotifyFadeForced : nil;
@@ -131,7 +134,7 @@ static SPTSleepTimer *spotifyTimer(NSUInteger type, NSTimeInterval seconds) {
 
 // The core reports a new state with every change, the timer's too: told to the observer before the wait.
 static void runFor(NSTimeInterval seconds) {
-    [sg_observer playerStateDidReport:sg_player.state];
+    for (id<SGPlayerStateObserver> observer in sg_observers.copy) [observer playerStateDidReport:sg_player.state];
     [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
 }
 
@@ -156,6 +159,11 @@ int main(void) {
         }
         CHECK(ends, "each fade length: 1 at its start, 30 dB down halfway, 60 dB at the end");
         CHECK(SGSleepTimerGain(0, 0) == 1 && SGSleepTimerGain(5, 0) == 1, "fade Off: 1 all the way");
+
+        // How long the next check waits.
+        CHECK(SGSleepTimerWait(20, 30, NO) == 0.25 && SGSleepTimerWait(30.9, 30, YES) == 0.25, "in the fade, or a second from it: checked four times a second");
+        CHECK(SGSleepTimerWait(60, 30, NO) == 5 && SGSleepTimerWait(60, 30, YES) == 5 && SGSleepTimerWait(-1, 30, YES) == 5, "nearing it, or not in sight: every 5 s");
+        CHECK(SGSleepTimerWait(3600, 30, NO) == 3600 - 130 && SGSleepTimerWait(3600, 30, YES) == 5, "a time an hour off: not before the longest fade could start");
 
         // The choice.
         CHECK(SGSleepTimerFadeChoice() == 2 && SGSleepTimerFade() == 30, "none picked: 30 s");
@@ -186,6 +194,11 @@ int main(void) {
         CHECK(!SGSleepTimerOnLastOfContext(state(b, @[c, a], @[a], YES)), "repeating, mid album: not the last");
         CHECK(!SGSleepTimerOnLastOfContext(state(c, @[a, b], @[b, a], NO)), "not repeating, a track played before to come: not the last");
         CHECK(!SGSleepTimerOnLastOfContext(state(b, @[@"not a track", c], @[a], NO)), "what is not a track is skipped");
+        SPTPlayerTrack *delimiter = track(@"x", @"context", @{@"hidden": @"true"});
+        delimiter.URI = [NSURL URLWithString:@"spotify:delimiter"];
+        CHECK(SGSleepTimerOnLastOfContext(state(c, @[delimiter, a, b], @[a, b], NO)), "the context's delimiter, the album again past it: the last");
+        CHECK(SGSleepTimerOnLastOfContext(state(c, @[delimiter, autoplay], @[a, b], NO)), "the delimiter, then autoplay's: the last");
+        CHECK(!SGSleepTimerOnLastOfContext(state(b, @[c, delimiter, a], @[a], NO)), "a track of the album before the delimiter: not the last");
 
         // The timer, in real time.
         sg_player = [MockPlayer new];
@@ -262,6 +275,40 @@ int main(void) {
         runFor(1.2);
         CHECK(sg_gain == 1, "and the gain is back after");
 
+        // The player's state lost for a moment, then back: no pause, and no jump in the sound.
+        NSInteger before = sg_player.pauses;
+        SPTPlayerState *(^lost)(NSString *) = ^SPTPlayerState *(NSString *what) {
+            SPTPlayerState *known = state(c, @[], @[a, b], NO);
+            if ([what isEqualToString:@"track"]) known.track = nil;
+            if ([what isEqualToString:@"context"]) known.contextURI = nil;
+            return [what isEqualToString:@"state"] ? nil : known;
+        };
+        for (NSNumber *mode in @[@(SGSleepTimerEndOfTrack), @(SGSleepTimerEndOfAlbum)]) {
+            for (NSString *what in @[@"state", @"track", @"context"]) {
+                NSString *name = [NSString stringWithFormat:@"end of %@, the %@ lost", mode.integerValue == SGSleepTimerEndOfTrack ? @"track" : @"album", what];
+                sg_player.state = state(c, @[], @[a, b], NO);
+                sg_positionMs = 70000;
+                SGSetSleepTimer(mode.integerValue, 0);
+                sg_player.state = lost(what);
+                runFor(0.6);
+                CHECK(sg_player.pauses == before && SGSleepTimerCurrentMode() == mode.integerValue && near(sg_gain, SGSleepTimerGainAt(30)),
+                      [name stringByAppendingString:@" mid fade: plays on, the fade where it was"].UTF8String);
+                sg_player.state = state(c, @[], @[a, b], NO);
+                sg_positionMs = 99700;
+                runFor(0.4);
+                CHECK(sg_player.pauses == ++before && SGSleepTimerCurrentMode() == SGSleepTimerOff, [name stringByAppendingString:@", then back: paused at the end"].UTF8String);
+                before = sg_player.pauses;
+            }
+            sg_player.state = nil;
+            SGSetSleepTimer(mode.integerValue, 0);
+            sg_player.state = state(c, @[], @[a, b], NO);
+            sg_positionMs = 70000;
+            runFor(0.4);
+            CHECK(sg_player.pauses == before && SGSleepTimerCurrentMode() == mode.integerValue, "set while the state is lost: goes by the track and album that come back");
+            SGSetSleepTimer(SGSleepTimerOff, 0);
+            before = sg_player.pauses;
+        }
+
         // The fade's length, per mode.
         sg_fadeChoice = @1;   // 10 s
         sg_player.state = state(a, @[b, c], @[], NO);
@@ -279,7 +326,7 @@ int main(void) {
         CHECK(sg_gain == 1, "Off picked while it runs: full volume");
         sg_positionMs = 99700;
         runFor(0.4);
-        CHECK(sg_player.pauses == 7 && sg_gain == 1, "fade Off: paused at the end at full volume");
+        CHECK(sg_player.pauses == before + 1 && sg_gain == 1, "fade Off: paused at the end at full volume");
         runFor(1.2);
 
         sg_fadeChoice = @3;   // 1 minute
@@ -309,12 +356,12 @@ int main(void) {
         CHECK(sg_gain == 1, "canceled: full volume");
 
         // Spotify's own timer (SpotifySleepTimer.m), read off the state; the core pauses, never the mod.
-        CHECK(sg_observer != nil, "Spotify's timer: an observer of the player's state is added at load");
+        CHECK(sg_observers.count > 0, "Spotify's timer: an observer of the player's state is added at load");
         sg_fadeChoice = @2;   // 30 s
         NSInteger pauses = sg_player.pauses;
         sg_player.state = state(a, @[b, c], @[], NO);
         sg_player.state.isPlaying = YES;
-        [sg_observer playerStateDidChange:sg_player.state];
+        for (id<SGPlayerStateObserver> observer in sg_observers.copy) [observer playerStateDidChange:sg_player.state];
         NSInteger asks = sg_playerAsks;
         runFor(0.6);
         CHECK(sg_gain == 1, "Spotify's: playing with no timer, full volume");
@@ -345,7 +392,7 @@ int main(void) {
         CHECK(sg_gain == 1, "a second after Spotify's pause the gain is back");
         sg_player.state.isPaused = NO;
         sg_player.state.isPlaying = YES;
-        [sg_observer playerStateDidChange:sg_player.state];
+        for (id<SGPlayerStateObserver> observer in sg_observers.copy) [observer playerStateDidChange:sg_player.state];
         runFor(0.4);
         CHECK(sg_gain == 1, "played again with the expired timer still reported: not faded again");
         sg_player.state.sleepTimer = nil;
@@ -363,7 +410,7 @@ int main(void) {
 
         sg_player.state = state(a, @[b, c], @[], NO);
         sg_player.state.isPlaying = YES;
-        [sg_observer playerStateDidChange:sg_player.state];
+        for (id<SGPlayerStateObserver> observer in sg_observers.copy) [observer playerStateDidChange:sg_player.state];
         sg_positionMs = 85000;
         sg_player.state.sleepTimer = spotifyTimer(2, 0);
         runFor(0.4);
@@ -390,7 +437,7 @@ int main(void) {
         sg_player.state.sleepTimer = nil;
         sg_player.state.isPaused = NO;
         sg_player.state.isPlaying = YES;
-        [sg_observer playerStateDidChange:sg_player.state];
+        for (id<SGPlayerStateObserver> observer in sg_observers.copy) [observer playerStateDidChange:sg_player.state];
         runFor(0.4);
 
         sg_player.state.duration = 20;

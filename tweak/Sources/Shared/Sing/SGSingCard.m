@@ -11,7 +11,7 @@
 // lie flat. Under Reduce Motion they do not scroll: they are redrawn in place every two seconds.
 //
 // Reading the lines is how Sing knows the page shows ("the lines" in its log are these two, not the lyrics' lines):
-// at As sung with Spatial voice off, where Sing otherwise rests, it separates the playing song while they are read,
+// at As sung with nothing on the stage, where Sing otherwise rests, it separates the playing song while they are read,
 // so the lines move and the slider and the three stops are heard at once, and rests again a second after the last
 // read. The timer stops with the page off screen (popped, or covered by another page) and while Spotify is in the
 // background. At any other level Sing separates whether the page shows or not. Every other gate
@@ -293,8 +293,8 @@ static CGFloat height(float rms) {
 - (void)startTimer {
     if (_timer || !self.window) return;
     __weak typeof(self) weakSelf = self;
-    // In the common modes, so the lines go on while the page is scrolled.
     _timer = [NSTimer timerWithTimeInterval:kPoll repeats:YES block:^(NSTimer *timer) { [weakSelf tick]; }];
+    _timer.tolerance = kPoll / 10;
     [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
 }
 
@@ -307,7 +307,6 @@ static CGFloat height(float rms) {
 
 - (void)refresh {
     SPTPlayerState *player = SGPlayerState();
-    // The track's words read again only when the player has another track (or none).
     if (!_shown || player.track != _track) {
         _track = player.track;
         _shown = SGShownTrackNow();
@@ -328,10 +327,10 @@ static CGFloat height(float rms) {
     _state.textColor = state == SGSingStateSinging ? SGGreen() : state == SGSingStateFailed || state == SGSingStateHot ? UIColor.systemOrangeColor : SGGrey();
 
     BOOL playing = player && !player.isPaused;
-    UIImage *glyph = [UIImage systemImageNamed:playing ? @"pause.fill" : @"play.fill"
-                             withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:19 weight:UIImageSymbolWeightBold]];
     if (![_play imageForState:UIControlStateNormal] || _play.tag != playing) {
         _play.tag = playing;
+        UIImage *glyph = [UIImage systemImageNamed:playing ? @"pause.fill" : @"play.fill"
+                                 withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:19 weight:UIImageSymbolWeightBold]];
         [_play setImage:glyph forState:UIControlStateNormal];
     }
     _play.enabled = player != nil;

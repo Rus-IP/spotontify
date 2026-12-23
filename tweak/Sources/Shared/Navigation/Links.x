@@ -224,10 +224,20 @@ NSURL *SGSpotifyURIFromText(NSString *text) {
 - (BOOL)sptparse_isSpotifyURI;
 @end
 
+static BOOL mayRewriteURL(NSURL *url) {
+    NSString *scheme = url.scheme;
+    if (!scheme.length) return YES;
+    if ([scheme caseInsensitiveCompare:@"http"] == NSOrderedSame || [scheme caseInsensitiveCompare:@"https"] == NSOrderedSame) {
+        return [url.host caseInsensitiveCompare:@"open.spotify.com"] == NSOrderedSame;
+    }
+    return [scheme caseInsensitiveCompare:@"spotify"] == NSOrderedSame;
+}
+
 %hook NSURL
 - (NSURL *)spt_normalizedSpotifyURI {
     NSURL *orig = %orig();
     if ([orig isKindOfClass:NSURL.class]) return orig;
+    if (!mayRewriteURL(self)) return nil;
     NSURL *rewritten = rewrittenURI(self.absoluteString);
     if (rewritten) {
         SGLog(@"links: spt_normalizedSpotifyURI rewriting %@ -> %@", self, rewritten);
@@ -240,6 +250,7 @@ NSURL *SGSpotifyURIFromText(NSString *text) {
 - (NSURL *)spt_normalizedURI {
     NSURL *orig = %orig();
     if ([orig isKindOfClass:NSURL.class]) return orig;
+    if (!mayRewriteURL(self)) return nil;
     NSURL *rewritten = rewrittenURI(self.absoluteString);
     if (rewritten) {
         SGLog(@"links: spt_normalizedURI rewriting %@ -> %@", self, rewritten);
@@ -252,6 +263,7 @@ NSURL *SGSpotifyURIFromText(NSString *text) {
 - (BOOL)sptparse_isSpotifyURI {
     BOOL orig = %orig();
     if (orig) return YES;
+    if (!mayRewriteURL(self)) return NO;
     if ([self.scheme.lowercaseString isEqualToString:@"spotify"]) return YES;
     return rewrittenURI(self.absoluteString) != nil;
 }

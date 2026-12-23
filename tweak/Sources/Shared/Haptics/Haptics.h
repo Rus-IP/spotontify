@@ -79,7 +79,6 @@ BOOL SGMusicHapticsInBackground(void);
 BOOL SGMusicHapticsListedByInstall(void);
 // The LiveContainer host bundle, if running under LiveContainer.
 NSBundle *SGHostBundle(void);
-// Whether running inside LiveContainer.
 BOOL SGIsLiveContainer(void);
 // The choice of before moved to the switches, once: Generated turns Music Haptics on, Native iOS In the
 // Background, None neither. Each reader of the switches calls it first, since none can know it runs first.
@@ -91,6 +90,11 @@ extern NSNotificationName const SGMusicHapticsSwitchesChangedNotification;
 void SGMusicHapticsSetSystemCovers(BOOL covers);
 // From its strength and its choice of what to follow: reads them again, for the next tap.
 void SGMusicHapticsSettingsChanged(void);
+// The taps of a progress bar under the finger, at its place from 0 to 1: the grab, then one at each tenth and at either
+// end (ControlHaptics.x). Main thread.
+void SGScrubBegan(float position);
+void SGScrubMoved(float position);
+
 // The relay went quiet or came back (SGHapticRelayQuiet): whether Spotify's output is listened to is decided again.
 void SGMusicHapticsRelayQuietChanged(void);
 // One kick of the mod's own at its strength, with the rumble under it unless it follows the beat alone, played
@@ -111,6 +115,8 @@ extern NSNotificationName const SGSystemMusicHapticsChangedNotification;
 // A Spotify track URI's ISRC from Spotify's own metadata (SystemMusicHaptics.x), nil for none, on the main queue.
 // Kept for the last 100 tracks; `tries` asks again 4 s apart when Spotify does not answer.
 void SGSpotifyISRC(NSString *uri, NSUInteger tries, void (^done)(NSString *isrc));
+// The ISRC when it is one of those kept, with nothing asked; nil when it is not, or has none.
+NSString *SGKnownISRC(NSString *uri);
 
 // A strength key's percentage as a factor, 1 for 100%, kept within its range.
 double SGHapticsStrength(NSString *key);
@@ -119,3 +125,5 @@ SGMusicFollows SGMusicHapticsFollows(void);
 // The Vibrations page, linked from Mod Settings' main page: the preview, then a card for Controls and one for Music
 // Haptics, each opening out into its settings while it is on.
 UIViewController *SGVibrationsSettingsPage(void);
+// On while any of its features is, for the main page's row.
+NSString *SGVibrationsSummary(void);

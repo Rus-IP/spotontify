@@ -4,6 +4,9 @@ Three parts: the separator and the engine on the Mac, Sing end to end in the sim
 
 ## The separator and the engine on the Mac (`main.m`)
 
+Karaoke, called Sing in the code, turns a song's vocals down as it plays. A Core ML model finds them in windows of two
+seconds, a new window every 1.75 s, a few seconds ahead of what is heard.
+
 Sing's loader, separator and engine (`tweak/Sources/Shared/Sing/SGSingLoader.m`, `SGSingSeparator.m`,
 `SGSingEngine.m`) as the tweak compiles them, their log lines printed through `shim/Core/SGLog.h`, on the Mac, over the voice model as the app downloads it (the `separator-ane.mlmodelc` folder of
 five files from https://huggingface.co/My-Name-Is-Jeff/vitrine-sing, the 6-bit Neural Engine export, MIT), which is both
@@ -36,6 +39,11 @@ the CPU copy and the Neural Engine copy. Each check prints a line:
   the queue's last track): capped at 0, the lead held drains in twice its length with the mixer pulled at half speed,
   then the mixer is pulled as it plays; 12 s capped while separating spends none of the 8 s budget; lifted, the lead
   is built again; switched off with a cap of 1 s, the lead kept drains to it; every frame plays in order throughout;
+- 48 kHz, without the model (the rate Spotify 9.2.4 and later hand Sing on an iPhone, as read from 9.2.6's code; 44.1 kHz before): the lead is reported in 48000 frames a second,
+  a 1 s cap holds 48000 frames, and each window, converted to 44.1 kHz for the model and its vocals back to 48, lines
+  up with the song: the mix is a 440 Hz tone, the separator hands every window back whole as vocals and the vocals
+  level is 0, so what plays must be the tone less itself, at least 50 dB down (a conversion a few hundred frames out
+  of line leaves the tone about 6 dB down, and fails);
 - reading ahead of a slow decoder, without the model (the mock mixer marks what is past the decoded sound silent and
   does not move on there, as Spotify's does): decoded at 1.5 times what plays, the lead is the frames the decoder
   handed over and not played, to the frame, none of the silence taken in; reading ahead stops at the decoder and tries
@@ -46,12 +54,11 @@ the CPU copy and the Neural Engine copy. Each check prints a line:
   over, with the last one's end still held; its position as Sing.x's -position takes it (Spotify's own run on from the
   report, less the lead held then, never below 0) starts where its first frame plays and reads 2 s two seconds on,
   where the lead taken off before running on, as it was, started it at the report, the lead early;
-- spatial voice, without the model (a separator that hands each window back whole as vocals, so what plays is the
-  vocals placed): a 440 Hz tone at level 1 plays exactly as it came straight ahead; set 90 degrees right, the right
-  ear has it 7.75 dB louder (the narrowed pan's 7.66 and the far ear's low-pass) at the same power, and the left ear
-  31 frames later (the 28.7 frames around a head and the low-pass's own lag); 90 degrees left mirrors it; back ahead
-  it is exact again; no step from one frame to the next is larger than the tone's own at the louder gain, so no
-  turn clicks; and nothing is allocated on the render thread;
+- the stage in the engine, without the model, at 44.1 and 48 kHz: off, on with every part home, and with the model
+  stopped, the song plays exactly, to the bit; the voice 90 degrees right is 7.75 dB louder in the right ear at the same
+  power and 31 frames later in the left (the 28.7 frames around a head and the low-pass's own lag), 90 degrees left
+  mirrors it, and back ahead it is exact again; each part of four tones leans to its own side; no turn clicks; and
+  nothing is allocated on the render thread;
 - the Neural Engine copy loading, without the model (copies of the model that take a set time a window and hand back
   silence): a Neural Engine copy keeping up, dropped at 6 s, another loading until 24 s (a first compile) and the
   CPU's taking 2.2 s a window meanwhile; with the budget held (as Sing.x holds it while the loader reads Loading) the
@@ -61,16 +68,48 @@ the CPU copy and the Neural Engine copy. Each check prints a line:
   gives up reads unfailed (falling behind is the budget's, and the copy keeps its place); one that fails a window has
   the window done on the CPU's, and it still reads failed after the next window ran on the CPU's; a fresh copy put
   in its place reads unfailed;
-- the front spatial voice holds the voice off (SGSpatialVoiceAngle, shared with the Spatial voice page's preview),
-  fed at 25 Hz: a head turned 60 degrees left has the voice 60 degrees right, and 20 s on 22 (the front's 1/e);
-  yaw wrapping across 180 degrees moves the voice by the 1 degree it turned; a gap of 2 s starts it ahead again.
+- the instruments' levels, without a model, at 44.1 and 48 kHz: the song is four tones, and a separator written for the
+  check hands three of them back as the vocals, the drums and the bass; the fourth is the rest of the song. With every
+  level at 100% the song plays unchanged; each level, the vocals' too, moves its own tone alone; with a separator
+  that hands back the vocals alone, the drums' and the bass's levels do nothing; the loudness the Karaoke page draws for
+  everything but the vocals follows the levels; each part's loudness for the Stage page's lights (SGSingEngineReadParts) is
+  unknown before a window is in, then its own tone's, and follows its level; and nothing is allocated on the render thread;
+- how soon the vocals go after a seek, without a model, for models of 0.28, 0.33, 0.7 and 1.2 s a window and for a
+  decoder at 1.5x: within each one's limit, and not back in after;
+- a break (SGSingEngineSetBreak), without a model: the windows inside it pass without the model, the song whole, none
+  around it does, and a flush ends it;
+- the front the stage is held off as the head turns (SGStageHeadAngle, shared with the Stage page's drawing), fed at
+  25 Hz: a head turned 60 degrees left has the stage 60 degrees right, and 20 s on 22 (the front's 1/e); yaw wrapping
+  across 180 degrees moves it by the 1 degree it turned; a gap of 2 s starts it ahead again.
+
+`build/stage` (stage.m) checks the stage's own sound, SGSingStage.m, at both rates: nothing to do with every part home and
+exact again once they are back; a moved part's power, its near ear, its distance and the bass's mono sum; no click with
+the parts thrown about and the venues switched while it plays; parts stacked on one spot never past full scale; each
+venue's level and how long it rings; the time a render takes; and nothing allocated. `build/stage listen <dir>` writes short
+examples of all of it, made from sounds of its own, as WAV files.
+
+`THEOS=$HOME/theos ./settings.sh` runs Sing.x itself on the Mac, as a Mac Catalyst program with no window, no sound
+and no model: what a user of Spatial voice finds once the stage has taken it over, when the engine is wanted, and when
+nothing on the stage changes the song (settings.m). Then the Stage page's drawing and the head with the engine running
+on a stand-in for the voice model (page.m): the page open keeps the parts told apart; a pause, a closed page and a
+locked phone stop the lights' timer and the drawing's listener; and Head tracking alone runs the model only while a
+head is heard. It takes about half a minute.
 
 The voice is macOS's own speech, `say -o speech.aiff "..."` (any file ExtAudioFile reads will do), repeated a
 second apart over 30 seconds.
 
     ./build.sh && build/sing <separator-ane.mlmodelc> <voice> <out dir> [ane|cpu]   (both copies, the default, or the CPU's alone)
     ./build.sh thread && build/sing-thread <separator-ane.mlmodelc> <voice> <out dir> ane     (ThreadSanitizer)
-    ./build.sh && build/sing spatial                                        (the lead, spatial voice and falling behind)
+    ./build.sh && build/sing spatial                                        (the lead, its cap, 48 kHz, the stage and falling behind)
+
+    ./build.sh && ./check.sh                                                (the same without a model, side by side: 90 s)
+    ./build.sh && build/sing start                                          (one of them: `build/sing names` lists them)
+    ./build.sh && build/sing stems <separator-stems.mlmodelc> <song> <out dir> [ane|cpu]   (a song split into vocals.wav, drums.wav and bass.wav)
+
+`uv run harness/sing/export_stems.py <out dir>` downloads the checkpoint and writes the `separator-stems.mlmodelc` that
+`stems` takes. It also plays the song through the engine and compares the loudness the Stage page's lights read, a tenth of
+a second at a time, with that of the stems it wrote: within 10%, and at least twice as far off three tenths late or against
+another part's stem. On two pieces of songs, each looped to 24 s, it was within 3% (2026-12-22). The song has to be longer than about 10 s.
 
 The out dir gets `mix.wav`, `vocals.wav`, `accompaniment.wav`, `engine.wav` (what played) and `spatial.wav` (the
 tone turned; the temporary folder's with `spatial` alone).
@@ -92,6 +131,27 @@ lead, and a gap in what plays.
 2026-10-07, a track boundary: `build/sing spatial` passes, the new checks with it: reported 0.11 s into the next track
 with 2.75 s held, its position starts at 8.011 s played (its first frame at 8.000 s) and reads 2.005 s two seconds on;
 taken off before running on, it started at 5.39 s, 2.61 s early. The simulator harness builds with the hook; not run.
+
+2026-12-13, 48 kHz: on an iPhone, Spotify 9.2.4 and later hand the music's output to Sing at 48 kHz, the audio
+session's rate (read from Spotify 9.2.6's code, which sets its converter and mixer to the session's rate; not yet
+seen in a phone's log, and Sing at 48 kHz has not run on a phone). Sing.x tells the engine that rate (SGSingEngineSetRate; other rates play as they are, without Sing). At 48 kHz the engine's worker converts each 2 s window to
+44.1 kHz for the model, which was trained at 44.1, and converts the vocals back; the lead and every other time the engine reports
+in seconds count frames at the rate it is told. The model was scored three ways on the 50 test tracks of MUSDB18's 7 s previews
+(MUSDB18-7-STEMS.zip, zenodo.org/records/3270814). Each track was decoded to 44.1 and 48 kHz with ffmpeg's swr
+resampler (filter_size 256, phase_shift 12, cutoff 0.97), with the backing as the other three stems summed. The model
+ran on the CPU (the shipped `separator-ane.mlmodelc`, weights/weight.bin sha256 bb4a0eff, first 8 hex digits). Each way was
+scored over the same seconds of each track (the first 5.97 s, what every way covers), as the SNR of the
+vocals found and of the mix less them (the music). The scoring program was a one-off and is not kept.
+
+| the model given | vocals, median | music, median | music against 44.1 kHz |
+|---|---|---|---|
+| 44.1 kHz | 11.62 dB | 16.16 dB | |
+| 48 kHz, unconverted | 10.89 dB | 15.81 dB | worse on 45 of 50, median -0.53 dB, worst -3.16 dB |
+| 48 kHz, each window converted to 44.1 and back | 11.62 dB | 16.16 dB | worse on 26 of 50 by rounding noise, median -0.00 dB, worst -0.05 dB |
+
+The conversion is AVAudioConverter's Normal algorithm at Max quality, which takes 1.6 ms a window on an M4 Mac (its
+Mastering algorithm took 40 ms and scored the same). `build/sing spatial` passes with the 48 kHz checks; the tone
+plays 134 dB down, where the check asks for 50.
 
 2026-10-05, a MacBook with an M4, macOS 27: everything passes under `gpu` and under ThreadSanitizer.
 
@@ -127,7 +187,7 @@ Footprint, from a probe that loads copies one after the other and keeps them: on
 1.07-1.20 GB more, whatever the units. So the loader wants 1.6 GB left to the process before a second copy. A window
 of silence took as long as a window of noise.
 
-Not measured: the iPhone. Its GPU is slower than the M4's, and a window must take under 1.5 s (the hop) for the
+Not measured: the iPhone. Its GPU is slower than the M4's, and a window must take under 1.75 s (the hop) for the
 vocals to keep up; when they do not, what plays is dry until they catch up.
 
 2026-10-06, the lead kept while not separating and taken off by the report's moment: everything passes under `gpu`,
@@ -182,6 +242,138 @@ and loads it (the same files through a link stand in for the update); `ane` pass
 on the Neural Engine). The old `separator.mlmodelc` as the CPU copy (`cpu`, what Karaoke runs until the update is in)
 loads, warms and finds the vocals at 28.2 dB, every loader check passing, but took 1.8 s a window at load 10-15, so the
 engine fell behind and its score failed: as on the iPhone (2-3.5 s a window), the old model on the CPU does not keep up.
+
+### The Instruments model
+
+The Karaoke page's Voice model offers three models. Best quality (`separator-ane.mlmodelc`, 210 MB, the default) and Light
+(`separator-light.mlmodelc`, 31 MB) find the vocals alone. Instruments (`separator-stems.mlmodelc`, 22 MB) also finds the drums and the bass, so the page can show a
+level for each of them and for the rest, which is what the song is without the three. The app downloads it from
+huggingface.co/My-Name-Is-Jeff/vitrine-sing, as it does the others. It is SCNet's base model (starrytong/SCNet, MIT) with the MUSDB18-HQ
+checkpoint of ZFTurbo/Music-Source-Separation-Training v1.0.6, exported in float16 by `export_stems.py`, which says how it
+differs from the published network and why.
+
+Measured 2026-12-22 on an M5 Pro, on the 50 test tracks of MUSDB18's 7 s previews in windows of 2 s, a new one every
+1.5 s. Signal to error in dB, higher is better, median over the tracks, on the Neural Engine at 50 ms a window. On the CPU a
+window takes about 62 ms:
+
+| | drums | bass | rest | vocals |
+|---|---|---|---|---|
+| the part by itself | 9.06 | 7.49 | 5.45 | 9.15 |
+| the song with the part taken out | 13.84 | 14.61 | 10.60 | 14.54 |
+
+Best quality's vocals score 11.62 on the same tracks, 2.5 dB more, so it is the one for turning the vocals alone down.
+The table comes from a Python copy of the app's processing; `build/sing stems` scores within 0.01 dB of it on the track
+checked. Not measured on an iPhone, where a window must be done before the
+next one starts, in 1.75 s.
+
+### How often a window starts
+
+The model takes 2 s of sound at a time, and a new window starts every 1.75 s (`kSGSingEngineHop`). The 0.25 s that two
+windows share is crossfaded. A longer step runs the model less often, for less heat; a shorter one uses less of the ends
+of a window, where the model hears less of what is around. 1.75 s was chosen as it loses too little to matter. Measured
+2026-12-22 on an M5 Pro, on 3 s of each of the 50 test tracks, joined as the engine joins them at every place the
+windows can fall on a 0.25 s grid. Signal to error in dB, higher is better, median over the tracks (Instruments at two
+steps only):
+
+| Step | Model runs a minute | Vocals, Best quality | Music, Best quality | Vocals, Instruments |
+|---|---|---|---|---|
+| 1 s | 60 | 11.92 | 16.85 | |
+| 1.25 s | 48 | 11.89 | 16.83 | |
+| 1.5 s | 40 | 11.87 | 16.80 | 9.60 |
+| 1.75 s | 34 | 11.83 | 16.74 | 9.52 |
+
+Track by track, 1.75 s is 0.04 dB worse than 1.5 s at the median and 0.33 dB at worst with Best quality, and 0.04 and
+0.25 dB with Instruments. Taken a tenth of a second at a time, the 1% with the largest error is 0.1 dB worse. Light was
+not measured, and nobody compared the steps by ear.
+
+### How soon the vocals go
+
+After a seek the engine lowers the vocals as soon as it expects the next window before the separated sound it holds runs
+out (`startsAt` in `SGSingEngine.m`), so that they do not come back. `build/sing start` measures it with a stand-in that
+takes a set time for each window. Spotify hands over sound as fast as it decodes it: at once, or slowly on a poor
+connection. 2026-12-22:
+
+| Time the model takes for a window | Spotify hands over sound | Vocals go after |
+|---|---|---|
+| 0.28 s | at once | 2.2 s |
+| 0.33 s | at once | 2.2 s |
+| 0.7 s | at once | 3.5 s |
+| 1.2 s | at once | 6.4 s |
+| 0.28 s | at 1.5 times playing speed | 5.2 s |
+
+## Who sings when (`parts/`)
+
+Karaoke (Sing in the code) lowers a song's vocals, or takes them out, so the user can sing them. A voice model splits
+the vocals from the music, 2 s of sound (a window) at a time, ahead of what plays. Three settings on the Karaoke page,
+all off at first, follow the song's timed lyrics: Your part (the user is the first or the second singer of a duet, in
+the order they are heard), Keep backing vocals and Rest in long breaks. `tweak/Sources/Shared/Sing/SingParts.m` turns
+the start and end times of the lyric lines into the times when each setting acts. Vocals that are left in play as loud
+as in the song.
+
+- The vocals are lowered, except where the rules below leave them in. In a song without timed lyrics they are always
+  lowered, and Your part does nothing where the lyrics name fewer than two singers. A third singer counts with
+  the first.
+- With Your part chosen, the other singer is left in from 150 ms before each of their lines to 250 ms after it, and
+  through gaps of up to 4 s between them. The user's own lines have the same margins and win where the two overlap. A
+  line everyone sings is the user's.
+- With Keep backing vocals on, the backing vocals of a line are left in from 250 ms after its main vocals end to 250 ms
+  after their own end. The model cannot tell the two apart, so they are lowered while both are sung.
+- The model rests (is not run), which saves heat and battery, where there is nothing to lower for 8 s or more. Your part
+  makes it rest through the other singer's long parts. Rest in long breaks makes it rest where nobody sings. A rest
+  begins 2 s into such a stretch and ends 1 s before it does, so that no word is missed. There is none in the first and
+  last 12 s of a song, where Spotify may be fading into another song.
+
+`parts/run.sh` checks these rules on the Mac, on made-up lines and on `harness/lyrics/fixtures/duet.ttml`. It prints a
+line per check, then `all passed`, and needs no model. From the repo's root:
+
+    harness/sing/parts/run.sh
+
+### In Spotify, on the simulator
+
+Spotify with the tweak in it logs when the vocals are left in and when they are lowered, so the times can be compared
+with the rules above, with the sound muted. A stand-in that treats the whole song as vocals replaces the voice model,
+which is too slow on the simulator.
+
+This needs a decrypted Spotify IPA and a simulator with a Spotify account signed in (its UDID is in `xcrun simctl
+list`). `SG_DRIVER=1` builds in what `scripts/phone.py` talks to, on a phone or a simulator. `SIM_PORT`, `PHONE_PORT`
+and `SIMCTL_CHILD_PHONE_PORT` must be the same free port.
+
+    SIM_PORT=8098 SG_DRIVER=1 scripts/sim-build.sh <Spotify.ipa> --device <UDID>   # a test build, installed and launched
+    export PHONE_PORT=8098
+    scripts/phone.py pref --key spotifyglass.sing.devStandIn --value 1     # the stand-in
+    scripts/phone.py pref --key spotifyglass.sing.part --value 1           # Your part: 1 the first singer, 2 the second
+    scripts/phone.py pref --key spotifyglass.sing.keepBacking --value 1    # Keep backing vocals
+    scripts/phone.py pref --key spotifyglass.sing.restInBreaks --value 1   # Rest in long breaks
+    xcrun simctl terminate <UDID> com.spotify.client                       # the stand-in is read at launch
+    SIMCTL_CHILD_PHONE_PORT=8098 xcrun simctl launch <UDID> com.spotify.client
+    scripts/phone.py gain 0                                                # mute, until the next launch
+    scripts/phone.py sing 1                                                # Karaoke on
+
+Play Flashing Lights by Kanye West in the app. Its lyrics must name the singers and time the backing vocals; another
+lyrics source may give other times. Then, for each row of the table below, seek to a few seconds before its time, let it
+play past, and read the log:
+
+    scripts/phone.py seek 38                                               # in seconds; 100 and 185 for the other rows
+    scripts/phone.py log
+
+`sing: the vocals stay in: another part is sung (42.28 s into the song)` is logged as they are left in, and `sing: the
+vocals go` as they are lowered, within 0.2 s of the time the rules give. Every 30 s a line gives the windows so far:
+`sing: ..., 8 windows at 40 ms each and 4 passed in breaks`, passed being those the model rested through. Note the
+count before a break and after it.
+
+Then put the settings back, and launch Spotify again:
+
+    scripts/phone.py sing 0
+    for k in devStandIn part keepBacking restInBreaks; do scripts/phone.py pref --key spotifyglass.sing.$k --remove 1; done
+
+The table is from 2026-12-22, on a simulated iPhone 18 Pro Max with iOS 27 and Spotify 9.1.90, the user as the first
+singer, when a window started every 1.5 s. The sound with a real model, and a real iPhone, were not checked.
+
+| Checked | By the rules | In the app |
+|---|---|---|
+| The other singer's line at 42.42 s: left in | from 42.27 s | from 42.28 s |
+| Backing vocals, main vocals ending at 104.00 s: left in | from 104.25 s | from 104.26 s |
+| A break in the lyrics from 191.5 to 202.8 s | rest from 193.5 to 201.8 s, 4 or 5 windows (3 or 4 at 1.75 s) | 4 windows passed |
 
 ## Sing end to end in the simulator (`sim/main.m`)
 

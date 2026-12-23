@@ -4,13 +4,11 @@
 //
 //     Speed, Pitch & Reverb   opens the sliders in a popover from the ⋯ (SGPlayerShowSpeedPitchPanel): speed,
 //                             pitch, reverb and Pitch follows speed, as on Spotify's sheet (issue #14)
-//     Show Fluid Artwork, Show Animated Artwork, Show Visualizer
-//                             a button for each of the two the background is not, while it is one of the
-//                             three, named for what it switches to
 //     Lyrics Source           a song's lyrics from another source than the one the order chose (issue #67), in a
 //                             popover from the ⋯ that asks every source and lists each as it answers
 //     Lyrics timing           this song's lyrics earlier or later than the Lyrics page's Delay has them, in steps
 //                             of 0.1 and 0.5 s that leave the menu open, shown only for a song with timed lyrics
+//     Download                Pixie's download of the song playing (Shared/Pixie), only while Pixie is loaded
 //
 // The item says under its name what is not as Spotify plays it, so the menu reads as a settings summary.
 #import "Core/SGCore.h"
@@ -20,10 +18,11 @@
 #import "Shared/Player/SpeedPitch.h"
 #import "Shared/Lyrics/Lyrics.h"
 #import "Shared/LyricsSources/LyricsSources.h"
+#import "Shared/Pixie/PixieDownloads.h"
+#import "Shared/SponsorBlock/SGSponsorBlockEditor.h"
 #import "Settings/SGPageStyle.h"
 #import "Player.h"
-
-static __weak UIView *sg_moreButton;   // the ⋯ the panels come from
+#import "Redesigned/Theme/PlayerSkin.h"
 
 static UIImage *symbol(NSString *name) {
     return [UIImage systemImageNamed:name];
@@ -48,7 +47,8 @@ static BOOL pitchFollowing(void) {
 }
 
 // One item for the three, which says what is not as Spotify plays it, or Normal.
-static UIAction *soundMenu(void) {
+static UIAction *soundMenu(UIView *anchor) {
+    __weak UIView *from = anchor;
     NSMutableArray<NSString *> *changed = [NSMutableArray array];
     if (SGPlayerSpeedAllowed() && fabs(SGPlayerSpeed() - 1) >= 0.01) [changed addObject:speedText(SGPlayerSpeed())];
     if (SGPlayerPitchAvailable() && !pitchFollowing() && SGPlayerPitch() != 0) [changed addObject:semitonesText(SGPlayerPitch())];
@@ -57,9 +57,9 @@ static UIAction *soundMenu(void) {
                                        handler:^(UIAction *action) {
         if (SGBelowiOS26()) {
             UIViewController *panel = SGPlayerSpeedPitchPanelController();
-            if (SGRDropdownPresentContent(sg_moreButton, panel, panel.preferredContentSize)) return;
+            if (SGRDropdownPresentContent(from, panel, panel.preferredContentSize)) return;
         }
-        SGPlayerShowSpeedPitchPanel(sg_moreButton);
+        SGPlayerShowSpeedPitchPanel(from);
     }];
     open.subtitle = changed.count ? [changed componentsJoinedByString:@", "] : @"Normal";
     return open;
@@ -126,11 +126,46 @@ static void chooseRow(NSString *track, SGRSourceRow *row) {
     else SGLyricsChooseAutomatic(track);
 }
 
+// The live dropdown's data belongs to the current track, not to the
+// UIAction that happened to open it. PlayerState publishes on main.
+static NSNotificationName const kLiveLyricsRowsChanged = @"Vitrine.LiveLyricsRowsChanged";
+@interface SGRLiveLyricsWatcher : NSObject <SGPlayerStateObserver>
+@property (nonatomic, copy) NSString *track;
+@end
+@implementation SGRLiveLyricsWatcher
+- (void)playerStateDidChange:(SPTPlayerState *)state {
+    NSString *track = SGKaraokePlayingTrack();
+    if (track == self.track || [track isEqualToString:self.track]) return;
+    self.track = track;
+    [NSNotificationCenter.defaultCenter postNotificationName:kLiveLyricsRowsChanged object:nil];
+}
+@end
+static void watchLiveLyrics(void) {
+    static SGRLiveLyricsWatcher *watcher;
+    static id offers;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        watcher = [SGRLiveLyricsWatcher new];
+        watcher.track = SGKaraokePlayingTrack();
+        SGAddPlayerStateObserver(watcher);
+        // posted on main: Shared/LyricsSources/LyricsPick.m posts it from a dispatch_async to the main queue.
+        offers = [NSNotificationCenter.defaultCenter addObserverForName:SGLyricsOffersDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            if ([note.object isEqual:SGKaraokePlayingTrack()])
+                [NSNotificationCenter.defaultCenter postNotificationName:kLiveLyricsRowsChanged object:nil];
+        }];
+        (void)offers;
+    });
+}
 static UIMenu *ownedLyricsSourceRows(NSString *track) {
     NSMutableArray<UIAction *> *actions = [NSMutableArray array];
+    if (!track.length) {
+        UIAction *unavailable = [UIAction actionWithTitle:@"No song playing" image:nil identifier:nil handler:^(__unused UIAction *selected) {}];
+        unavailable.attributes = UIMenuElementAttributesDisabled;
+        return [UIMenu menuWithTitle:@"Lyrics Source" children:@[unavailable]];
+    }
     for (SGRSourceRow *row in sourceRows(track)) {
         UIAction *action = [UIAction actionWithTitle:row.title image:nil identifier:nil handler:^(__unused UIAction *selected) {
-            chooseRow(track, row);
+            if ([track isEqualToString:SGKaraokePlayingTrack()]) chooseRow(track, row);
         }];
         action.subtitle = row.subtitle;
         action.attributes = (row.asking || row.note) ? UIMenuElementAttributesDisabled : 0;
@@ -170,7 +205,7 @@ static const CGFloat kSourcePanelWidth = 300, kSourcePanelMaxHeight = 440;
     [header addSubview:title];
     self.tableView.tableHeaderView = header;
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(offersChanged:) name:SGLyricsOffersDidChangeNotification object:nil];
-    SGLyricsAskOffers(_track);
+    if (_track.length) SGLyricsAskOffers(_track);
     [self rebuild];
 }
 
@@ -192,7 +227,14 @@ static const CGFloat kSourcePanelWidth = 300, kSourcePanelMaxHeight = 440;
 // Automatic, checked while nothing is picked and naming what the order chose, then the sources in the order:
 // those with lines for the track, the one picked checked, and those still asked with a spinner.
 - (void)rebuild {
-    _rows = sourceRows(_track);
+    if (_track.length) {
+        _rows = sourceRows(_track);
+    } else {
+        SGRSourceRow *unavailable = [SGRSourceRow new];
+        unavailable.title = @"No song playing";
+        unavailable.note = YES;
+        _rows = @[unavailable];
+    }
     [self.tableView reloadData];
     [self.tableView layoutIfNeeded];
     // Every responding provider can add or remove a row. The hosted Legacy
@@ -238,7 +280,7 @@ static const CGFloat kSourcePanelWidth = 300, kSourcePanelMaxHeight = 440;
 }
 
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)path {
-    chooseRow(_track, _rows[path.row]);
+    if ([_track isEqualToString:SGKaraokePlayingTrack()]) chooseRow(_track, _rows[path.row]);
     if (self.presentingViewController) [self dismissViewControllerAnimated:YES completion:nil];
     else SGRDropdownDismissHosted(self);
 }
@@ -251,12 +293,19 @@ static UIAction *lyricsSourceItem(UIView *anchor) {
     __weak UIView *from = anchor;
     UIAction *open = [UIAction actionWithTitle:@"Lyrics Source" image:symbol(@"quote.bubble") identifier:SGRDropdownLyricsAction handler:^(UIAction *action) {
         if (SGBelowiOS26() && SGUseLegacyGlass()) {
-            SGLyricsAskOffers(track);
-            if (SGRDropdownPresentLiveRows(from, ^UIMenu *{ return ownedLyricsSourceRows(track); },
-                                          SGLyricsOffersDidChangeNotification, track)) return;
+            watchLiveLyrics();
+            __block NSString *asked = nil;
+            if (SGRDropdownPresentLiveRows(from, ^UIMenu *{
+                NSString *current = SGKaraokePlayingTrack();
+                if (current != asked && ![current isEqualToString:asked]) {
+                    asked = current;
+                    if (current.length) SGLyricsAskOffers(current);
+                }
+                return ownedLyricsSourceRows(current);
+            }, kLiveLyricsRowsChanged, nil)) return;
         }
         SGRLyricsSourcePanel *panel = [SGRLyricsSourcePanel new];
-        panel.track = track;
+        panel.track = SGKaraokePlayingTrack();
         panel.preferredContentSize = CGSizeMake(kSourcePanelWidth, 200);
         if (SGBelowiOS26() && SGRDropdownPresentAdaptiveContent(from, panel, panel.preferredContentSize)) return;
         SGPresentPopover(panel, from);
@@ -271,21 +320,22 @@ static NSString *offsetText(NSInteger ms) {
 
 static UIMenuIdentifier const kTimingMenu = @"spotifyglass.lyricsTiming";
 
-// `hold` is the lyrics button's hold the menu opened from, nil for the ⋯'s.
-static UIMenu *lyricsTimingItem(UIContextMenuInteraction *hold) {
+// `more` is the ⋯ the menu opened from, or `hold` the lyrics button's hold.
+static UIMenu *lyricsTimingItem(UIView *more, UIContextMenuInteraction *hold) {
     NSString *track = SGKaraokePlayingTrack();
     if (!SGLyricsEnabled() || !track.length || [sheetKind() isEqualToString:@"episode"]) return nil;
     if (SGKaraokeLinesTiming(SGKaraokeLinesForTrack(track)) == SGKaraokeTimingNone) return nil;
     BOOL held = hold != nil;
     __weak UIContextMenuInteraction *weakHold = hold;
+    __weak UIView *weakMore = more;
     // The menu is the song's it opened on: a change after the song has changed moves nothing. The menu stays up
     // after one, so what it says of the offset is put right in the menu it opened from.
     void (^change)(NSInteger) = ^(NSInteger ms) {
         if (![track isEqualToString:SGKaraokePlayingTrack()]) return;
         SGLyricsSetTrackOffsetMs(track, ms);
-        UIContextMenuInteraction *shown = held ? weakHold : SGRSystemMenuFront(sg_moreButton).contextMenuInteraction;
+        UIContextMenuInteraction *shown = held ? weakHold : SGRSystemMenuFront(weakMore).contextMenuInteraction;
         [shown updateVisibleMenuWithBlock:^UIMenu *(UIMenu *visible) {
-            return [visible.identifier isEqualToString:kTimingMenu] ? lyricsTimingItem(weakHold) ?: visible : visible;
+            return [visible.identifier isEqualToString:kTimingMenu] ? lyricsTimingItem(weakMore, weakHold) ?: visible : visible;
         }];
     };
     NSMutableArray<UIAction *> *actions = [NSMutableArray array];
@@ -306,28 +356,98 @@ static UIMenu *lyricsTimingItem(UIContextMenuInteraction *hold) {
     return menu;
 }
 
-static NSArray<UIMenuElement *> *playerItems(void) {
-    NSMutableArray<UIMenuElement *> *items = [NSMutableArray arrayWithObject:soundMenu()];
-    if (SGPlayerMenuOffersAnimatedArtwork()) {
-        // Buttons named for what they do, not checkmarks: the HIG's changeable label for a toggled item.
-        NSArray<NSArray *> *backgrounds = @[
-            @[@(SGRPlayerBackgroundFluid), @"Show Fluid Artwork", @"drop"],
-            @[@(SGRPlayerBackgroundAnimated), @"Show Animated Artwork", @"play.rectangle.on.rectangle"],
-            @[@(SGRPlayerBackgroundVisualiser), @"Show Visualizer", @"waveform"],
-            @[@(SGRPlayerBackgroundBlack), @"Show Black", @"circle.fill"],
-        ];
-        SGRPlayerBackgroundKind current = SGRPlayerBackground();
-        for (NSArray *background in backgrounds) {
-            SGRPlayerBackgroundKind kind = [background[0] integerValue];
-            if (kind == current) continue;
-            [items addObject:[UIAction actionWithTitle:background[1] image:symbol(background[2]) identifier:nil
-                                               handler:^(UIAction *action) { SGRPlayerMenuSetBackground(kind); }]];
-        }
+// Pixie's download of the song playing, when Pixie is in the IPA. Its result comes up in Pixie's banner.
+// It fills in once Pixie has looked up the song: a song already downloaded or downloading says so and is dimmed.
+static UIMenuElement *downloadItem(void) {
+    SPTPlayerTrack *track = SGPlayerState().track;
+    NSString *uri = SGURIString(track.URI), *title = track.trackTitle;
+    if (!SGPixieCanDownloadTrack(uri)) return nil;
+    return [UIDeferredMenuElement elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
+        SGPixieReadTrackState(uri, 1, ^(SGPixieTrackState state) {
+            if (state == SGPixieTrackDownloaded || state == SGPixieTrackDownloading) {
+                BOOL done = state == SGPixieTrackDownloaded;
+                UIAction *shown = [UIAction actionWithTitle:done ? SGL(@"Downloaded") : SGL(@"Downloading…")
+                                                      image:symbol(done ? @"arrow.down.circle.fill" : @"arrow.down.circle.dotted")
+                                                 identifier:nil handler:^(__unused UIAction *action) {}];
+                shown.attributes = UIMenuElementAttributesDisabled;
+                completion(@[shown]);
+                return;
+            }
+            completion(@[[UIAction actionWithTitle:SGL(@"Download") image:symbol(@"arrow.down.circle") identifier:nil
+                                           handler:^(__unused UIAction *action) { SGPixieDownloadTrack(uri, title); }]]);
+        });
+    }];
+}
+
+static UIMenu *playerBackgroundMenu(void) {
+    SGRPlayerBackgroundKind current = SGRPlayerBackground();
+    BOOL hasPhoto = SGRPlayerHasPhoto();
+    NSString *currentTitle = SGL(@"Fluid");
+    NSArray<NSString *> *names = SGRPlayerBackgroundNames();
+    if ((NSUInteger)current < names.count) {
+        currentTitle = SGL(names[(NSUInteger)current]);
     }
-    UIAction *lyrics = lyricsSourceItem(sg_moreButton);
+
+    // Ordered exactly as in Settings (SGRPlayerBackgroundNames / SGRPlayerBackgroundKind)
+    NSArray<NSArray *> *backgrounds = @[
+        @[@(SGRPlayerBackgroundStill), SGL(@"Still"), @"photo.artframe"],
+        @[@(SGRPlayerBackgroundColours), SGL(@"Colors"), @"paintpalette"],
+        @[@(SGRPlayerBackgroundFluid), SGL(@"Fluid"), @"drop"],
+        @[@(SGRPlayerBackgroundAnimated), SGL(@"Animated"), @"play.rectangle.on.rectangle"],
+        @[@(SGRPlayerBackgroundVisualiser), SGL(@"Visualizer"), @"waveform"],
+        @[@(SGRPlayerBackgroundBlack), SGL(@"Black"), @"circle.lefthalf.filled"],
+        @[@(SGRPlayerBackgroundPhoto), SGL(@"Photo"), @"photo"],
+    ];
+
+    NSMutableArray<UIAction *> *actions = [NSMutableArray array];
+    for (NSArray *bg in backgrounds) {
+        SGRPlayerBackgroundKind kind = (SGRPlayerBackgroundKind)[bg[0] integerValue];
+        if (kind == SGRPlayerBackgroundPhoto && !hasPhoto && current != SGRPlayerBackgroundPhoto) {
+            continue;
+        }
+        NSString *title = bg[1];
+        NSString *symbolName = bg[2];
+        UIAction *act = [UIAction actionWithTitle:title image:symbol(symbolName) identifier:nil
+                                          handler:^(__unused UIAction *action) {
+            SGRPlayerMenuSetBackground(kind);
+        }];
+        if (kind == current) act.state = UIMenuElementStateOn;
+        [actions addObject:act];
+    }
+
+    UIAction *pickPhoto = [UIAction actionWithTitle:hasPhoto ? SGL(@"Change Photo…") : SGL(@"Choose Photo…")
+                                              image:symbol(@"photo.on.rectangle") identifier:nil
+                                            handler:^(__unused UIAction *action) {
+        SGRPlayerPickPhoto(^{
+            SGRPlayerMenuSetBackground(SGRPlayerBackgroundPhoto);
+        });
+    }];
+
+    NSArray<UIMenuElement *> *sections = @[
+        [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:actions],
+        [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[pickPhoto]],
+    ];
+    UIMenu *menu = [UIMenu menuWithTitle:SGL(@"Player Background") image:symbol(@"photo.on.rectangle.angled")
+                              identifier:@"com.vitrine.player.background" options:0 children:sections];
+    menu.subtitle = currentTitle;
+    return menu;
+}
+
+static NSArray<UIMenuElement *> *playerItems(UIView *more) {
+    NSMutableArray<UIMenuElement *> *items = [NSMutableArray arrayWithObject:soundMenu(more)];
+    [items addObject:playerBackgroundMenu()];
+    UIAction *lyrics = lyricsSourceItem(more);
     if (lyrics) [items addObject:lyrics];
-    UIMenu *timing = lyricsTimingItem(nil);
+    UIMenu *timing = lyricsTimingItem(more, nil);
     if (timing) [items addObject:timing];
+    UIMenuElement *download = downloadItem();
+    if (download) [items addObject:download];
+    UIAction *device = SGRPlayerSkinDeviceItem();
+    if (device) [items addObject:device];
+    if (SGSponsorBlockContributeAvailable()) {
+        [items addObject:[UIAction actionWithTitle:@"SponsorBlock" image:symbol(@"shield.lefthalf.filled") identifier:nil
+                                           handler:^(__unused UIAction *action) { SGSponsorBlockShowContribute(); }]];
+    }
     return items;
 }
 
@@ -343,7 +463,7 @@ static NSArray<UIMenuElement *> *playerItems(void) {
     NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];
     UIAction *source = lyricsSourceItem(interaction.view);
     if (source) [items addObject:source];
-    UIMenu *timing = lyricsTimingItem(interaction);
+    UIMenu *timing = lyricsTimingItem(nil, interaction);
     if (timing) [items addObject:timing];
     if (!items.count) return nil;
     return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil actionProvider:^UIMenu *(NSArray<UIMenuElement *> *suggested) {
@@ -369,13 +489,31 @@ static NSString *sheetKind(void) {
     return parts.count > 2 ? parts[1] : @"";
 }
 
+// Whether the ⋯ laid out last is the AI DJ's, whose sheet the landscape player's ⋯ opens then.
+static BOOL sg_djMenu;
+
+static void watch(UIView *button, UIAction *(^extra)(void), SGRMenuKind kind) {
+    __weak UIView *more = button;
+    SGRSystemMenuWatch(button, ^NSArray<UIMenuElement *> *{
+        NSArray<UIMenuElement *> *items = playerItems(more);
+        return extra ? [@[extra()] arrayByAddingObjectsFromArray:items] : items;
+    }, kind);
+}
+
 void SGRPlayerMenuWatch(UIView *button) {
-    sg_moreButton = button;
-    SGRSystemMenuWatch(button, ^NSArray<UIMenuElement *> *{ return playerItems(); }, ^NSString *{ return sheetKind(); });
+    sg_djMenu = NO;
+    watch(button, nil, ^NSString *{ return sheetKind(); });
 }
 
 // The AI DJ's sheet has rows of its own (feedback, language, voice), so it is kept apart from a song's.
 void SGRDJPlayerMenuWatch(UIView *button) {
-    sg_moreButton = button;
-    SGRSystemMenuWatch(button, ^NSArray<UIMenuElement *> *{ return playerItems(); }, ^NSString *{ return @"dj"; });
+    sg_djMenu = YES;
+    watch(button, nil, ^NSString *{ return @"dj"; });
+}
+
+void SGRPlayerLandscapeMenuWatch(UIView *button, void (^turnBack)(void)) {
+    watch(button, ^UIAction *{
+        return [UIAction actionWithTitle:SGL(@"Exit Full Screen") image:symbol(@"arrow.down.right.and.arrow.up.left") identifier:nil
+                                 handler:^(__unused UIAction *action) { turnBack(); }];
+    }, ^NSString *{ return sg_djMenu ? @"dj" : sheetKind(); });
 }

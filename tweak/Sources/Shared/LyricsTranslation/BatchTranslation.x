@@ -30,12 +30,12 @@ static BOOL sg_translating;
 
 static UIWindow *normalAppWindow(UIWindow *preferred) {
     if (preferred && !preferred.hidden && preferred.windowLevel == UIWindowLevelNormal &&
-        ![NSStringFromClass(preferred.class) isEqualToString:@"SGR26SheetWindow"]) {
+        !SGClassIs(preferred.class, @"SGR26SheetWindow")) {
         return preferred;
     }
     for (UIWindow *w in preferred.windowScene.windows) {
         if (!w.hidden && w.windowLevel == UIWindowLevelNormal &&
-            ![NSStringFromClass(w.class) isEqualToString:@"SGR26SheetWindow"]) {
+            !SGClassIs(w.class, @"SGR26SheetWindow")) {
             return w;
         }
     }
@@ -45,7 +45,7 @@ static UIWindow *normalAppWindow(UIWindow *preferred) {
         if (![scene isKindOfClass:UIWindowScene.class]) continue;
         for (UIWindow *w in ((UIWindowScene *)scene).windows) {
             if (!w.hidden && w.windowLevel == UIWindowLevelNormal &&
-                ![NSStringFromClass(w.class) isEqualToString:@"SGR26SheetWindow"]) {
+                !SGClassIs(w.class, @"SGR26SheetWindow")) {
                 return w;
             }
         }
@@ -120,10 +120,6 @@ void SGBatchTranslationMarkSource(UIView *view) {
     } else {
         sg_pendingURI = nil;
     }
-}
-
-BOOL SGBatchTranslationIsRunning(void) {
-    return sg_translating;
 }
 
 static NSArray<NSString *> *textsOfLines(NSArray<SGKaraokeLine *> *lines) {
@@ -402,11 +398,11 @@ void SGBatchTranslateURI(NSString *uri, SGBatchTranslationEngine engine, UIWindo
                 __block void (^processChunk)(NSUInteger);
                 processChunk = ^(NSUInteger chunkIndex) {
                     if (chunkIndex >= chunks.count) {
-                        processChunk = nil;
                         sg_translating = NO;
                         NSString *detail = completed == 1 ? @"1 song saved" : [NSString stringWithFormat:@"%lu songs saved", (unsigned long)completed];
                         [SGAlbumQueueNotice showIn:window title:[NSString stringWithFormat:@"%@ Translated", entityName] detail:detail symbol:@"checkmark.circle" persistent:NO];
                         [NSNotificationCenter.defaultCenter postNotificationName:SGLyricsTranslationsDidChangeNotification object:nil];
+                        processChunk = nil;   // last: it frees this block and what it captured
                         return;
                     }
                     NSArray<SGBatchCandidateSong *> *chunk = chunks[chunkIndex];
@@ -483,7 +479,6 @@ void SGBatchTranslateURI(NSString *uri, SGBatchTranslationEngine engine, UIWindo
                 __block void (^translateNext)(NSUInteger);
                 translateNext = ^(NSUInteger idx) {
                     if (idx >= total) {
-                        translateNext = nil;
                         sg_translating = NO;
                         if (completed == total) {
                             NSString *detail = completed == 1 ? @"1 song saved" : [NSString stringWithFormat:@"%lu songs saved", (unsigned long)completed];
@@ -498,6 +493,7 @@ void SGBatchTranslateURI(NSString *uri, SGBatchTranslationEngine engine, UIWindo
                         if (completed > 0) {
                             [NSNotificationCenter.defaultCenter postNotificationName:SGLyricsTranslationsDidChangeNotification object:nil];
                         }
+                        translateNext = nil;   // last, as processChunk above
                         return;
                     }
                     SGBatchCandidateSong *song = candidates[idx];
@@ -549,6 +545,7 @@ void SGBatchTranslateURI(NSString *uri, SGBatchTranslationEngine engine, UIWindo
 @interface SGBatchTranslateRow : UIButton
 @property (nonatomic, copy) NSString *uri;
 @property (nonatomic, weak) UIViewController *menuController;
+@property (nonatomic, weak) UIWindow *configuredWindow;   // the menu's window when its actions were made
 @end
 
 @implementation SGBatchTranslateRow {
@@ -598,6 +595,7 @@ void SGBatchTranslateURI(NSString *uri, SGBatchTranslationEngine engine, UIWindo
 - (void)configureForURI:(NSString *)uri menuController:(UIViewController *)menu {
     _uri = [uri copy];
     _menuController = menu;
+    _configuredWindow = menu.viewIfLoaded.window;
     BOOL isAlbum = SGAlbumQueueIsAlbumURI(uri);
     NSString *rowTitle = isAlbum ? @"Translate Album" : @"Translate Playlist";
     _title.text = rowTitle;
@@ -644,7 +642,7 @@ void SGBatchTranslateURI(NSString *uri, SGBatchTranslationEngine engine, UIWindo
     if (!onDevice && !intelligence && !ai) {
         UIAction *action = [UIAction actionWithTitle:@"No Translator Configured" image:[UIImage systemImageNamed:@"exclamationmark.circle"] identifier:nil handler:^(UIAction *a) {}];
         action.attributes = UIMenuElementAttributesDisabled;
-        action.subtitle = @"Add an API key in Mod Settings > Lyrics";
+        action.subtitle = @"Add an API key in Vitrine settings > API keys";
         [items addObject:action];
     }
     self.menu = [UIMenu menuWithTitle:rowTitle image:[UIImage systemImageNamed:@"translate"] identifier:nil options:0 children:items];
@@ -672,7 +670,9 @@ void SGBatchTranslationInstall(UIViewController *menu) {
         sg_pendingURI = nil;
         if (!uri) {
             typedef UIView *(*RecentPageFn)(void);
-            RecentPageFn recentPage = (RecentPageFn)dlsym(RTLD_DEFAULT, "SGRPinnedMoreRecentPage");
+            static RecentPageFn recentPage;
+            static dispatch_once_t once;
+            dispatch_once(&once, ^{ recentPage = (RecentPageFn)dlsym(RTLD_DEFAULT, "SGRPinnedMoreRecentPage"); });
             UIView *page = recentPage ? recentPage() : nil;
             if (page) uri = SGResolveEntityURIForView(page);
         }
@@ -691,7 +691,11 @@ void SGBatchTranslationInstall(UIViewController *menu) {
         row = [[SGBatchTranslateRow alloc] initWithFrame:CGRectZero];
         objc_setAssociatedObject(menu, &kRowKey, row, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    [row configureForURI:uri menuController:menu];
+    // The menu lays out many times while it shows; its actions are made again only for another track, menu or
+    // window, as the settings they read cannot change while the menu covers the app.
+    if (![row.uri isEqualToString:uri] || row.menuController != menu || row.configuredWindow != menu.viewIfLoaded.window) {
+        [row configureForURI:uri menuController:menu];
+    }
 
     CGFloat rowHeight = MAX(56, [UIFont preferredFontForTextStyle:UIFontTextStyleBody].lineHeight + 24);
     CGFloat width = table.bounds.size.width;

@@ -19,6 +19,7 @@
 // that search by name are asked at once.
 NSString *const SGSpicyLyricsKey = @"spicylyrics";
 NSString *const SGImportedLRCKey = @"importedLRC";
+NSString *SGImportedLyricsLinkFor(NSString *track) { return nil; }
 NSString *SGSpicyLyricsStatus(void) { return nil; }
 BOOL SGLocalFileIs(NSString *uri) { return NO; }
 NSDictionary<NSString *, id> *SGLocalFileInfo(NSString *uri) { return @{@"title": @"a", @"artist": @"b", @"seconds": @200}; }
@@ -32,6 +33,7 @@ void SGLyricsCacheUseFolder(NSURL *folder);
 static NSMutableArray<NSString *> *sg_forgotten;
 void SGMusixmatchForget(NSString *trackID) { [sg_forgotten addObject:trackID]; }
 void SGSpicyLyricsForget(NSString *trackID) {}
+void SGAMLLForget(NSString *trackID) {}
 BOOL SGSpicyLyricsKeySet(void) { return NO; }
 UIViewController *SGSourcesPageMake(NSString *title, NSString *note, NSArray<SGSource *> *all,
                                     NSArray<NSString *> *(^order)(void), void (^setOrder)(NSArray<NSString *> *keys)) { return nil; }
@@ -71,6 +73,7 @@ static void answer(NSString *key, SGLyricsQuery *query, void (^done)(SGLyricsRes
 }
 #define ASK(name, key) SGLyricsAsk name = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *result)) { answer(key, query, done); };
 ASK(SGBiniLyricsAsk, @"binilyrics")
+ASK(SGAMLLAsk, @"amll")
 ASK(SGMusixmatchAsk, @"musixmatch")
 ASK(SGUnisonAsk, @"unison")
 ASK(SGNetEaseAsk, @"netease")
@@ -78,6 +81,7 @@ ASK(SGLrcLibAsk, @"lrclib")
 ASK(SGSpicyLyricsAsk, @"spicylyrics")
 ASK(SGQQMusicAsk, @"qqmusic")
 ASK(SGKuGouAsk, @"kugou")
+ASK(SGPetitLyricsAsk, @"petitlyrics")
 ASK(SGImportedLRCAsk, @"importedLRC")
 ASK(SGGeniusAsk, @"genius")
 
@@ -267,7 +271,7 @@ int main(int argc, char **argv) {
         SGPrefsChanged();
         [sg_asked removeAllObjects];
         got = fetch(@"t4");
-        CHECK([sg_asked isEqualToArray:@[@"importedLRC:t4"]] && [got.provider isEqualToString:@"Imported LRC"]);
+        CHECK([sg_asked isEqualToArray:@[@"importedLRC:t4"]] && [got.provider isEqualToString:@"Imported lyrics"]);
         [NSUserDefaults.standardUserDefaults setVolatileDomain:@{SGKeyLyricsProviders: @[@"musixmatch", @"importedLRC", @"lrclib"],
                                                                  SGKeyLyricsPreferWordTiming: @YES} forName:NSArgumentDomain];
         SGPrefsChanged();
@@ -319,6 +323,23 @@ int main(int argc, char **argv) {
         [sg_asked removeAllObjects];
         CHECK(fetch(@"c3").synced && [sg_asked isEqualToArray:@[@"musixmatch:c3"]]);
 
+        // Lyrics saved in another translation language are asked for again.
+        [NSUserDefaults.standardUserDefaults setVolatileDomain:@{SGKeyLyricsProviders: @[@"musixmatch", @"lrclib"], SGKeyLyricsTranslationLanguage: @1} forName:NSArgumentDomain];
+        SGPrefsChanged();
+        walkOthers(NO);
+        sg_answers[@"musixmatch"] = lines(YES);
+        [sg_asked removeAllObjects];
+        CHECK(fetch(@"c1") && [sg_asked isEqualToArray:@[@"musixmatch:c1"]]);
+        walkOthers(NO);
+        [sg_asked removeAllObjects];
+        CHECK(fetch(@"c1") && !sg_asked.count);
+        [NSUserDefaults.standardUserDefaults setVolatileDomain:@{SGKeyLyricsProviders: @[@"musixmatch", @"lrclib"]} forName:NSArgumentDomain];
+        SGPrefsChanged();
+        walkOthers(NO);
+        sg_answers[@"musixmatch"] = lines(YES);
+        [sg_asked removeAllObjects];
+        CHECK(fetch(@"c1") && [sg_asked isEqualToArray:@[@"musixmatch:c1"]]);
+
         // A pick is not saved, and is asked whatever is saved; a file saved under another order is not read.
         walkOthers(NO);
         offers(@"c1");
@@ -342,7 +363,7 @@ int main(int argc, char **argv) {
         CHECK([fetch(@"c1").provider isEqualToString:@"LRCLIB"] && [sg_asked isEqualToArray:@[@"importedLRC:c1"]]);
         walkOthers(NO);
         sg_answers[@"importedLRC"] = lines(YES);
-        CHECK([fetch(@"c1").provider isEqualToString:@"Imported LRC"]);
+        CHECK([fetch(@"c1").provider isEqualToString:@"Imported lyrics"]);
         walkOthers(NO);
         sg_answers[@"importedLRC"] = nil;
         [sg_asked removeAllObjects];

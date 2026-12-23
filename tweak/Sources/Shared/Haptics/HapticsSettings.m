@@ -18,7 +18,6 @@
 static NSString *const kMusicInfo = @"The iPhone taps along with the drums and rumbles under the bass, worked out from the sound as Spotify plays it. Only while Spotify is open: iOS stops an app's own haptics in the background, and a song playing on another device through Connect has no sound here to follow.\n\nWith In the Background on too, iOS plays its own haptic track for the songs it has one for, and this waits, so the two never double up.";
 
 static NSString *const kEverywhereInfo = @"With a jailbreak, Music Haptics above keeps playing when Spotify leaves the screen: on the home screen, in other apps and on the lock screen. Spotify still listens to its own sound, and SpringBoard, which iOS lets play haptics at any time, plays the taps and the rumble for it.\n\nThat part is an add-on, Vitrine Addon, installed once with a package manager (Sileo, Zebra or Filza): Vitrine itself lives in Spotify and cannot reach SpringBoard.";
-// The add-on's .deb inside Spotify handed to the package manager, once the alert it is picked from has gone.
 static void shareAddon(void) {
     SGHapticAddonShareSoon();
 }
@@ -153,13 +152,15 @@ SGMusicFollows SGMusicHapticsFollows(void) {
 static SGModRow *strengthRow(NSString *key, void (^changed)(void)) {
     NSInteger minimum, maximum;
     strengthRange(key, &minimum, &maximum);
-    return SGSliderRow(@"Strength", nil, minimum, maximum, SGStrengthStep,
+    SGModRow *row = SGSliderRow(@"Strength", nil, minimum, maximum, SGStrengthStep,
         ^double { return SGHapticsStrength(key) * 100; },
         ^(double value) {
             SGSetInt(key, lround(value));
             if (changed) changed();
         },
         ^NSString *(double value) { return [NSString stringWithFormat:@"%ld%%", lround(value)]; });
+    if (maximum > 100) row.neutral = @100;
+    return row;
 }
 
 // The cards, `preview` told when something it reads out changes and shown the slider's taps, `explain` run by a
@@ -183,7 +184,6 @@ static NSArray<SGModSection *> *sections(SGVibrationsPreview *(^preview)(void), 
     music.info = kMusicInfo;
     music.changed = switched;
     SGModRow *musicStrength = strengthRow(SGKeyMusicStrength, ^{
-        // As Controls' Strength: a kick at the new strength with each step, and its ripple.
         SGMusicHapticsSettingsChanged();
         SGMusicHapticsPreview();
         [preview() rippleAt:SGHapticsStrength(SGKeyMusicStrength) / 2];
@@ -214,7 +214,7 @@ static NSArray<SGModSection *> *sections(SGVibrationsPreview *(^preview)(void), 
     SGModRow *addonUpdate = SGActionRow(@"Update Vitrine Addon", @"A newer add-on comes with this Vitrine", ^{ shareAddon(); });
     addonUpdate.visible = ^BOOL { return SGHapticAddonOutdated(); };
 
-    SGModRow *background = SGOptionRow(@"In the Background", nil, SGKeyMusicHapticsBackground);
+    SGModRow *background = SGOptionRow(@"In the background", nil, SGKeyMusicHapticsBackground);
     background.info = kBackgroundInfo;
     background.changed = switched;
     background.visible = ^BOOL { return backgroundAvailable(); };
@@ -222,11 +222,11 @@ static NSArray<SGModSection *> *sections(SGVibrationsPreview *(^preview)(void), 
     SGModRow *status = SGStatRow(@"Status", ^NSString *{ return SGMusicHapticsStatus(); });
     status.visible = ^BOOL { return SGMusicHapticsInBackground() && SGSystemMusicHapticsOn(); };
     // Under In the Background while the install lacks the key iOS lists apps for Music Haptics by.
-    SGModRow *unlisted = SGWarningRow(@"Background Haptics Unavailable", @"Tap for why", ^{
+    SGModRow *unlisted = SGWarningRow(@"Background haptics unavailable", @"Tap for why", ^{
         NSString *message = SGIsLiveContainer()
             ? SGL(@"Under LiveContainer, iOS checks LiveContainer itself for Music Haptics, not Spotify inside it. Because this LiveContainer lacks that support, vibrations stop when Spotify leaves the screen.\n\nMusic Haptics above still work while Spotify is open. Install a build of LiveContainer with Music Haptics to get both.")
             : SGL(@"iOS plays Music Haptics only for apps that say they support it, which only Vitrine's IPA build adds to Spotify. If Spotify was installed another way—such as injecting the tweak alone—vibrations stop when Spotify leaves the screen.\n\nMusic Haptics above still work while Spotify is open. Build the IPA with Vitrine to get both.");
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Background Haptics Unavailable")
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Background haptics unavailable")
             message:message
             preferredStyle:UIAlertControllerStyleAlert];
         SGPresentDark(alert);
@@ -254,7 +254,7 @@ static NSArray<SGModSection *> *sections(SGVibrationsPreview *(^preview)(void), 
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.preview = [SGVibrationsPreview new];
-    self.tableView.tableHeaderView = self.preview;
+    [self leadWithPreview:self.preview below:nil];
     // Music Haptics turned on or off in Accessibility, or its status updated, while the page is open.
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(systemMusicHapticsChanged:) name:SGSystemMusicHapticsChangedNotification object:nil];
     // SpringBoard answering after the page opened shows Everywhere.
@@ -264,19 +264,6 @@ static NSArray<SGModSection *> *sections(SGVibrationsPreview *(^preview)(void), 
 - (void)systemMusicHapticsChanged:(NSNotification *)note {
     [self refreshVisibility];
     [self.tableView reloadData];
-}
-
-// The header keeps the height it is given, so it is sized here and handed back to the table only when that
-// changes (a table header set on every pass lays the table out again forever).
-- (void)viewWillLayoutSubviews {
-    [super viewWillLayoutSubviews];
-    UITableView *table = self.tableView;
-    CGFloat width = table.bounds.size.width;
-    self.preview.layoutMargins = UIEdgeInsetsMake(0, table.layoutMargins.left, 0, table.layoutMargins.right);
-    CGSize size = CGSizeMake(width, [self.preview heightForWidth:width]);
-    if (CGSizeEqualToSize(self.preview.bounds.size, size)) return;
-    self.preview.frame = (CGRect){CGPointZero, size};
-    table.tableHeaderView = self.preview;
 }
 
 - (void)viewWillAppear:(BOOL)animated {

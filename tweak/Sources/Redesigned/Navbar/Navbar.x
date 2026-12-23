@@ -22,6 +22,7 @@
 #import "Diagnostics/SGPageLoad.h"
 #import "Navbar.h"
 #import "Shared/Navigation/Links.h"
+#import "Shared/Navigation/StockTabs.h"
 #import "Shared/Navigation/TabIcons.h"
 #import "Redesigned/Library/Library.h"
 #import <objc/message.h>
@@ -114,8 +115,6 @@ static void adoptLibraryPage(UIView *tab, NSString *uri) {
 
 #pragma mark - the mod's own items
 
-// Drawn the way Spotify's own are, an Encore glyph or an SF Symbol at the glyphs' size
-// (Shared/Navigation/TabIcons.h).
 static UIView *iconView(NSDictionary *entry) {
     return SGTabIconView(entry[SGRNavbarIcon], [entry[SGRNavbarIconSet] isEqual:SGTabIconSetSymbols], itemColor());
 }
@@ -217,21 +216,23 @@ static UIView *iconView(NSDictionary *entry) {
 
 #pragma mark - composition
 
-// Spotify's items are told apart by the label under the icon: it survives the element views being
-// rebuilt, and it is the name the Navbar page lists them under.
+// Spotify's items are told apart by the label under the icon, looked up in Spotify's strings so that it is the same
+// tab in every language (Shared/Navigation/StockTabs.h): it survives the element views being rebuilt.
 static NSString *stockID(UIView *item) {
     __block NSString *text = nil;
-    SGForEachView(item, ^(UIView *v) {
-        if (!text && [v isKindOfClass:UILabel.class] && ((UILabel *)v).text.length) text = ((UILabel *)v).text;
+    SGFirstView(item, ^BOOL(UIView *v) {
+        if ([v isKindOfClass:UILabel.class] && ((UILabel *)v).text.length) text = ((UILabel *)v).text;
+        return text != nil;
     });
-    return text ?: NSStringFromClass(item.class);
+    return text ? SGStockTabOnBar(text) : NSStringFromClass(item.class);
 }
 
 static void measureItem(UIView *item) {
     __block UIView *icon = nil, *label = nil;
-    SGForEachView(item, ^(UIView *v) {
-        if (!icon && [NSStringFromClass(v.class) containsString:@"IconView"] && v.bounds.size.width > 1) icon = v;
+    SGFirstView(item, ^BOOL(UIView *v) {
+        if (!icon && SGClassNamed(v.class, @"IconView") && v.bounds.size.width > 1) icon = v;
         if (!label && [v isKindOfClass:UILabel.class] && ((UILabel *)v).text.length) label = v;
+        return icon && label;
     });
     if (icon) sg_iconBox = SGFrameIn(icon, item);
     if (!label) return;
@@ -248,10 +249,17 @@ static NSMutableDictionary<NSString *, SGRTabItemView *> *customItems(UIStackVie
     return items;
 }
 
+BOOL SGRLegacyGroupsShortTabs(NSUInteger count) {
+    return count <= SGRLegacyFoldLimit && !SGHidden(SGRKeyNavbarKeepShortTabsSplit);
+}
+
 void SGRComposeTabBar(UIView *tabBar) {
     UIStackView *stack = SGRowIn(tabBar);
     if (!stack) return;
     sg_navbarRoot = tabBar;
+    // Before the lists are read, and not at launch: Spotify's strings are read for it.
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ SGRMigrateNavbarNames(); });
 
     NSMutableDictionary<NSString *, UIView *> *stockViews = [NSMutableDictionary dictionary];
     for (UIView *item in stack.arrangedSubviews) {
@@ -355,7 +363,7 @@ void SGRComposeTabBar(UIView *tabBar) {
     // The fallback bar folds a short bar's split tab into its one capsule (TabBarLegacy.x), and there it is a tab
     // like the rest: it stands where the tab list in the settings puts it, not at the end. A split tab the list
     // does not name (one of the mod's own picked only for the split) has no place there and stays last.
-    BOOL fold = apartCount && SGRLegacyTabBarOn() && order.count + trailing.count <= SGRLegacyFoldLimit;
+    BOOL fold = apartCount && SGRLegacyTabBarOn() && SGRLegacyGroupsShortTabs(order.count + trailing.count);
     NSSet<UIView *> *apartSet = [NSSet setWithArray:trailing];
     if (fold) {
         for (UIView *item in trailing) {

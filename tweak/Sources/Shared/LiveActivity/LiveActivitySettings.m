@@ -21,19 +21,7 @@ static NSArray<NSString *> *viewNames(void) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.preview = [SGLiveActivityPreview new];
-    self.tableView.tableHeaderView = self.preview;
-}
-
-// Handed back to the table only when its size changes (SGFitNote's way: the table lays out again on every handing back).
-- (void)viewWillLayoutSubviews {
-    [super viewWillLayoutSubviews];
-    UITableView *table = self.tableView;
-    CGFloat width = table.bounds.size.width;
-    self.preview.layoutMargins = UIEdgeInsetsMake(0, table.layoutMargins.left, 0, table.layoutMargins.right);
-    CGSize size = CGSizeMake(width, [self.preview heightForWidth:width]);
-    if (CGSizeEqualToSize(self.preview.bounds.size, size)) return;
-    self.preview.frame = (CGRect){CGPointZero, size};
-    table.tableHeaderView = self.preview;
+    [self leadWithPreview:self.preview below:nil];
 }
 
 // Back from Shows' or Text size's list, the preview reads them again.
@@ -55,13 +43,13 @@ static NSArray<NSString *> *viewNames(void) {
 @end
 
 // A menu row of `names` stored under `key`, which shows the preview the new choice.
-static SGModRow *menuRow(NSString *title, NSString *key, NSArray<NSString *> *names, NSInteger fallback, void (^refresh)(void)) {
+static SGModRow *menuRow(NSString *title, NSString *key, NSArray<NSString *> *names, NSInteger fallback, void (^refresh)(NSString *key)) {
     return SGMenuRow(title, names, ^NSString *{
         NSInteger index = SGInt(key, fallback);
         return names[(NSUInteger)(index >= 0 && index < (NSInteger)names.count ? index : fallback)];
     }, ^(NSInteger index) {
         SGSetInt(key, index);
-        refresh();
+        refresh(key);
     });
 }
 
@@ -69,7 +57,6 @@ BOOL SGLiveActivityAllowedByInstall(void) {
     return [[NSBundle.mainBundle objectForInfoDictionaryKey:@"NSSupportsLiveActivities"] boolValue];
 }
 
-// At the top while the install lacks the key, saying why nothing shows and what to do.
 static SGModRow *missingRow(void) {
     SGModRow *row = SGWarningRow(@"Missing from this install", @"Tap for why", ^{
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Live Activity is missing")
@@ -85,22 +72,23 @@ static SGModRow *missingRow(void) {
 
 UIViewController *SGLiveActivitySettingsPage(void) {
     __block __weak SGLiveActivityPage *weakPage;
-    void (^refresh)(void) = ^{ [weakPage.preview reload]; };
-    void (^switched)(BOOL) = ^(BOOL on) { refresh(); };
+    void (^refresh)(NSString *) = ^(NSString *key) {
+        SGLiveActivityPreview *preview = weakPage.preview;
+        [preview reload];
+        [weakPage ringInPreview:^UIView *{ return [preview partFor:key]; }];
+    };
 
     SGModRow *on = SGOptionRow(@"Live Activity", nil, SGKeyLiveActivity);
     on.changed = ^(BOOL value) { SGSetLiveActivityEnabled(value); };
     SGModRow *view = SGChoiceRow(@"Shows", nil, SGKeyLiveActivityView, viewNames(), SGLiveActivityLyrics);
-    // The lyrics view's own rows, shown while it is picked.
     SGModRow *without = menuRow(@"Without lyrics", SGKeyLiveActivityWithoutLyrics, @[@"Note", @"Track"], SGLiveActivityWithoutLyricsNote, refresh);
     SGModRow *alignment = menuRow(@"Alignment", SGKeyLiveActivityAlignment, @[@"Left", @"Center"], SGLiveActivityAlignCenter, refresh);
     SGModRow *translation = SGOptionRow(@"Translations", @"Under the line, when the lyrics have one", SGKeyLiveActivityTranslation);
-    translation.changed = switched;
+    translation.changed = ^(BOOL on) { refresh(SGKeyLiveActivityTranslation); };
     SGModRow *size = SGChoiceRow(@"Text size", nil, SGKeyLiveActivityTextSize, @[@"Small", @"Medium", @"Large"], SGLiveActivityTextMedium);
     for (SGModRow *row in @[without, alignment, translation, size]) row.visible = ^BOOL { return SGInt(SGKeyLiveActivityView, SGLiveActivityLyrics) == SGLiveActivityLyrics; };
-    // Every view's.
     SGModRow *artwork = SGSwitchRow(@"Artwork", @"The cover beside the track's name and in the Dynamic Island", SGKeyLiveActivityArtwork);
-    artwork.changed = switched;
+    artwork.changed = ^(BOOL on) { refresh(SGKeyLiveActivityArtwork); };
     SGModRow *colors = menuRow(@"Colors", SGKeyLiveActivityColors, @[@"Spotify", @"Artwork", @"Plain", @"Glass"], SGLiveActivityColorsSpotify, refresh);
     SGModRow *accent = menuRow(@"Accent", SGKeyLiveActivityAccent, @[@"Auto", @"Spotify", @"Cover", @"White", @"Mod's accent", @"Custom"],
                                SGLiveActivityAccentAuto, refresh);
@@ -109,13 +97,13 @@ UIViewController *SGLiveActivitySettingsPage(void) {
     }, ^{
         SGPickColor(@"Accent color", SGInt(SGKeyLiveActivityAccentColor, SGSpotifyGreen), ^(NSInteger rgb) {
             SGSetInt(SGKeyLiveActivityAccentColor, rgb);
-            refresh();
+            refresh(SGKeyLiveActivityAccentColor);
         });
     });
     accentColor.swatch = ^UIColor *{ return SGColorRGB(SGInt(SGKeyLiveActivityAccentColor, SGSpotifyGreen)); };
     accentColor.visible = ^BOOL { return SGInt(SGKeyLiveActivityAccent, SGLiveActivityAccentAuto) == SGLiveActivityAccentCustom; };
     SGModRow *progress = SGSwitchRow(@"Progress bar", nil, SGKeyLiveActivityProgressBar);
-    progress.changed = switched;
+    progress.changed = ^(BOOL on) { refresh(SGKeyLiveActivityProgressBar); };
     // The strip has neither.
     for (SGModRow *row in @[artwork, progress]) row.visible = ^BOOL { return SGInt(SGKeyLiveActivityView, SGLiveActivityLyrics) != SGLiveActivityStrip; };
     // The sleep timer's own: the card's Timer tab, the Sleep Timer shortcut and its control all fade by it, card on or

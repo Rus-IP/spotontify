@@ -12,18 +12,9 @@
 #import "Diagnostics/SGProcessLog.h"
 
 // Every key under the prefix travels, the way the reset sweeps them, so a new switch needs nothing
-// here. What is left out belongs to this install rather than to its user's choices.
+// here. What is left out belongs to this install rather than to its user's choices (SGPrefsKeyIsInstallState).
 static BOOL isSetting(NSString *key) {
-    if (![key hasPrefix:@"spotifyglass."]) return NO;
-    for (NSString *local in @[@"spotifyglass.adblock.counts", @"spotifyglass.privacy.counts",
-                              @"spotifyglass.sponsorblock.skipCount", @"spotifyglass.sponsorblock.timeSaved",
-                              @"spotifyglass.update.", @"spotifyglass.signing.", @"spotifyglass.onboarding.",
-                              @"spotifyglass.navbar.stock", @"spotifyglass.redesign.navbar.stock",
-                              @"spotifyglass.automix.saved", @"spotifyglass.lossless.savedQuality",
-                              @"spotifyglass.liveActivity.startedAt", SGKeyBugMarkCount]) {
-        if ([key hasPrefix:local]) return NO;
-    }
-    return YES;
+    return [key hasPrefix:@"spotifyglass."] && !SGPrefsKeyIsInstallState(key);
 }
 
 static NSDictionary *storedDefaults(void) {
@@ -51,10 +42,7 @@ void SGExportSettings(void) {
     NSURL *url = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"spotifyglass-settings.json"]];
     [data writeToURL:url atomically:YES];
 
-    UIViewController *top = SGTopController();
-    UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
-    sheet.popoverPresentationController.sourceView = top.view;
-    [top presentViewController:sheet animated:YES completion:nil];
+    SGShareFile(url, nil);
 }
 
 // The first lines of both reports: what is running, on what, and the switches a bug report asks about first.
@@ -69,16 +57,7 @@ static void appendVersions(NSMutableString *text) {
         SGHidden(SGKeyFakePremium), SGEeveeSpotifyInjected()];
 }
 
-static void shareFile(NSString *name, NSString *text) {
-    NSURL *url = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:name]];
-    [text writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    UIViewController *top = SGTopController();
-    UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
-    sheet.popoverPresentationController.sourceView = top.view;
-    [top presentViewController:sheet animated:YES completion:nil];
-}
-
-void SGShareDiagnostics(void) {
+NSURL *SGWriteDiagnosticsFile(void) {
     NSMutableString *text = [NSMutableString string];
     appendVersions(text);
     [text appendString:@"== ads blocked (stopped of checked)\n"];
@@ -106,7 +85,17 @@ void SGShareDiagnostics(void) {
     NSString *config = [NSString stringWithContentsOfURL:[caches URLByAppendingPathComponent:@"Vitrine/live-config.txt"]
                                                 encoding:NSUTF8StringEncoding error:nil];
     [text appendFormat:@"\n\n== config Spotify's server last sent\n%@", config ?: @"(none yet: Spoof Premium is off, or no fetch so far)\n"];
-    shareFile(@"vitrine-diagnostics.txt", text);
+    NSURL *url = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"vitrine-diagnostics.txt"]];
+    return [text writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil] ? url : nil;
+}
+
+void SGShareDiagnostics(void) {
+    NSURL *url = SGWriteDiagnosticsFile();
+    if (!url) {
+        showAlert(@"Share diagnostics", @"The diagnostics file could not be written.", nil);
+        return;
+    }
+    SGShareFile(url, nil);
 }
 
 // The whole log for a bug the mod's own lines do not explain (SGProcessLog): this launch's last ten minutes, and what
@@ -133,7 +122,12 @@ void SGShareFullLog(void) {
         SGLog(@"full log: %lu lines, a freeze this launch %d, an earlier launch's files %d", (unsigned long)total, freeze != nil, previous != nil);
         dispatch_async(dispatch_get_main_queue(), ^{
             reading = NO;
-            shareFile(@"vitrine-full-log.txt", text);
+            NSURL *url = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"vitrine-full-log.txt"]];
+            if (![text writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
+                showAlert(@"Share full log", @"The log file could not be written.", nil);
+                return;
+            }
+            SGShareFile(url, nil);
         });
     });
 }

@@ -7,7 +7,8 @@
 // names the music's output (SGPlayerMusicOutput); that one gets a render notify. After each render the notify
 // reads the buffer bound for the speaker into float lanes, runs the engine over them and writes them back, in
 // place: the way the first version of Pitch worked on the phone. A notify stays on a unit that was the music's
-// once and does nothing there, so one engine never runs on two render threads. Speed and pitch feeds the
+// once and does nothing there, and the music can move to another output while the old one's render is still in
+// the notify, so a flag lets one render thread in at a time: one engine never runs on two. Speed and pitch feeds the
 // unit's input, so its sound reaches the notify changed. After the engine, with the switch on or off, the notify
 // hands the music's buffer mixed to mono to one reader (SGAudioSetOutputReader), the player's Visualizer, which
 // only reads it.
@@ -41,12 +42,6 @@ static const double kApplyAfter = 0.03;
 static const double kSummaryEvery = 60;
 
 enum { kScratchFrames = 4096 };
-
-// The switches of the effects, in the order they are set when everything is.
-static NSArray<NSString *> *effectSwitches(void) {
-    return @[SGKeyDSPCompander, SGKeyDSPBass, SGKeyDSPEqualizer, SGKeyDSPGraphicEq, SGKeyDSPConvolver, SGKeyDSPDDC,
-             SGKeyDSPLiveprog, SGKeyDSPReverb, SGKeyDSPStereoWide, SGKeyDSPCrossfeed, SGKeyDSPTube];
-}
 
 #pragma mark - shared between the threads
 
@@ -205,18 +200,39 @@ static void readOut(SGAudioOutputReader reader, AudioUnitRenderActionFlags flags
     }
 }
 
+// Held while a render thread is in the engine, the scratch lanes or the reader. The music's output can move
+// while the old one is still inside: the new one's buffer then passes as it is, untouched and unread.
+static atomic_flag sg_inNotify = ATOMIC_FLAG_INIT;
+
+static uint64_t sg_processedAt;   // the host time of the last buffer the engine had
+
+BOOL SGAudioMusicAlone(uint64_t hostTime, float *mono, uint32_t frames) {
+    if (!atomic_load_explicit(&sg_running, memory_order_acquire)) return NO;
+    if (atomic_flag_test_and_set_explicit(&sg_inNotify, memory_order_acquire)) return NO;
+    BOOL alone = hostTime == sg_processedAt && SGDSPEngineMusic(atomic_load_explicit(&sg_engine, memory_order_acquire), mono, frames);
+    atomic_flag_clear_explicit(&sg_inNotify, memory_order_release);
+    return alone;
+}
+
 // `refCon` is the unit; only the music's output is processed and read.
 static OSStatus rendered(void *refCon, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *timestamp, UInt32 bus,
                          UInt32 frames, AudioBufferList *data) {
     if (!(*flags & kAudioUnitRenderAction_PostRender) || bus != 0 || !data || !data->mNumberBuffers || !frames) return noErr;
     if (refCon != SGPlayerMusicOutput()) return noErr;
+    if (!atomic_load_explicit(&sg_running, memory_order_relaxed) && !atomic_load_explicit(&sg_reader, memory_order_relaxed)) return noErr;
+    if (atomic_flag_test_and_set_explicit(&sg_inNotify, memory_order_acquire)) return noErr;
     if (atomic_load_explicit(&sg_running, memory_order_acquire)) {
         SGDSPEngine *engine = atomic_load_explicit(&sg_engine, memory_order_acquire);
         // A new rate is being set up on the queue: until then the sound passes as it is.
-        if (engine && SGDSPEngineSampleRate(engine) == loadDouble(&sg_rateBits)) processBuffer(engine, flags, frames, data);
+        if (engine && SGDSPEngineSampleRate(engine) == loadDouble(&sg_rateBits)) {
+            SGDSPEngineSetSourceGain(engine, SGPlayerGainNow());
+            processBuffer(engine, flags, frames, data);
+            sg_processedAt = timestamp->mHostTime;
+        }
     }
     SGAudioOutputReader reader = atomic_load_explicit(&sg_reader, memory_order_acquire);
     if (reader) readOut(reader, *flags, frames, data);
+    atomic_flag_clear_explicit(&sg_inNotify, memory_order_release);
     return noErr;
 }
 
@@ -300,6 +316,7 @@ static NSString *effectName(NSString *effect) {
         SGKeyDSPCompander: @"compander", SGKeyDSPBass: @"bass boost", SGKeyDSPEqualizer: @"equalizer", SGKeyDSPGraphicEq: @"graphic EQ",
         SGKeyDSPConvolver: @"convolver", SGKeyDSPDDC: @"DDC", SGKeyDSPLiveprog: @"Liveprog", SGKeyDSPReverb: @"reverb",
         SGKeyDSPStereoWide: @"stereo widening", SGKeyDSPCrossfeed: @"crossfeed", SGKeyDSPTube: @"analog modeling",
+        SGKeyDSPAmbient: @"ambient sound",
     };
     return names[effect] ?: effect;
 }
@@ -381,17 +398,25 @@ static void applyEffect(SGDSPEngine *engine, NSString *effect) {
         double values[7];
         for (int i = 0; i < 7; i++) values[i] = gains[i].doubleValue;
         double time = SGDSPNumber(SGKeyDSPCompanderTime);
-        SGDSPEngineSetCompander(engine, on, time, SGDSPCompanderFrequencies, values);
+        // With every amount at 0 it changes only the phase, so it is not run; as with the switch, moving an
+        // amount off 0 or back crossfades.
+        BOOL any = NO;
+        for (int i = 0; i < 7; i++) any = any || values[i] != 0;
+        SGDSPEngineSetCompander(engine, on && any, time, SGDSPCompanderFrequencies, values);
         what = [NSString stringWithFormat:@"compander %@, %.2f s, amounts %@", onOff(on), time, gainsText(gains)];
     } else if ([effect isEqualToString:SGKeyDSPBass]) {
         double gain = SGDSPNumber(SGKeyDSPBassGain);
-        SGDSPEngineSetBassBoost(engine, on, gain);
+        SGDSPEngineSetBassBoost(engine, on && gain > 0, gain);
         what = [NSString stringWithFormat:@"bass boost %@, %.1f dB", onOff(on), gain];
     } else if ([effect isEqualToString:SGKeyDSPEqualizer]) {
         NSArray<NSNumber *> *gains = SGDSPGains(SGKeyDSPEqualizerGains);
         double values[15];
-        for (int i = 0; i < 15; i++) values[i] = gains[i].doubleValue;
-        SGDSPEngineSetEqualizer(engine, on, SGDSPEqualizerFrequencies, values);
+        BOOL anyNonZero = NO;
+        for (int i = 0; i < 15; i++) {
+            values[i] = gains[i].doubleValue;
+            if (fabs(values[i]) > 1e-6) anyNonZero = YES;
+        }
+        SGDSPEngineSetEqualizer(engine, on && anyNonZero, SGDSPEqualizerFrequencies, values);
         what = [NSString stringWithFormat:@"equalizer %@, gains %@", onOff(on), gainsText(gains)];
     } else if ([effect isEqualToString:SGKeyDSPGraphicEq]) {
         NSString *nodes = SGDSPString(SGKeyDSPGraphicEqNodes);
@@ -429,11 +454,13 @@ static void applyEffect(SGDSPEngine *engine, NSString *effect) {
         what = [NSString stringWithFormat:@"Liveprog %@%@%@", onOff(on), on ? @", " : @"", on ? [NSString stringWithFormat:@"%@ compiled in %.0f ms",
                 path.lastPathComponent, (CFAbsoluteTimeGetCurrent() - start) * 1000] : @""];
     } else if ([effect isEqualToString:SGKeyDSPReverb]) {
-        SGDSPEngineSetReverb(engine, on, (int)SGDSPNumber(SGKeyDSPReverbPreset), (float)SGDSPNumber(SGKeyDSPReverbAmount));
+        float amount = (float)SGDSPNumber(SGKeyDSPReverbAmount);
+        SGDSPEngineSetReverb(engine, on && amount > 0, (int)SGDSPNumber(SGKeyDSPReverbPreset), amount);
         what = [NSString stringWithFormat:@"reverb %@, %@", onOff(on), choice(SGDSPReverbPresetNames(), SGKeyDSPReverbPreset)];
     } else if ([effect isEqualToString:SGKeyDSPStereoWide]) {
         double level = SGDSPNumber(SGKeyDSPStereoWideLevel);
-        SGDSPEngineSetStereoWide(engine, on, level);
+        // At 50 it hands the sound on as it is, so it is not run; crossing 50 crossfades as the switch does.
+        SGDSPEngineSetStereoWide(engine, on && level != 50, level);
         what = [NSString stringWithFormat:@"stereo widening %@, %.0f%%", onOff(on), level];
     } else if ([effect isEqualToString:SGKeyDSPCrossfeed]) {
         SGDSPEngineSetCrossfeed(engine, on, (int)SGDSPNumber(SGKeyDSPCrossfeedMode));
@@ -442,6 +469,10 @@ static void applyEffect(SGDSPEngine *engine, NSString *effect) {
         double drive = SGDSPNumber(SGKeyDSPTubeDrive);
         SGDSPEngineSetTube(engine, on, drive);
         what = [NSString stringWithFormat:@"analog modeling %@, %.1f dB", onOff(on), drive];
+    } else if ([effect isEqualToString:SGKeyDSPAmbient]) {
+        double level = SGDSPNumber(SGKeyDSPAmbientLevel);
+        SGDSPEngineSetAmbient(engine, on && level > 0, (int)SGDSPNumber(SGKeyDSPAmbientSound), level);
+        what = [NSString stringWithFormat:@"ambient sound %@, %@, %.0f%%", onOff(on), choice(SGDSPAmbientSoundNames(), SGKeyDSPAmbientSound), level];
     } else {
         return;
     }
@@ -462,16 +493,24 @@ static dispatch_queue_t applyQueue(void) {
 
 static void applyAll(SGDSPEngine *engine) {
     applyOutput(engine);
-    for (NSString *effect in effectSwitches()) applyEffect(engine, effect);
+    for (NSString *effect in SGDSPEffectSwitches()) applyEffect(engine, effect);
 }
 
-// Once a second while the engine lives: what the effects replaced freed, an engine gone non-finite started
-// over, and now and then a summary.
+// Once a second while the engine lives: what the effects replaced freed, a script that ran too long turned off,
+// an engine gone non-finite started over, and now and then a summary.
 static void tend(void) {
     SGDSPEngine *engine = atomic_load(&sg_engine);
-    SGDSPEngineCollect(engine);
     static uint64_t faults, blocks, skipped;
     static CFAbsoluteTime summarized, skipsLogged;
+    // Nothing rendered since the last tick leaves nothing to free, reset or log.
+    static uint64_t seenBefore;
+    uint64_t seen = SGDSPEngineReadStats(engine, false).blocks + atomic_load(&sg_skipped);
+    if (seen == seenBefore && atomic_load(&sg_skipped) == skipped) return;
+    seenBefore = seen;
+    SGDSPEngineCollect(engine);
+    if (SGDSPEngineDropStoppedLiveprog(engine)) {
+        setError(SGKeyDSPLiveprog, @"The script takes too long to play in real time, so it was turned off. It may have a loop that never ends");
+    }
     SGDSPEngineStats stats = SGDSPEngineReadStats(engine, true);
     if (stats.faults != faults) {
         faults = stats.faults;

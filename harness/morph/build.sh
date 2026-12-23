@@ -1,21 +1,13 @@
 #!/bin/sh
 set -e
-DIR=$(cd "$(dirname "$0")" && pwd)
-if [ "${1:-}" = "--host-tests" ]; then
-    exec "$DIR/run-host-tests.sh"
-fi
-SRC=$(cd "$DIR/../../tweak/Sources" && pwd)
-OUT="$DIR/build"
+SRC=$(cd "$(dirname "$0")/../../tweak/Sources" && pwd)
+OUT=$(dirname "$0")/build
 rm -rf "$OUT"; mkdir -p "$OUT/gen" "$OUT/MorphHarness.app"
 "$THEOS/bin/logos.pl" -c generator=internal "$SRC/Redesigned/Player/PlayerMorph.x" > "$OUT/gen/PlayerMorph.m"
 SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
 xcrun -sdk iphonesimulator clang -target arm64-apple-ios17.0-simulator -fobjc-arc -g -O0 \
     -I"$SRC" -I"$SRC/Redesigned/Player" -isysroot "$SDK" -Wno-deprecated-declarations \
-    "$DIR/main.m" \
-    "$OUT/gen/PlayerMorph.m" \
-    "$SRC/Redesigned/Player/Morph/SGRMorphSpec.m" \
-    "$SRC/Redesigned/Player/Morph/SGRMorphStage.m" \
-    "$SRC/Redesigned/Player/Morph/SGRMorphAnimator.m" \
+    "$(dirname "$0")/main.m" "$(dirname "$0")/stubs.m" "$OUT/gen/PlayerMorph.m" \
     -framework UIKit -framework QuartzCore -framework CoreGraphics -framework Foundation \
     -o "$OUT/MorphHarness.app/MorphHarness"
 cat > "$OUT/MorphHarness.app/Info.plist" <<'PLIST'

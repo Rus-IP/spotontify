@@ -20,6 +20,7 @@
 #import <stdlib.h>
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
+#import "Shared/Haptics/Haptics.h"
 #import "Player.h"
 
 // The row's height (the touch area) and the glyphs' point size and gap to the track.
@@ -477,6 +478,9 @@ static UIImageView *glyph(NSString *symbol) {
 
 @end
 
+// How far a drag goes back from an end before reaching it again plays the edge feedback again.
+static const CGFloat kEdgeClear = 0.004;
+
 @implementation SGRVolumeRow {
     MPVolumeView *_system;
     UISlider *_systemSlider;
@@ -484,6 +488,9 @@ static UIImageView *glyph(NSString *symbol) {
     UIImageView *_quiet, *_loud;
     CGFloat _value, _startValue, _startX, _trackMin, _trackMax;
     BOOL _held, _dirtyDuringHold;
+    UIColor *_ink;   // a player style's (Theme/), with the knob; nil in the Standard player
+    UIView *_knob;
+    BOOL _atEdge;   // the drag is at 0 or 1 and has played its feedback there
     CFTimeInterval _lastPush;
     NSUInteger _refreshGeneration;
     NSHashTable<UIGestureRecognizer *> *_suspended;
@@ -557,7 +564,6 @@ static UIImageView *glyph(NSString *symbol) {
     if (current == _systemSlider) return current;
 
     _systemSlider = current;
-    // Hide the system slider's visible artwork.
     current.thumbTintColor = UIColor.clearColor;
     current.minimumTrackTintColor = UIColor.clearColor;
     current.maximumTrackTintColor = UIColor.clearColor;
@@ -644,7 +650,6 @@ static UIImageView *glyph(NSString *symbol) {
     return stack ? MAX(0, stack.bounds.size.width - CGRectGetMaxX(self.frame)) : 0;
 }
 
-// The track's frame for the state it is in: it grows past both ends while held.
 - (void)syncTrack {
     CGFloat height = _held ? kTrackHeld : kTrackRest;
     CGFloat left = _held ? MIN(kStretch, [self roomLeft]) : 0, right = _held ? MIN(kStretch, [self roomRight]) : 0;
@@ -659,10 +664,11 @@ static UIImageView *glyph(NSString *symbol) {
 - (void)syncFill {
     CGSize size = _track.bounds.size;
     _fill.frame = CGRectMake(0, 0, size.width * _value, size.height);
+    _knob.center = CGPointMake(CGRectGetMinX(_track.frame) + size.width * _value, CGRectGetMidY(_track.frame));
 }
 
 - (void)syncStyle {
-    _fill.backgroundColor = [UIColor colorWithWhite:1 alpha:_held ? kFillHeld : kFillRest];
+    _fill.backgroundColor = _ink ?: [UIColor colorWithWhite:1 alpha:_held ? kFillHeld : kFillRest];
     CGFloat scale = _held ? kGlyphHeldScale : 1;
     CGFloat left = _held ? MIN(kGlyphShift, [self roomLeft]) : 0, right = _held ? MIN(kGlyphShift, [self roomRight]) : 0;
     CGAffineTransform grown = CGAffineTransformMakeScale(scale, scale);
@@ -685,6 +691,10 @@ static UIImageView *glyph(NSString *symbol) {
     _loud.center = CGPointMake(loudMin + glyphWidth / 2, middle);
     _trackMin = glyphWidth + kGlyphGap;
     _trackMax = loudMin - kGlyphGap;
+    if (_ink) {
+        _trackMin = 0;
+        _trackMax = bounds.size.width;
+    }
     [self syncTrack];
     [self syncStyle];
 }
@@ -767,15 +777,24 @@ static UIImageView *glyph(NSString *symbol) {
 - (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
     _startX = [touch locationInView:self].x;
     _startValue = _value;
+    // As the scrubber's grab (ControlHaptics.x): a drag that starts at an end plays nothing there until it has left it.
+    _atEdge = _value <= 0 || _value >= 1;
     [self setHeld:YES];
     return YES;
 }
 
-// Relative to where the finger came down: the value moves by the finger's travel over the track's length.
 - (BOOL)continueTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
     if (!_held) return NO;
     CGFloat span = MAX(1, _trackMax - _trackMin);
     [self setValue:_startValue + ([touch locationInView:self].x - _startX) / span fromUser:YES];
+    // The scrubber's feedback at either end, once, and again only after the finger has moved clear of it, so a
+    // finger resting on the end does not buzz with every tremor.
+    if (_value <= 0 || _value >= 1) {
+        if (!_atEdge) SGPlayFeedback(SGFeedbackEdge);
+        _atEdge = YES;
+    } else if (_value > kEdgeClear && _value < 1 - kEdgeClear) {
+        _atEdge = NO;
+    }
     return YES;
 }
 
@@ -786,7 +805,33 @@ static UIImageView *glyph(NSString *symbol) {
 - (void)accessibilityIncrement { [self setValue:_value + 0.0625 fromUser:YES]; }
 - (void)accessibilityDecrement { [self setValue:_value - 0.0625 fromUser:YES]; }
 
+- (void)setInk:(UIColor *)ink empty:(UIColor *)empty {
+    _ink = ink;
+    _track.backgroundColor = empty;
+    [_quiet removeFromSuperview];
+    [_loud removeFromSuperview];
+    _knob = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 27, 27)];
+    _knob.backgroundColor = UIColor.whiteColor;
+    _knob.userInteractionEnabled = NO;
+    _knob.layer.cornerRadius = 13.5;
+    _knob.layer.shadowOpacity = 0.4;
+    _knob.layer.shadowRadius = 2;
+    _knob.layer.shadowOffset = CGSizeMake(0, 1);
+    _knob.layer.shadowPath = [UIBezierPath bezierPathWithOvalInRect:_knob.bounds].CGPath;
+    [self addSubview:_knob];
+}
+
 @end
+
+UIControl *SGRPlayerVolumeRowInked(UIColor *ink, UIColor *empty) {
+    SGRVolumeRow *row = [SGRVolumeRow new];
+    [row setInk:ink empty:empty];
+    return row;
+}
+
+UIControl *SGRPlayerMakeVolumeRow(void) {
+    return [[SGRVolumeRow alloc] initWithFrame:CGRectZero];
+}
 
 void SGRPlayerConnectVolumeInit(void) {
     // Defer AVAudioSession/KVO setup off dyld %ctor until the main run loop starts.
@@ -904,8 +949,10 @@ BOOL SGRPlayerPlaceVolume(UIView *stack, UIView *controls, UIView *row, CGFloat 
 // MPVolumeSlider takes an outside change (AirPlay, Connect) through super's setValue:animated:, which sends no KVO, and
 // sends ValueChanged only when the change shows the system's HUD, which Spotify's own Connect HUD turns off.
 void SGRPlayerVolumeSliderSet(UISlider *slider) {
-    UIView *row = slider.superview.superview;
-    if (![slider.superview isKindOfClass:SGRVolumeView.class] || ![row isKindOfClass:SGRVolumeRow.class]) return;
+    UIView *volume = slider.superview;
+    if (![volume isKindOfClass:SGRVolumeView.class]) return;   // every slider's every value comes through here
+    UIView *row = volume.superview;
+    if (![row isKindOfClass:SGRVolumeRow.class]) return;
     if (slider != ((SGRVolumeRow *)row).systemSlider) return;
     dispatch_async(dispatch_get_main_queue(), ^{ [(SGRVolumeRow *)row systemSliderSet]; });
 }

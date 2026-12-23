@@ -23,7 +23,6 @@ static UIColor *sampleTint(void) { return [UIColor colorWithRed:0x54 / 255.0 gre
 static UIFont *font(CGFloat size, UIFontWeight weight) { return [UIFont systemFontOfSize:size weight:weight]; }
 static const CGFloat kHeadline = 17, kTitle3 = 20, kTitle2 = 22, kSubheadline = 15, kFootnote = 13, kCaption = 12, kCaption2 = 11;
 
-// A made-up song.
 static NSString *const kTitle = @"Paper Lanterns", *const kArtist = @"The Quiet Harbor";
 static NSString *const kQuietTitle = @"Low Tide (Interlude)";
 typedef struct { __unsafe_unretained NSString *line, *next, *translation; } Line;
@@ -38,6 +37,9 @@ static NSString *const kQueue[][2] = {
     {@"Northbound Lights", @"The Quiet Harbor"},
     {@"Glasshouse", @"Juniper & Cole"},
 };
+
+// The parts -partFor: finds in a card.
+enum { PartCover = 1, PartWords, PartTranslation, PartBar };
 
 typedef NS_ENUM(NSInteger, Tab) { TabControls, TabQueue, TabTimer, TabCount };
 
@@ -186,7 +188,10 @@ static UIView *lyricsView(Look look, NSInteger step) {
         sung.adjustsFontSizeToFitWidth = YES;
         sung.minimumScaleFactor = 0.7;
         NSMutableArray<UIView *> *views = [NSMutableArray arrayWithObject:sung];
-        if (look.translation) [views addObject:label(line.translation, font(kSubheadline, UIFontWeightMedium), dim(0.7), 2, edge)];
+        if (look.translation) {
+            [views addObject:label(line.translation, font(kSubheadline, UIFontWeightMedium), dim(0.7), 2, edge)];
+            views.lastObject.tag = PartTranslation;
+        }
         [views addObject:label(line.next, font(kSubheadline, UIFontWeightSemibold), dim(0.6), 1, edge)];
         return stack(views, UILayoutConstraintAxisVertical, 4);
     }
@@ -333,18 +338,27 @@ static UIView *card(Look look, NSInteger step) {
     UIStackView *family;
     if (strip) {
         // The strip alone, no cover or bar.
-        family = stack(@[stripView(look, step)], UILayoutConstraintAxisVertical, 0);
+        UIView *stripContent = stripView(look, step);
+        stripContent.tag = PartWords;
+        family = stack(@[stripContent], UILayoutConstraintAxisVertical, 0);
         family.layoutMarginsRelativeArrangement = YES;
         family.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(6, 10, 6, 10);
     } else {
         UIView *content = look.view == SGLiveActivityLyrics ? lyricsView(look, step) : panel ? panelView(look, step) : queueView();
+        content.tag = PartWords;
         NSMutableArray<UIView *> *top = [NSMutableArray array];
-        if (look.artwork && !panel) [top addObject:cover(52)];
+        if (look.artwork && !panel) {
+            [top addObject:cover(52)];
+            top.lastObject.tag = PartCover;
+        }
         [top addObject:content];
         UIStackView *row = stack(top, UILayoutConstraintAxisHorizontal, 12);
         row.alignment = UIStackViewAlignmentCenter;
         NSMutableArray<UIView *> *rows = [NSMutableArray arrayWithObject:row];
-        if (look.progress) [rows addObject:progressBar(0.3 + 0.06 * step)];
+        if (look.progress) {
+            [rows addObject:progressBar(0.3 + 0.06 * step)];
+            rows.lastObject.tag = PartBar;
+        }
         family = stack(rows, UILayoutConstraintAxisVertical, panel ? 6 : 10);
         family.layoutMarginsRelativeArrangement = YES;
         family.directionalLayoutMargins = panel ? NSDirectionalEdgeInsetsMake(8, 12, 8, 12) : NSDirectionalEdgeInsetsMake(12, 16, 12, 16);
@@ -440,8 +454,8 @@ static NSString *stepName(NSInteger view, NSInteger step) {
     return kDateTop + ceil(_date.font.lineHeight) + ceil(_clock.font.lineHeight) + kCardGap + kClip + kSliceBottom;
 }
 
-- (CGFloat)heightForWidth:(CGFloat)width {
-    return kTop + [self sliceHeight] + kBottom;
+- (CGSize)sizeThatFits:(CGSize)size {
+    return CGSizeMake(size.width, kTop + [self sliceHeight] + kBottom);
 }
 
 - (void)layoutSubviews {
@@ -489,12 +503,21 @@ static NSString *stepName(NSInteger view, NSInteger step) {
     [self show];
 }
 
+- (UIView *)partFor:(NSString *)key {
+    BOOL words = _view == SGLiveActivityLyrics;
+    if ([key isEqualToString:SGKeyLiveActivityColors]) return _card;
+    if ([key isEqualToString:SGKeyLiveActivityArtwork]) return [_card viewWithTag:PartCover];
+    if ([key isEqualToString:SGKeyLiveActivityProgressBar]) return [_card viewWithTag:PartBar];
+    if ([key isEqualToString:SGKeyLiveActivityTranslation]) return [_card viewWithTag:PartTranslation];
+    if ([key isEqualToString:SGKeyLiveActivityWithoutLyrics]) words = words && _step == kLineCount;
+    return words ? [_card viewWithTag:PartWords] : nil;
+}
+
 - (void)advance {
     _step = (_step + 1) % stepsIn(_view);
     [self show];
 }
 
-// Builds the step's card and crossfades it over the one showing; the clock is read again with it.
 - (void)show {
     NSDate *now = [NSDate date];
     NSLocale *locale = NSLocale.currentLocale;
@@ -540,11 +563,23 @@ static NSString *stepName(NSInteger view, NSInteger step) {
     _timer = nil;
     if (!running) return;
     [self show];
-    __weak SGLiveActivityPreview *weakSelf = self;
-    _timer = [NSTimer scheduledTimerWithTimeInterval:kStep repeats:YES block:^(NSTimer *timer) { [weakSelf tick]; }];
+    [self startTimer];
 }
 
-// Under Reduce Motion it waits for a tap; off screen or with Spotify behind another app, it waits.
+- (void)startTimer {
+    if (!self.window) return;
+    __weak SGLiveActivityPreview *weakSelf = self;
+    _timer = [NSTimer scheduledTimerWithTimeInterval:kStep repeats:YES block:^(NSTimer *timer) { [weakSelf tick]; }];
+    _timer.tolerance = kStep / 10;
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    [_timer invalidate];
+    _timer = nil;
+    if (_running) [self startTimer];
+}
+
 - (void)tick {
     if (!self.window || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     if (UIAccessibilityIsReduceMotionEnabled() || stepsIn(_view) < 2) return;

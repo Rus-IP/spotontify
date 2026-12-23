@@ -11,12 +11,12 @@ description: >
 Values that belong to one person's phone live in `.phone.env` at the repo root (gitignored; copy
 `.phone.env.example`). Load them first:
 
-    set -a; . ./.phone.env; set +a    # PHONE_UDID, PHONE_HOST, APP_BUNDLE
+    set -a; . ./.phone.env; set +a    # PHONE_UDID, PHONE_HOST, APP_BUNDLE, and PHONE_LOG (where the device log is saved) if set
 
 ## Install
 
 - `make quick` rebuilds only the tweak and installs it in seconds. It needs a full build with FLEX first:
-  `scripts/pipeline.sh ipa/Spotify-9.1.78.ipa`, then `make quick`.
+  `scripts/pipeline.sh ipa/<a decrypted Spotify 9.2.x IPA>`, then `make quick`.
 - The full build fails inside the sandbox at the App Intents step ("Exception during writing compiled
   data"); run it outside the sandbox.
 - `make quick` refuses when the extension, a plist or an icon changed since the full build. Run the full
@@ -80,7 +80,7 @@ Neural Engine; those stay checks for the phone.
   list and hashes are in `Shared/Sing/SGSingModel.m`) into `Library/Application Support/Vitrine/Sing/` of
   `xcrun simctl get_app_container <udid> com.spotify.client data`, set `spotifyglass.sing.model` to 1,
   `spotifyglass.sing` to 1 and `spotifyglass.sing.level` to 0, and relaunch. Its status is "Too slow" (about 2.1 s
-  a window on the CPU, where 1.5 s keeps up): the simulator has no Neural Engine. The `sing:` lines still show
+  a window on the CPU, where 1.75 s keeps up): the simulator has no Neural Engine. The `sing:` lines still show
   the load, the format it takes, the lead and the windows. Remove the model and the three prefs after.
 
 ## Screenshots
@@ -109,10 +109,11 @@ not take one while the user is in another app.
   floods it, and every relaunch starts it over. For anything across a relaunch or a lock, stream the log
   instead, in the background:
 
-      uvx pymobiledevice3 syslog live --tunnel "$PHONE_UDID" -m '[spotifyglass]' >> /tmp/claude-501/device.log 2>&1
+      mkdir -p out
+      uvx pymobiledevice3 syslog live --tunnel "$PHONE_UDID" -m '[spotifyglass]' >> out/spotifyglass.log 2>&1
 
-  `scripts/phone.py` reads the Wi-Fi token from that file. `idevicesyslog -n` often cannot find the phone
-  over Wi-Fi.
+  `scripts/phone.py` reads the Wi-Fi token from that file, `PHONE_LOG` (by default `out/spotifyglass.log`
+  under the repo). `idevicesyslog -n` often cannot find the phone over Wi-Fi.
 - Grep the file for the feature's log prefix (`lock lyrics:`, `sing:`, `redesign home:`). When a feature
   says nothing about why it did nothing, add one log line per track or per change and rebuild, rather than
   guessing.
@@ -157,7 +158,7 @@ layout.
 - Spotify playing on another device through Connect (a laptop or speaker glyph on the bar) leaves the phone
   a remote. The lock screen's full-screen artwork and anything that needs local audio do nothing then.
 - `sing: the iPhone is hot` means Karaoke holds back on purpose.
-- Karaoke rests (0 windows, its status "As sung") when the vocals are at 1 and Spatial voice is off: nothing to
+- Karaoke rests (0 windows, its status "As sung") when the vocals are at 1 and nothing is on the stage: nothing to
   change. Lower `spotifyglass.sing.level` for a test.
 - A label `find` reports as shown can sit in a card collapsed to 0 pt (the redesign drops every card under the
   player). Check the cell's height in the tree before calling it visible.

@@ -3,8 +3,8 @@
 // keeping the best answer rather than the first: a source with only plain text does not shut out a
 // later one that times every word.
 //
-// SGTTML.m reads the TTML that Apple Music's own lyrics are written in, which is what BiniLyrics and
-// Unison serve. It is the only shape carrying a second voice and the (oh, aye) sung under a line; every other source times lines, or the words inside them, and nothing more.
+// SGTTML.m reads the TTML that Apple Music's own lyrics are written in, which is what BiniLyrics,
+// Unison and AMLL serve. It is the only shape carrying a second voice and the (oh, aye) sung under a line; every other source times lines, or the words inside them, and nothing more.
 #import <UIKit/UIKit.h>
 #import "Shared/Lyrics/Lyrics.h"
 
@@ -53,6 +53,9 @@
 // The source picked for the track from the player's ⋯ answered with this (SGLyricsKeepChosen), so it stands
 // over Spotify's own lines however either is timed. The walk's own answer never is, a pick standing or not.
 @property (nonatomic) BOOL picked;
+// The user's own file for the track (Shared/LocalFiles/LocalLyrics.m), linked to it or naming it by its Spotify id: the
+// walk ends with it and keeps it as picked, so it stands over every source and over Spotify's own lines.
+@property (nonatomic) BOOL linked;
 @end
 
 // What is known about the track when a source is asked. Only trackID is always there; the rest is
@@ -88,13 +91,14 @@ SGLyricsProvider *SGLyricsProviderFor(NSString *key);
 // The keys in the user's order, the ones switched off left out. An empty list means the mod leaves
 // Spotify's own lyrics alone.
 NSArray<NSString *> *SGLyricsOrder(void);
-void SGLyricsSetOrder(NSArray<NSString *> *keys);
+void SGLyricsSetOrder(NSArray<NSString *> *keys);   // main thread
 BOOL SGLyricsEnabled(void);   // any source at all is on
 
 // Asks the sources in order and merges what they give, on the main queue. nil when none had lyrics.
 void SGLyricsFetch(NSString *trackID, void (^done)(SGLyricsResult *result));
 // NO once every source has said it has nothing for the track; safe from any thread.
 BOOL SGLyricsMayHave(NSString *trackID);
+uint64_t SGLyricsMissingEpoch(void);
 // Starts the walk for a track before anyone has asked, so the answer is in when Spotify's request
 // comes; a walk already run or running is left alone. Safe from any thread.
 void SGLyricsPrefetch(NSString *trackID);
@@ -103,6 +107,10 @@ void SGLyricsPrefetch(NSString *trackID);
 // track Spotify has none for to the donor, and the walk to pass Genius over. Safe from any thread.
 NSInteger SGLyricsSpotifyHas(NSString *trackID);
 void SGLyricsNoteSpotifyHas(NSString *trackID, BOOL has);
+// How many times a table the player-track hook fills was emptied (the notes above, Karaoke's seen tracks): the hook
+// notes a track it has noted before only when this has moved. Safe from any thread.
+unsigned SGLyricsNotesEpoch(void);
+void SGLyricsNotesEmptied(void);
 // The remote-config values the lyrics feature forces while a source is on, nil for any other flag:
 // the player gives its cards this long to load before it shows the list without the slow ones, and
 // a source of the mod's can take longer than Spotify's default to answer.
@@ -137,6 +145,9 @@ void SGLyricsGetTextThen(NSURL *url, id (^parse)(NSString *text), void (^done)(i
 // For the one source that is asked a question rather than sent to an address. body is anything
 // NSJSONSerialization writes; nothing is sent at all when it is not.
 void SGLyricsPostJSON(NSURL *url, NSDictionary<NSString *, NSString *> *headers, id body, void (^done)(id root));
+// A form POST, its reply read by `parse` on the session's queue (nil when the request failed) and handed to `done`
+// on the main queue, for PetitLyrics, which takes form fields and answers with XML.
+void SGLyricsPostFormThen(NSURL *url, NSDictionary<NSString *, NSString *> *fields, id (^parse)(NSData *body), void (^done)(id parsed));
 // Every source's reply goes through this, so a walk that lost a request to the network or a busy
 // server is not kept as "no lyrics". The two above call it themselves.
 void SGLyricsNoteReply(NSURLResponse *response, NSError *error);
@@ -147,6 +158,12 @@ BOOL SGLyricsReplyFailed(NSURLResponse *response, NSError *error);
 // line's translation and pronunciation added where the head has them; nil when the document holds no
 // line the page could show.
 NSArray<SGKaraokeLine *> *SGTTMLLines(NSString *xml);
+// The same with the head's AMLL metadata (<amll:meta key="musicName" value="…"/>) in `meta`, each key's values
+// in the document's order; nil when it has none. `translated` says whether the document has any translation, in
+// any language, so whether its lines depend on SGLyricsTranslationLanguage. Any thread.
+NSArray<SGKaraokeLine *> *SGTTMLLinesWithMeta(NSString *xml, NSDictionary<NSString *, NSArray<NSString *> *> **meta, BOOL *translated);
+// Whether it is a Spotify track's 22 character base62 id. Any thread.
+BOOL SGLyricsIsSpotifyID(NSString *trackID);
 // A line's pronunciation: timed `words` where the source has them, else `plain` estimated across the
 // line's own time; nil when it has neither or reads the same as `of`.
 SGKaraokeLine *SGLyricsPronunciation(NSArray<SGKaraokeWord *> *words, NSString *plain, SGKaraokeLine *of);
@@ -160,8 +177,10 @@ NSArray<NSString *> *SGLyricsTranslationLanguageNames(void);
 NSString *SGLyricsTranslationLanguage(void);
 
 
-// The sources themselves, each in its own file.
 extern SGLyricsAsk SGBiniLyricsAsk;
+extern SGLyricsAsk SGAMLLAsk;
+// AMLL.m. Forgets that the track was not there.
+void SGAMLLForget(NSString *trackID);
 extern SGLyricsAsk SGMusixmatchAsk;
 // Musixmatch's community translations of a track into `language`, by SGMusixmatchLineKey of each original
 // line, or nil when there are none. Main queue, and at once when the answer is in. Asked once per
@@ -179,6 +198,13 @@ extern SGLyricsAsk SGSpicyLyricsAsk;
 extern SGLyricsAsk SGQQMusicAsk;
 extern SGLyricsAsk SGKuGouAsk;
 extern SGLyricsAsk SGGeniusAsk;
+extern SGLyricsAsk SGPetitLyricsAsk;
+// PetitLyrics.m. The starts, in ms, of the lines of a sheet PetitLyrics sends as lyricsType 2 (the MHDROBJT
+// binary), whose text comes apart as lyricsType 1; nil when it is not that shape.
+NSArray<NSNumber *> *SGPetitLyricsLineStarts(NSData *sheet);
+// The lines of the word timed XML PetitLyrics would send as lyricsType 3 (<wsy>), timed by the word; nil when the
+// data is not that XML or has no line.
+NSArray<SGKaraokeLine *> *SGPetitLyricsWordLines(NSData *xml);
 // Genius.m. The rows of the lyrics in Genius's embed script, "" between stanzas and the [Chorus]
 // headings left out; nil when the script is not the shape it reads or holds no line.
 NSArray<NSString *> *SGGeniusEmbedRows(NSString *js);
@@ -267,6 +293,9 @@ void SGLyricsDropChoice(NSString *trackID, NSString *key);
 extern NSNotificationName const SGLyricsSourceChosenNotification;
 // LyricsSources.m, for LyricsPick.m: the query a walk would start with, and a picked answer kept as the walk's.
 SGLyricsQuery *SGLyricsQueryFor(NSString *trackID);
+// Names a track the player has not named, for a walk asked for a track that is not playing (Pixie's offline lyrics).
+// Main queue, before SGLyricsFetch.
+void SGLyricsNoteTrackNames(NSString *trackID, NSString *title, NSString *artist);
 // How many source requests have failed since launch; any thread.
 NSUInteger SGLyricsFailures(void);
 void SGLyricsKeepChosen(NSString *trackID, SGLyricsResult *result);

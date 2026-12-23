@@ -22,6 +22,7 @@
 #import "Redesigned/Kit/SGRKit.h"
 #import "Shared/Haptics/Haptics.h"
 #import "Shared/Lyrics/Lyrics.h"
+#import "Shared/Player/SpeedPitch.h"
 #import "Shared/SponsorBlock/SGSponsorBlockOverlay.h"
 #import "Player.h"
 
@@ -233,7 +234,7 @@ static void hideShuffleAndRepeat(UIView *host, UIStackView *row) {
 
 static BOOL spinnerShowing(UIButton *button) {
     for (UIView *sub in button.subviews) {
-        if (!sub.hidden && sub.alpha > 0.01 && [NSStringFromClass(sub.class) containsString:@"SpinnerView"]) return YES;
+        if (!sub.hidden && sub.alpha > 0.01 && SGClassNamed(sub.class, @"SpinnerView")) return YES;
     }
     return NO;
 }
@@ -400,7 +401,6 @@ CGFloat SGRSeekShareAt(UISlider *slider, CGPoint point) {
     return MIN(1, MAX(0, (point.x - start) / (end - start)));
 }
 
-// Whether a tap at `point` in the duration unit's view seeks.
 BOOL SGRSeekTapLands(UIView *unit, UISlider *slider, CGPoint point) {
     // The AI DJ's unit keeps a slider in a hidden element on a live stream: nothing to seek there.
     if (!slider.window || !slider.enabled || ![slider isDescendantOfView:unit] || !SGShownUnder(slider, unit) || !CGRectContainsPoint(unit.bounds, point)) return NO;
@@ -449,12 +449,20 @@ static void seekTo(UISlider *slider, CGFloat share) {
     sg_seekSlider = slider;
     sg_seekTarget = ms;
     sg_seekHeldUntil = CACurrentMediaTime() + kSeekHold;
+    NSString *track = SGURIString(state.track.URI);
     [slider sendActionsForControlEvents:UIControlEventTouchDown];
     [slider sendActionsForControlEvents:UIControlEventValueChanged];
     [slider sendActionsForControlEvents:UIControlEventTouchUpInside];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kSeekCheck * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (sg_seekTarget != ms) return;
+        // The song ended or was skipped meanwhile: the place tapped is the last one's.
+        if (![SGURIString(SGPlayerState().track.URI) isEqualToString:track]) {
+            sg_seekHeldUntil = 0;
+            return;
+        }
         NSInteger at = SGKaraokePositionMs();
-        if (sg_seekTarget != ms || at < 0 || labs(at - ms) < kSeekNear) return;
+        // Faster than 1x, a seek that landed has moved further on by now.
+        if (at < 0 || labs(at - ms) < kSeekNear * MAX(1, SGPlayerSpeed())) return;
         SGLog(@"redesign player: the played drag did not seek (at %ld ms, not %ld), seeking directly", (long)at, (long)ms);
         sg_seekHeldUntil = 0;
         SGKaraokeSeek(ms);
@@ -512,7 +520,7 @@ static void watchSlider(UIView *host) {
         tap = [[SGRSeekTap alloc] initWithTarget:nil action:nil];
         [tap addTarget:tap action:@selector(sgr_seek)];
         [host addGestureRecognizer:tap];
-        objc_setAssociatedObject(host, &kSeekTapKey, tap, OBJC_ASSOCIATION_ASSIGN);
+        objc_setAssociatedObject(host, &kSeekTapKey, tap, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         SGLog(@"redesign player: a tap around the progress bar seeks");
     }
     tap.slider = slider;
@@ -534,6 +542,15 @@ static void watchSlider(UIView *host) {
     if (((UIView *)self).window) [SGSponsorBlockOverlay attachToSlider:(UIView *)self];
 }
 
+// A finger on the bar after a tap: its own seek has the say, so the tap's check lets go.
+- (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
+    if ((UISlider *)self == sg_seekSlider) {
+        sg_seekTarget = -1;
+        sg_seekHeldUntil = 0;
+    }
+    return %orig;
+}
+
 - (BOOL)isTracking {
     return ((UISlider *)self == sg_seekSlider && seekHeld()) || %orig;
 }
@@ -546,7 +563,6 @@ static void durationLaidOut(UIViewController *unit) {
     watchSlider(host);
     UILabel *taken = monospaced(host, @"now-playing-time-take-label-internal", &kTakeKey);
     monospaced(host, @"now-playing-time-remaning-label-internal", &kRemainingKey);
-    // Whether Spotify's font has digits of one width shows in the descriptor's feature settings.
     if (!taken) return;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ SGLog(@"redesign player: monospaced times in %@ %.0fpt, features %@", taken.font.fontName, taken.font.pointSize, taken.font.fontDescriptor.fontAttributes[UIFontDescriptorFeatureSettingsAttribute]); });
@@ -559,7 +575,6 @@ static void durationLaidOut(UIViewController *unit) {
 }
 %end
 
-// The DJ unit is another class, hooked only when the build has it (see %ctor).
 %group SGRDJControlsDurationHooks
 %hook SGRDJControlsDurationUnit
 - (void)viewDidLayoutSubviews {

@@ -31,16 +31,52 @@ public final class SGLiveActivityBridge: NSObject {
     // so a fresh one can be asked for at once. Pruned against liveIDs on read so finished IDs drop out without races.
     private static let ending = OSAllocatedUnfairLock(initialState: Set<String>())
 
+    // The activity last found or started, so that an update does not read ActivityKit's list (two reads, and two
+    // more to find the activity again) each time a line changes. The list is read again after kListFor, which is
+    // how long one ended from outside can go unnoticed.
+    private struct Known: Sendable {
+        let id: String
+        let listedAt: Date
+        let live: @Sendable () -> Bool
+        let update: @Sendable (ActivityContent<State>) async -> Void
+    }
+    private static let known = OSAllocatedUnfairLock<Known?>(initialState: nil)
+    private static let kListFor: TimeInterval = 10
+
+    private static func isLive<A>(_ activity: Activity<A>) -> Bool {
+        activity.activityState == .active || activity.activityState == .stale
+    }
+
+    private static func keep<A: ActivityAttributes>(_ activity: Activity<A>) where A.ContentState == State {
+        let kept = Known(id: activity.id, listedAt: Date(), live: { isLive(activity) }, update: { await activity.update($0) })
+        known.withLock { $0 = kept }
+    }
+
     private static var showing: [String] {
-        let ids = liveIDs
-        let gone = ending.withLock { set -> Set<String> in
-            set.formIntersection(ids)
+        let gone = ending.withLock { $0 }
+        if let known = known.withLock({ $0 }), Date().timeIntervalSince(known.listedAt) < kListFor,
+           known.live(), !gone.contains(known.id) {
+            return [known.id]
+        }
+        let old = Activity<SGLyricsAttributes>.activities.filter { isLive($0) }
+        let new = Activity<SGLyricsWatchAttributes>.activities.filter { isLive($0) }
+        let allIDs = old.map(\.id) + new.map(\.id)
+        let prunedGone = ending.withLock { set -> Set<String> in
+            set.formIntersection(allIDs)
             return set
         }
-        return ids.filter { !gone.contains($0) }
+        let activeOld = old.filter { !prunedGone.contains($0.id) }
+        let activeNew = new.filter { !prunedGone.contains($0.id) }
+        if let first = activeOld.first { keep(first) }
+        else if let first = activeNew.first { keep(first) }
+        else { known.withLock { $0 = nil } }
+        return activeOld.map(\.id) + activeNew.map(\.id)
     }
 
     @objc public static var isShowing: Bool { !showing.isEmpty }
+
+    // The one show() updates; nil when none is showing.
+    @objc public static var showingID: String? { showing.first }
 
     // [diag:la-life] Each card's state changes as ActivityKit hands them over (stale, ended, dismissed by a person or the
     // system): a suspended app hears them when it wakes, so the line's time is when it was heard.
@@ -93,11 +129,11 @@ public final class SGLiveActivityBridge: NSObject {
         return (all.isEmpty ? "none" : "[" + all.joined(separator: "; ") + "]") + allowed
     }
 
-    // When the one showing was asked for, kept across launches so one kept from a launch in the background is aged
-    // too. Nil when unknown.
+    // When the one showing (`id`) was asked for, kept across launches so one kept from a launch in the background is
+    // aged too. Nil when unknown.
     private static let startedKey = "spotifyglass.liveActivity.startedAt"
-    @objc public static var startedAt: Date? {
-        guard let id = showing.first, let stored = UserDefaults.standard.dictionary(forKey: startedKey),
+    @objc public static func startedAt(for id: String) -> Date? {
+        guard let stored = UserDefaults.standard.dictionary(forKey: startedKey),
               stored["id"] as? String == id else { return nil }
         return stored["at"] as? Date
     }
@@ -174,6 +210,7 @@ public final class SGLiveActivityBridge: NSObject {
     }
 
     private static func update(_ id: String, _ content: ActivityContent<State>) async {
+        if let known = known.withLock({ $0 }), known.id == id { return await known.update(content) }
         await Activity<SGLyricsAttributes>.activities.first { $0.id == id }?.update(content)
         await Activity<SGLyricsWatchAttributes>.activities.first { $0.id == id }?.update(content)
     }
@@ -258,6 +295,7 @@ public final class SGLiveActivityBridge: NSObject {
     // A new activity can only be requested while the app is in the foreground; an update works from the background.
     // One call per new state. View and tab are SGLiveActivityView's and SGLiveActivityTab's values;
     // titles, artists and URIs pair up by index, the tracks up next; timerEnd is nil without a timer.
+    // `id` is showingID's, read by the caller; nil starts one. False when none could start.
     @objc public static func show(view: Int, paused: Bool, line: String, nextLine: String,
                                   titles: [String], artists: [String], uris: [String],
                                   tab: Int, title: String, artist: String, shuffle: Bool, repeatMode: Int,
@@ -265,7 +303,8 @@ public final class SGLiveActivityBridge: NSObject {
                                   tint: String?, trackStart: Date?, trackEnd: Date?, pausedAt: NSNumber?, translation: String?,
                                   cover: Data?, textSize: Int, alignment: Int, noLyrics: Bool, withoutLyrics: Int,
                                   colors: Int, accent: String?, progressBar: Bool,
-                                  liked: NSNumber?, contextURI: String?, contextName: String?, locked: Int) {
+                                  liked: NSNumber?, contextURI: String?, contextName: String?, locked: Int,
+                                  showing id: String?) -> Bool {
         let tracks = titles.indices.map {
             SGLyricsAttributes.Track(title: titles[$0], artist: artists[$0], uri: uris[$0])
         }
@@ -288,25 +327,31 @@ public final class SGLiveActivityBridge: NSObject {
         // No staleDate: iOS 26 liveactivitiesd drops local updates from background-audio-only processes,
         // so a finite staleDate marks actively playing cards stale. Idle paused cards are ended before suspension.
         let content = ActivityContent(state: state, staleDate: nil)
-        if let id = showing.first {
+        if let id {
             queue(.update(id, content, background: inBackground))
-            return
+            return true
         }
         guard canStart else {
             log.notice("[spotifyglass] live activity: activities are off for this app")
-            return
+            return false
         }
         do {
             let id: String
             if #available(iOS 18.0, *) {
-                id = try Activity.request(attributes: SGLyricsWatchAttributes(), content: content, pushType: nil).id
+                let activity = try Activity.request(attributes: SGLyricsWatchAttributes(), content: content, pushType: nil)
+                keep(activity)
+                id = activity.id
             } else {
-                id = try Activity.request(attributes: SGLyricsAttributes(), content: content, pushType: nil).id
+                let activity = try Activity.request(attributes: SGLyricsAttributes(), content: content, pushType: nil)
+                keep(activity)
+                id = activity.id
             }
             UserDefaults.standard.set(["id": id, "at": Date()], forKey: startedKey)
             log.notice("[spotifyglass] live activity: started \(id, privacy: .public)")
+            return true
         } catch {
             log.error("[spotifyglass] live activity: request failed: \(String(describing: error), privacy: .public)")
+            return false
         }
     }
 
@@ -323,6 +368,7 @@ public final class SGLiveActivityBridge: NSObject {
             return
         }
         ending.withLock { $0.formUnion(ids) }
+        known.withLock { $0 = nil }
         queue(.end(ids, background: inBackground, completion: completion))
     }
 
@@ -345,6 +391,7 @@ public final class SGLiveActivityBridge: NSObject {
         if ids.isEmpty { return }
         let ended = Set(ids)
         ending.withLock { $0.formUnion(ids) }
+        known.withLock { $0 = nil }
         pending.withLock { pending in
             pending.changes.removeAll { item in
                 if case .update(let id, _, _) = item { return ended.contains(id) }

@@ -27,6 +27,7 @@
 #import "Redesigned/Kit/SGRGlyph.h"
 #import "Redesigned/Kit/SGRTokens.h"
 #import "Redesigned/Kit/SGRPass.h"
+#import "Redesigned/Kit/SGRBridges.h"
 #import "Shared/Player/PlayerEvents.h"
 #import "Settings/SGMarquee.h"
 #import "Settings/SGPageStyle.h"

@@ -108,19 +108,12 @@ UIViewController *SGLiveActivitySettingsPage(void) {
     // The strip has neither.
     for (SGModRow *row in @[artwork, progress]) row.visible = ^BOOL { return SGInt(SGKeyLiveActivityView, SGLiveActivityLyrics) != SGLiveActivityStrip; };
     for (SGModRow *row in @[view, without, alignment, translation, size, artwork, colors, accent, accentColor, progress]) row.waitsOn = SGKeyLiveActivity;
-    // The sleep timer's own: the card's Timer tab, the Sleep Timer shortcut and its control all fade by it, card on or
-    // off, and so does Spotify's own timer from the player's menu (Shared/Player/SpotifySleepTimer.m).
-    NSArray<NSString *> *fades = SGSleepTimerFadeNames();
-    SGModRow *fade = SGMenuRow(@"Fade out", fades, ^NSString *{ return fades[(NSUInteger)SGSleepTimerFadeChoice()]; },
-                               ^(NSInteger index) { SGSetInt(SGKeySleepTimerFade, index); });
     SGLiveActivityPage *page = [[SGLiveActivityPage alloc] initWithTitle:@"Live Activity" intro:nil sections:@[
         SGSection(nil, @[missingRow(), on, view, without, alignment, translation, size]),
         SGNotedSection(@"Card", @[artwork, colors, accent, accentColor, progress],
                        @"Accent colors what is lit, apart from the card: Auto takes it from Colors, Cover from the cover, Mod's accent "
                        @"is the one the mod's own pages use, and Custom is any color. "
                        @"Also shows on Apple Watch (iOS 18) and in CarPlay (iOS 26)."),
-        SGNotedSection(@"Sleep timer", @[fade],
-                       @"How long the sound fades before a sleep timer pauses Spotify: the one set from the Timer tab, the Sleep Timer shortcut or Control Center, and Spotify's own from the player's ⋯ menu."),
     ] footer:nil];
     weakPage = page;
     return page;

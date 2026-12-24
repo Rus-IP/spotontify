@@ -265,7 +265,7 @@ static void drawPlaylistSkeleton(SGRArtworkField *field, UIView *page, BOOL comp
     for (UIView *sub in list.subviews) {
         if ([sub isMemberOfClass:UICollectionViewCell.class]) SGRClearCellPaint(sub);
     }
-    [fieldOn(list) attachHeldList:list];
+    [SGRPlaylistFieldOn(list) attachHeldList:list];
 }
 %end
 
@@ -279,7 +279,7 @@ static void drawPlaylistSkeleton(SGRArtworkField *field, UIView *page, BOOL comp
     SGRPlaylistCoverScrolled((UIScrollView *)self, 0);
     SGRPlaylistArtistListed((UITableView *)self);
     if (list.backgroundColor && SGIsBaseSurface(list.backgroundColor.CGColor)) list.backgroundColor = UIColor.clearColor;
-    if ([list isKindOfClass:UIScrollView.class]) [fieldOn(list) attachHeldList:(UIScrollView *)list];
+    if ([list isKindOfClass:UIScrollView.class]) [SGRPlaylistFieldOn(list) attachHeldList:(UIScrollView *)list];
 }
 %end
 

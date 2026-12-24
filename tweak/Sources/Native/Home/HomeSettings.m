@@ -2,6 +2,7 @@
 #import "Settings/SGModPage.h"
 #import "Home.h"
 #import "Shared/Flags/Flags.h"
+#import "Shared/PinOrder/PinOrder.h"
 
 // Grayed out while the gradient is off, and set all the same: it can be made ready before it is turned on.
 static SGModRow *choiceRow(NSString *title, SGHomeChoice choice) {
@@ -21,6 +22,9 @@ UIViewController *SGLibrarySettingsPage(void) {
             SGFlagRow(@"Library settings", @"ios-feature-yourlibaryx.library_settings_enabled"),
             SGFlagRow(@"Library Pro", @"ios-feature-yourlibaryx.your_library_pro_enabled"),
         ], @"On forces this feature on. Off lets Spotify decide."),
+        SGSection(nil, @[
+            SGAppliesAtOnce(SGOptionRow(@"Drag to reorder pins", @"Hold and drag pinned items in Your Library; turn off to use long press to unpin", SGKeyPinOrderDrag)),
+        ]),
     ]) footer:@"To move a pinned item in Your Library, hold it until it lifts, then drag right away. The order stays on this device."];
 }
 

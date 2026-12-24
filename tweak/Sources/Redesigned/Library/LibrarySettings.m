@@ -2,6 +2,7 @@
 #import "Settings/SGModPage.h"
 #import "Redesigned/Kit/SGRMiniatures.h"
 #import "Redesigned/Playlist/Playlist.h"
+#import "Shared/PinOrder/PinOrder.h"
 #import "Library.h"
 
 UIViewController *SGRLibrarySettingsPage(void) {
@@ -11,6 +12,7 @@ UIViewController *SGRLibrarySettingsPage(void) {
     add.visible = ^BOOL { return SGRedesignAvailable(); };
     SGModRow *pinned = SGOptionRow(@"Pinned items in a row", @"Large covers above the list in Your Library, scrolled sideways", SGRKeyLibraryPinnedRow);
     pinned.visible = ^BOOL { return SGRLibraryPinnedRowAvailable(); };
+    SGModRow *dragPins = SGAppliesAtOnce(SGOptionRow(@"Drag to reorder pins", @"Hold and drag pinned items in Your Library; turn off to use long press to unpin", SGKeyPinOrderDrag));
     SGModRow *liked = SGAppliesAtOnce(SGPictureRow(@"Liked Songs colors",
         @[@"Spotify", @"Sunset", @"Ocean", @"Forest", @"Berry", @"Graphite", @"Accent"],
         ^NSInteger { return SGInt(SGRKeyLikedColors, 0); },
@@ -27,6 +29,7 @@ UIViewController *SGRLibrarySettingsPage(void) {
             SGRWithLooks(SGOptionRow(@"Playing song's color", @"Your Library takes the color of the song in the player", SGRKeyLibraryPlayingColour),
                          SGRMiniatureLibrary, SGRMiniatureLibraryColor),
             pinned,
+            dragPins,
             liked,
             chips,
             add,

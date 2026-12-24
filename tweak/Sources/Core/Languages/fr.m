@@ -2548,5 +2548,12 @@ const char *const SGLanguage_fr[] = {
     "repeat off", "repeat off",
     "repeating the playlist, liked", "repeating the playlist, liked",
     "repeating the track, liked", "repeating the track, liked",
+    "Drag to reorder pins", "Drag to reorder pins",
+    "Hold and drag pinned items in Your Library; turn off to use long press to unpin", "Hold and drag pinned items in Your Library; turn off to use long press to unpin",
+    "Confirm before interrupting queue", "Confirm before interrupting queue",
+    "Ask before playing another track while songs are waiting in your queue", "Ask before playing another track while songs are waiting in your queue",
+    "Queue has upcoming tracks", "Queue has upcoming tracks",
+    "%lu track(s) are waiting in your queue. Play this track now instead?", "%lu track(s) are waiting in your queue. Play this track now instead?",
+    "Play now", "Play now",
     0,
 };

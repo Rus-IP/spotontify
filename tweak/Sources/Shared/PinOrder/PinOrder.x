@@ -280,6 +280,13 @@ static void letGo(UIView *still, UICollectionView *view, NSArray<SGPin *> *pins,
 
 %hook _TtC28YourLibrary_YourLibraryXImpl28YourLibraryContentViewBinder
 - (NSArray<UIDragItem *> *)collectionView:(UICollectionView *)view itemsForBeginningDragSession:(id<UIDragSession>)session atIndexPath:(NSIndexPath *)path {
+    // Returning a UIDragItem makes UIKit's drag interaction win the long-press gesture and swallow
+    // Spotify's context menu (Unpin). When drag reordering is off, suppress drag on pinned cells too
+    // so Spotify's own account-level pin drag cannot hijack long-press Unpin either.
+    if (!SGFlag(SGKeyPinOrderDrag, NO)) {
+        if (!path.section && (path.item < (NSInteger)pinsOf(view).count || showsPin([view cellForItemAtIndexPath:path]))) return @[];
+        return %orig;
+    }
     NSArray<SGPin *> *pins = path.section ? nil : pinsOf(view);
     // Spotify's own drag would move the pin on the account.
     if (path.item >= (NSInteger)pins.count) return showsPin([view cellForItemAtIndexPath:path]) ? @[] : %orig;
@@ -297,6 +304,7 @@ static void letGo(UIView *still, UICollectionView *view, NSArray<SGPin *> *pins,
     return @[item];
 }
 - (UIDragPreviewParameters *)collectionView:(UICollectionView *)view dragPreviewParametersForItemAtIndexPath:(NSIndexPath *)path {
+    if (!SGFlag(SGKeyPinOrderDrag, NO)) return %orig;
     UICollectionViewCell *cell = [view cellForItemAtIndexPath:path];
     if (path.section || path.item >= (NSInteger)pinsOf(view).count || !cell) return %orig;
     UIDragPreviewParameters *look = [UIDragPreviewParameters new];
@@ -379,6 +387,7 @@ static void offerMoves(UICollectionViewCell *cell) {
     UIView *row = rowIn((UICollectionViewCell *)self);
     UIColor *own = objc_getAssociatedObject(row, &kPaintKey);
     if (state != UICollectionViewCellDragStateNone && row && !own && showsPin(row)) {
+        if (!SGFlag(SGKeyPinOrderDrag, NO)) return;
         objc_setAssociatedObject(row, &kPaintKey, row.backgroundColor ?: UIColor.clearColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         row.backgroundColor = plate();
     } else if (state == UICollectionViewCellDragStateNone && own) {

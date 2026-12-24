@@ -18,6 +18,7 @@
 #import "Shared/LyricsMeanings/Meanings.h"
 #import "Shared/LyricsSources/LyricsSources.h"
 #import "Shared/Player/PlayerSettings.h"
+#import "Shared/Player/QueueGuard.h"
 #import "Shared/Player/SleepTimer.h"
 #import "Shared/Player/SpeedPitch.h"
 #import "Shared/Sing/Sing.h"
@@ -225,7 +226,11 @@ UIViewController *SGPlayerSettingsPage(void) {
     ]);
     SGModRow *remember = SGSwitchRow(@"Remember Speed & Pitch", @"Keeps them when Spotify restarts", SGKeyRememberSpeedPitch);
     remember.changed = ^(BOOL on) { SGPlayerRememberSpeedPitchChanged(on); };
-    SGModSection *speed = SGSection(nil, @[SGWithTile(SGAppliesAtOnce(remember), @"speedometer", UIColor.systemOrangeColor)]);
+    SGModRow *queueGuard = SGWithTile(SGAppliesAtOnce(SGSwitchRow(@"Confirm before interrupting queue", @"Ask before playing another track while songs are waiting in your queue", SGKeyQueueGuard)), @"list.bullet", UIColor.systemOrangeColor);
+    SGModSection *speed = SGSection(nil, @[
+        SGWithTile(SGAppliesAtOnce(remember), @"speedometer", UIColor.systemOrangeColor),
+        queueGuard,
+    ]);
     SGModSection *pip = SGSection(nil, @[
         SGWithTile(SGAppliesAtOnce(SGSwitchRow(@"Picture in Picture", @"A video keeps playing in a small window when you leave Spotify", SGKeyPictureInPicture)), @"pip", UIColor.systemTealColor),
     ]);

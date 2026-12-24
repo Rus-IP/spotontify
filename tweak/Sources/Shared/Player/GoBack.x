@@ -8,6 +8,7 @@
 #import "Shared/AlbumQueue/AlbumQueue.h"
 #import "EpisodeStep.h"
 #import "PlayerState.h"
+#import "QueueGuard.h"
 #import "SGAccount.h"
 #import "SGAlbumPlaces.h"
 #import "SGFollowing.h"
@@ -96,7 +97,11 @@ SGPlace *SGAlbumPlace(NSString *album) {
 
 // `inOrder`: the album was played in order and goes on being followed.
 static void goTo(SGPlace *place, BOOL inOrder) {
-    if (!SGPlayPlace(place)) return;
+    SGQueueGuardAllowNextPlay();
+    if (!SGPlayPlace(place)) {
+        SGQueueGuardClearAllowNextPlay();
+        return;
+    }
     sOurs = place.context;
     sContinues = inOrder ? place.context : nil;
 }

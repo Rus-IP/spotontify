@@ -8,3 +8,6 @@
 
 // By account (a part of its hash): the URIs of its pins, from the first drag on.
 #define SGKeyPinOrder @"spotifyglass.pinOrder"
+// Drag-to-reorder pinned items in Your Library. Off by default so long-pressing a pinned item
+// keeps opening Spotify's context menu (Unpin) instead of starting a UIKit drag session.
+#define SGKeyPinOrderDrag @"spotifyglass.library.dragPins"

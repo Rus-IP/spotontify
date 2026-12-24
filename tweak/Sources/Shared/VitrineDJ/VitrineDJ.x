@@ -22,6 +22,7 @@
 #import "Shared/Navigation/Links.h"
 #import "Shared/Player/PlayerEvents.h"
 #import "Shared/Player/PlayerState.h"
+#import "Shared/Player/QueueGuard.h"
 #import "Shared/Player/SpeedPitch.h"
 #import "Shared/SpotifyMetadata/SpotifyMetadata.h"
 #import "Shared/SpotifyPrefs/SpotifyPrefs.h"
@@ -896,6 +897,7 @@ static void begin(NSArray<NSString *> *songs, void (^done)(BOOL starts)) {
         if (sTitle && (sRequest || sKind || sWithout)) tell(sTitle, sDetail, kPlays);
         else waitsNoMore();
         sTitle = sDetail = nil;
+        SGQueueGuardAllowNextPlay();
         [player playContext:context options:options];
         done(YES);
     }];

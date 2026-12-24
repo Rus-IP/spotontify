@@ -2549,5 +2549,12 @@ const char *const SGLanguage_ru[] = {
     "repeat off", "повтор выключен",
     "repeating the playlist, liked", "повтор плейлиста, в любимых",
     "repeating the track, liked", "повтор трека, в любимых",
+    "Drag to reorder pins", "Перетаскивать закреплённое",
+    "Hold and drag pinned items in Your Library; turn off to use long press to unpin", "Удерживайте и перетаскивайте закреплённые элементы в медиатеке; выключите, чтобы долгое нажатие открывало меню открепления",
+    "Confirm before interrupting queue", "Подтверждать прерывание очереди",
+    "Ask before playing another track while songs are waiting in your queue", "Спрашивать перед запуском другого трека, пока в очереди ждут треки",
+    "Queue has upcoming tracks", "В очереди есть треки",
+    "%lu track(s) are waiting in your queue. Play this track now instead?", "В очереди ждут треки (%lu). Включить этот трек сейчас?",
+    "Play now", "Включить сейчас",
     0,
 };

@@ -1488,7 +1488,6 @@ static void applyPage(UIView *page) {
     if (behind == (objc_getAssociatedObject(page, &kAskedKey) != nil)) return;
     objc_setAssociatedObject(page, &kAskedKey, behind ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!behind) return;
-    __weak UIView *weakPage = page;
     dispatch_async(dispatch_get_main_queue(), ^{ [weakPage setNeedsLayout]; });
 }
 

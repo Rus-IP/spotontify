@@ -1618,7 +1618,7 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
     else if (flagRowLocked(row) || [self isDimmed:row]) showDim(cell, YES);
     showBusy(cell, busyLine != nil, fraction);
     if (busyLine || off) cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    if (off) cell.contentView.alpha = kWaitingAlpha;
+    if (off) cell.contentView.alpha = SGWaitingAlpha;
     // Written only when it changes, so a reused cell's traits are otherwise left as the row's kind set them.
     BOOL dim = off || busyLine;
     if (dim || (cell.accessibilityTraits & UIAccessibilityTraitNotEnabled))

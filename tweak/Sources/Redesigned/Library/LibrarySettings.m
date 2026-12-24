@@ -15,8 +15,10 @@ UIViewController *SGRLibrarySettingsPage(void) {
         @[@"Spotify", @"Sunset", @"Ocean", @"Forest", @"Berry", @"Graphite", @"Accent"],
         ^NSInteger { return SGInt(SGRKeyLikedColors, 0); },
         ^(NSInteger index) {
+            UIImage *before = SGRLikedSongsCover();
             SGSetInt(SGRKeyLikedColors, index);
             SGRLikedSongsCoverChanged();
+            SGRLikedCoversChanged(before, SGRLikedSongsCover());
         },
         // The cover is square and the card is not: drawn square, the card cuts its sides.
         ^UIImage *(NSInteger index, CGSize size) { return SGRLikedSongsPicture(index, size.height); }));
@@ -29,5 +31,5 @@ UIViewController *SGRLibrarySettingsPage(void) {
             chips,
             add,
         ]),
-    ] footer:nil];
+    ] footer:@"To move a pinned item in Your Library, hold it until it lifts, then drag right away. The order stays on this device."];
 }

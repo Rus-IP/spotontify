@@ -1,6 +1,6 @@
 // Player redesign: the Visualizer background, a calm spectrum of what is playing behind the player, in the
 // cover's colors, over the Fluid field held still (PlayerField.x sets the field for this choice,
-// and the ⋯ menu's Player Background submenu switches between backgrounds live).
+// and SGRPlayerMenuSetBackground switches between backgrounds live).
 //
 // The sound is Spotify's output as it plays, read on the render thread through the audio effects' notify
 // (SGAudioSetOutputReader, Shared/AudioEffects/AudioEffects.h) into SGRSpectrum.m's bands. Here, on the main
@@ -520,8 +520,12 @@ void SGRPlayerVisualiserUpdate(void) {
 
 void SGRPlayerMenuSetBackground(SGRPlayerBackgroundKind kind) {
     SGRPlayerBackgroundKind current = SGRPlayerBackground();
-    if (!SGRedesignedUI() || kind < SGRPlayerBackgroundStill || kind > SGRPlayerBackgroundPhoto || kind == current) return;
+    if (kind < SGRPlayerBackgroundStill || kind > SGRPlayerBackgroundPhoto || kind == current) return;
     SGSetInt(SGRKeyPlayerBackground, kind);
-    SGLog(@"redesign player: background switched to %@ from the menu", SGRPlayerBackgroundNames()[(NSUInteger)kind]);
-    SGRPlayerApplyBackground();
+    if (!SGRedesignedUI()) return;   // picked before the restart that brings the redesign: there is no player of its own yet
+    if (kind == SGRPlayerBackgroundAnimated || current == SGRPlayerBackgroundAnimated) SGRPlayerMotionFollowBackground();
+    SGLog(@"redesign player: background switched to %@", SGRPlayerBackgroundNames()[(NSUInteger)kind]);
+    SGRPlayerVisualiserUpdate();
+    SGRPlayerFieldApplyBackground();
+    SGRPlayerLandscapeBackgroundChanged();
 }

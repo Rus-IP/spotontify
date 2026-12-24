@@ -4,7 +4,6 @@
 #import "Core/SGCore.h"
 #import "Settings/SGModPage.h"
 #import "Settings/SGPageStyle.h"
-#import "Shared/Player/SleepTimer.h"
 #import "LiveActivity.h"
 #import "SGLiveActivityPreview.h"
 
@@ -24,7 +23,7 @@ static NSArray<NSString *> *viewNames(void) {
     [self leadWithPreview:self.preview below:nil];
 }
 
-// Back from Shows' or Text size's list, the preview reads them again.
+// Back from Shows' list, the preview reads it again.
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     [self.preview reload];
@@ -62,8 +61,8 @@ static SGModRow *missingRow(void) {
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Live Activity is missing")
             message:SGL(@"iOS shows a Live Activity only for an app that says it has one, and only Vitrine's IPA build writes that into Spotify. This Spotify was put together another way, such as with Vitrine's .deb injected by hand, so iOS turns the card down. Build the IPA with Vitrine to get it.")
             preferredStyle:UIAlertControllerStyleAlert];
-        alert.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
         [alert addAction:[UIAlertAction actionWithTitle:SGL(@"OK") style:UIAlertActionStyleCancel handler:nil]];
+        SGPresentDark(alert);
         [SGTopController() presentViewController:alert animated:YES completion:nil];
     });
     row.visible = ^BOOL { return !SGLiveActivityAllowedByInstall(); };
@@ -80,16 +79,18 @@ UIViewController *SGLiveActivitySettingsPage(void) {
 
     SGModRow *on = SGOptionRow(@"Live Activity", nil, SGKeyLiveActivity);
     on.changed = ^(BOOL value) { SGSetLiveActivityEnabled(value); };
-    SGModRow *view = SGChoiceRow(@"Shows", nil, SGKeyLiveActivityView, viewNames(), SGLiveActivityLyrics);
+    SGModRow *view = SGPickRow(@"Shows", nil, SGKeyLiveActivityView, viewNames(), SGLiveActivityLyrics);
     SGModRow *without = menuRow(@"Without lyrics", SGKeyLiveActivityWithoutLyrics, @[@"Note", @"Track"], SGLiveActivityWithoutLyricsNote, refresh);
     SGModRow *alignment = menuRow(@"Alignment", SGKeyLiveActivityAlignment, @[@"Left", @"Center"], SGLiveActivityAlignCenter, refresh);
     SGModRow *translation = SGOptionRow(@"Translations", @"Under the line, when the lyrics have one", SGKeyLiveActivityTranslation);
     translation.changed = ^(BOOL on) { refresh(SGKeyLiveActivityTranslation); };
-    SGModRow *size = SGChoiceRow(@"Text size", nil, SGKeyLiveActivityTextSize, @[@"Small", @"Medium", @"Large"], SGLiveActivityTextMedium);
+    SGModRow *size = SGPickRow(@"Text size", nil, SGKeyLiveActivityTextSize, @[@"Small", @"Medium", @"Large"], SGLiveActivityTextMedium);
+    size.chosen = ^(NSInteger index) { refresh(SGKeyLiveActivityTextSize); };
     for (SGModRow *row in @[without, alignment, translation, size]) row.visible = ^BOOL { return SGInt(SGKeyLiveActivityView, SGLiveActivityLyrics) == SGLiveActivityLyrics; };
     SGModRow *artwork = SGSwitchRow(@"Artwork", @"The cover beside the track's name and in the Dynamic Island", SGKeyLiveActivityArtwork);
     artwork.changed = ^(BOOL on) { refresh(SGKeyLiveActivityArtwork); };
     SGModRow *colors = menuRow(@"Colors", SGKeyLiveActivityColors, @[@"Spotify", @"Artwork", @"Plain", @"Glass"], SGLiveActivityColorsSpotify, refresh);
+    colors.info = @"Spotify puts the cover's color behind Spotify's green, Artwork takes the green from the cover too, Plain is white on the lock screen's own background, and Glass is a clear card, the wallpaper through it.";
     SGModRow *accent = menuRow(@"Accent", SGKeyLiveActivityAccent, @[@"Auto", @"Spotify", @"Cover", @"White", @"Mod's accent", @"Custom"],
                                SGLiveActivityAccentAuto, refresh);
     SGModRow *accentColor = SGStatActionRow(@"Accent color", nil, ^NSString *{
@@ -106,6 +107,7 @@ UIViewController *SGLiveActivitySettingsPage(void) {
     progress.changed = ^(BOOL on) { refresh(SGKeyLiveActivityProgressBar); };
     // The strip has neither.
     for (SGModRow *row in @[artwork, progress]) row.visible = ^BOOL { return SGInt(SGKeyLiveActivityView, SGLiveActivityLyrics) != SGLiveActivityStrip; };
+    for (SGModRow *row in @[view, without, alignment, translation, size, artwork, colors, accent, accentColor, progress]) row.waitsOn = SGKeyLiveActivity;
     // The sleep timer's own: the card's Timer tab, the Sleep Timer shortcut and its control all fade by it, card on or
     // off, and so does Spotify's own timer from the player's menu (Shared/Player/SpotifySleepTimer.m).
     NSArray<NSString *> *fades = SGSleepTimerFadeNames();
@@ -114,12 +116,9 @@ UIViewController *SGLiveActivitySettingsPage(void) {
     SGLiveActivityPage *page = [[SGLiveActivityPage alloc] initWithTitle:@"Live Activity" intro:nil sections:@[
         SGSection(nil, @[missingRow(), on, view, without, alignment, translation, size]),
         SGNotedSection(@"Card", @[artwork, colors, accent, accentColor, progress],
-                       @"Colors: Spotify puts the cover's color behind Spotify's green, Artwork takes the green from the cover too, "
-                       @"Plain is white on the lock screen's own background, and Glass is a clear card, the wallpaper through it. "
                        @"Accent colors what is lit, apart from the card: Auto takes it from Colors, Cover from the cover, Mod's accent "
                        @"is the one the mod's own pages use, and Custom is any color. "
-                       @"The card also shows on a paired Apple Watch, in its Smart Stack, from iOS 18, and in CarPlay from iOS 26, "
-                       @"as a smaller card of the line or the track. A tap there opens Spotify on the iPhone."),
+                       @"Also shows on Apple Watch (iOS 18) and in CarPlay (iOS 26)."),
         SGNotedSection(@"Sleep timer", @[fade],
                        @"How long the sound fades before a sleep timer pauses Spotify: the one set from the Timer tab, the Sleep Timer shortcut or Control Center, and Spotify's own from the player's ⋯ menu."),
     ] footer:nil];

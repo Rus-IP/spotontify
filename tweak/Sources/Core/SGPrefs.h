@@ -33,6 +33,12 @@ void SGPrefsChanged(void);
 // passed over, as is any SGPrefsChanged() made inside. Nothing in `write` may change a key the accessors read.
 void SGPrefsWriteUnmemoized(void (^write)(void));
 
+// A list of things that each have settings of their own (a song, an audio output), oldest first under `key`: an entry is
+// a dictionary with the thing's name in it as "id". Keeping one again makes it the newest, past `limit` the oldest goes,
+// and nil forgets it. The accessors above never read such a key.
+NSDictionary *SGKeptFor(NSString *key, NSString *identifier);
+void SGKeepFor(NSString *key, NSString *identifier, NSDictionary *entry, NSUInteger limit);
+
 // Overrides of Spotify's remote-config flags, stored under SGFlagOverridePrefix + flag key;
 // nil keeps Spotify's value. Shared/Flags reads them, the All flags page and flag rows write them.
 extern NSString *const SGFlagOverridePrefix;
@@ -55,6 +61,8 @@ extern void (^SGRestartMayHaveChanged)(void);
 
 // Quits Spotify so the hooks read the switches afresh on the next launch; the writes reach cfprefsd first.
 void SGRestartSpotify(void);
+// Posted on main right before that exit, which sends no UIApplicationWillTerminateNotification.
+extern NSNotificationName const SGWillRestartNotification;
 
 // Whether a key of the mod's belongs to this install rather than to its user's choices: a token or session a
 // service handed this install, a counter, a timestamp, a cache, or the record of what it has already shown.

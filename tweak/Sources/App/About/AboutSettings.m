@@ -36,25 +36,27 @@ static void resetAll(void) {
 
 static void confirmReset(void) {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Reset all settings?")
-                                                                  message:SGL(@"Every switch goes off, flag overrides and the tab bar layout are cleared, and Spotify restarts as it came, with the mod doing nothing until asked. Spotify's own settings are untouched.")
+                                                                  message:SGL(@"Every setting goes back to how Spotify came, flag overrides and the tab bar layout are cleared, and Spotify restarts with the mod doing nothing until asked. Spotify's own settings are untouched.")
                                                            preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Reset and restart") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) { resetAll(); }]];
     [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    SGPresentDark(alert);
     [SGTopController() presentViewController:alert animated:YES completion:nil];
 }
 
 // Reset all leaves the Keychain alone, so a key outlives a reset; this takes every item Vitrine keeps there.
 static void confirmClearKeychain(void) {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Clear Keychain?")
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Delete saved keys?")
                                                                   message:SGL(@"Every translator's API key, the OpenAI-compatible server, the Spicy Lyrics key and your SponsorBlock private ID are removed from this iPhone. Settings stay as they are.")
                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Clear Keychain") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Delete") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         SGAIForgetKeys();
         SGSpicyLyricsForgetKey();
         SGSponsorBlockForgetUserIDs();
         SGLog(@"reset: keychain cleared");
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    SGPresentDark(alert);
     [SGTopController() presentViewController:alert animated:YES completion:nil];
 }
 
@@ -183,6 +185,7 @@ static void confirmResetBugMarks(void) {
         SGBugMarkReset(^(NSUInteger files) { refreshBugMarkPages(); });
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    SGPresentDark(alert);
     [SGTopController() presentViewController:alert animated:YES completion:nil];
 }
 
@@ -250,10 +253,8 @@ void SGBugMarkShowSettings(void) {
 // Which build this is, whether GitHub has a newer release, and where to reach the mod: without these
 // rows a build that is already installed has no way of telling its user that anything moved on.
 UIViewController *SGAboutPage(void) {
-    SGModRow *reset = withSymbol(SGActionRow(@"Reset all settings", nil, ^{ confirmReset(); }), @"trash");
-    reset.color = SGRed();
-    SGModRow *clearKeys = withSymbol(SGActionRow(@"Clear Keychain", nil, ^{ confirmClearKeychain(); }), @"key");
-    clearKeys.color = SGRed();
+    SGModRow *reset = withSymbol(SGEraseRow(@"Reset all settings", nil, ^{ confirmReset(); }), @"trash");
+    SGModRow *clearKeys = withSymbol(SGFormerly(SGEraseRow(@"Delete saved keys", @"API keys and your SponsorBlock ID", ^{ confirmClearKeychain(); }), @"Clear Keychain"), @"key");
     NSString *spotify = SGSpotifyVersion();
     if ([SGSpotifyLikelyWorksVersions containsObject:spotify]) spotify = [NSString stringWithFormat:SGL(@"%@, likely works"), spotify];
     else if (![SGSpotifySupportedVersions containsObject:spotify]) spotify = [NSString stringWithFormat:SGL(@"%@, made for %@"), spotify, SGSpotifyMadeFor];
@@ -276,18 +277,22 @@ UIViewController *SGAboutPage(void) {
         SGStatRow(@"Spotify", ^NSString *{ return spotify; }), nil];
     SGModRow *signedUntil = SGSigningExpiryRow();
     if (signedUntil) [build addObject:signedUntil];
-    return [[SGModPage alloc] initWithTitle:@"About" intro:nil sections:@[
+    __block __weak SGModPage *weakPage;
+    SGModPage *page = [[SGModPage alloc] initWithTitle:@"About" intro:nil sections:@[
         SGSection(nil, build),
         SGSection(nil, links),
         SGSection(nil, @[
             withSymbol(SGActionRow(@"Export settings", nil, ^{ SGExportSettings(); }), @"square.and.arrow.up"),
             withSymbol(SGActionRow(@"Import settings", nil, ^{ SGImportSettings(); }), @"square.and.arrow.down"),
-            withSymbol(SGActionRow(@"Share diagnostics", @"For a bug report: versions, ad counts, this launch's log and Spotify's config. Song names can show.",
-                                   ^{ SGShareDiagnostics(); }), @"stethoscope"),
+            withSymbol(SGStatActionRow(@"Share diagnostics", @"For a bug report: versions, ad counts, this launch's log and Spotify's config. Song names can show.",
+                                       ^NSString *{ return SGPreparingDiagnostics() ? @"Preparing…" : nil; },
+                                       ^{ SGShareDiagnostics(^{ [weakPage readValues]; }); }), @"stethoscope"),
             withSymbol(SGActionRow(@"Share full log", @"For a bug report: Spotify's whole log of the last 10 minutes, and what the last launch left if Spotify froze or was closed. Song names, links and account or device IDs can show.",
                                    ^{ SGShareFullLog(); }), @"doc.text.magnifyingglass"),
         ]),
         SGSection(nil, @[withSymbol(SGPageRow(@"Bug mark", ^UIViewController *{ return bugMarkPage(); }), @"flag")]),
         SGSection(nil, @[clearKeys, reset]),
     ] footer:nil];
+    weakPage = page;
+    return page;
 }

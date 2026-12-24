@@ -48,7 +48,7 @@ static UIView *keptIn(UIView *content) {
     SGForEachView(kept, ^(UIView *v) {
         if (![v isKindOfClass:UILabel.class]) return;
         UILabel *label = (UILabel *)v;
-        if (![label.textColor isEqual:SGRTertiary()]) label.textColor = SGRTertiary();
+        if (![label.textColor isEqual:SGRPageSecondary()]) label.textColor = SGRPageSecondary();
     });
     return kept;
 }
@@ -250,6 +250,8 @@ static void logOnce(NSString *what) {
         unsettle(cell);
     }
     %orig;
+    // A section kept, its switch off.
+    if (isFooterContent(cell.contentView.subviews.firstObject) && SGRAlbumPageOf(cell)) SGRLiftGrays(cell);
 }
 
 - (void)prepareForReuse {

@@ -8,11 +8,15 @@
 #import "Shared/Sing/Sing.h"
 
 UIColor *SGRAccentColor(void) { return nil; }
+BOOL SGRAccentSwap(CGFloat *r, CGFloat *g, CGFloat *b) { return NO; }
 
+// The lyrics harness links the real PlayerEvents.x, for its check of a close that is let go of; ../lyrics-page has no player.
+#ifndef SG_REAL_PLAYER_EVENTS
 NSString *const SGPlayerTransitionNotification = @"spotifyglass.playerTransition";
 NSString *const SGPlayerTransitionEndedNotification = @"spotifyglass.playerTransitionEnded";
 CFTimeInterval SGPlayerTransitionEnds(void) { return 0; }
 BOOL SGPlayerIsOpen(void) { return YES; }
+#endif
 double SGPlayerSpeed(void) { return 1; }
 NSNotificationName const SGRCoveringWindowDidChangeNotification = @"spotifyglass.coveringWindow";
 BOOL SGRCoveredByWindow(UIView *view) { return NO; }
@@ -141,7 +145,7 @@ NSString *SGURIString(id uri) { return nil; }
 UIImage *SGRNowPlayingArtwork(NSString **trackURI, NSString **identity) { return nil; }
 // lyrics-page links the real Settings/ framework, which has these.
 #ifndef SG_HARNESS_SETTINGS
-id SGChoiceRow(NSString *title, NSString *subtitle, NSString *key, NSArray *choices, NSInteger fallback) { return nil; }
+id SGPickRow(NSString *title, NSString *subtitle, NSString *key, NSArray *choices, NSInteger fallback) { return nil; }
 UIViewController *SGTopController(void) {
     UIWindowScene *scene = (UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject;
     UIViewController *top = scene.windows.firstObject.rootViewController;
@@ -217,3 +221,5 @@ void SGRWatchSheetPaint(UIView *root) {}
 void SGRHoldClear(UIView *view) {}
 BOOL SGRSetTemporaryAlphaGuard(UIView *view, BOOL (^guard)(void)) { return NO; }
 BOOL SGRWatchLayout(UIView *view, void (^laidOut)(UIView *view)) { return NO; }
+// Shared/LyricsPiP.
+void SGLyricsPiPWatch(UIView *lyrics) { NSLog(@"harness: the Picture in Picture window is told of the lyrics in %@", lyrics.window.class); }

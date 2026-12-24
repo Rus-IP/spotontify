@@ -32,7 +32,8 @@
 // of the mod's on the row, in a column as wide as "88" in the title's size, right-aligned so that 1 and 2 digits
 // end at the same x, and the row's text (title, artists) is moved over by the column and a gap. The number
 // fills the row's height, so it is centred whichever of the two layouts above the title has. It is no
-// accessibility element: the row's own label stands.
+// accessibility element: the row's own label stands. At the accessibility text sizes there is no number: Spotify
+// stacks the row there, and the title gets the full width.
 //
 // **Local Files**, on the accounts that have it on this template, gets a playlist's row instead (AlbumLocalRows.m).
 //
@@ -57,11 +58,11 @@ static void clearSurface(UIView *view) {
 }
 
 // Under the text rather than the whole row, as the Music app draws it, one pixel thick; the trailing end clears
-// the page margin. `inset` is the room the track number takes at the leading edge, 0 without one.
-static void applyHairline(UIView *row, CGFloat inset) {
+// the page margin. As long as the cell is wide: the row in it takes a new width only after this pass. `inset` is the room the track number takes at the leading edge, 0 without one.
+static void applyHairline(UIView *row, UIView *cell, CGFloat inset) {
     BOOL rtl = row.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
     SGRLayoutHairline(row, &kLineKey, rtl ? SGRSideMargin : SGRSideMargin + inset,
-                      MAX(0, row.bounds.size.width - 2 * SGRSideMargin - inset));
+                      MAX(0, cell.bounds.size.width - 2 * SGRSideMargin - inset));
 }
 
 #pragma mark - the artist line
@@ -352,7 +353,8 @@ static CGFloat applyNumber(UICollectionViewCell *cell, UIView *row, UIView *page
     NSIndexPath *path = nil;
     UICollectionView *list = (UICollectionView *)cell.superview;
     // A podcast's episode page is the same template, and has no artist line for the header to have read.
-    if (numbersOn() && objc_getAssociatedObject(page, &kArtistKey)) {
+    if (numbersOn() && !UIContentSizeCategoryIsAccessibilityCategory(row.traitCollection.preferredContentSizeCategory)
+        && objc_getAssociatedObject(page, &kArtistKey)) {
         path = [list isKindOfClass:UICollectionView.class] ? [list indexPathForCell:cell] : nil;
         BOOL own;
         title = onlyLabel(titleViewOf(row, &own));
@@ -386,7 +388,7 @@ static CGFloat applyNumber(UICollectionViewCell *cell, UIView *row, UIView *page
         column = ceil([@"88" sizeWithAttributes:@{NSFontAttributeName: font}].width);
     }
     number.font = font;
-    number.textColor = SGRSecondary();
+    number.textColor = SGRPageSecondary();
     NSMutableIndexSet *known = breaks(list, path.section, NO);
     // No headings is no set, and a message to nil answers 0, not NSNotFound.
     NSUInteger heading = known ? [known indexLessThanIndex:path.item] : NSNotFound;
@@ -460,7 +462,7 @@ static void applyRow(UIView *cell, UIView *page) {
     SGForEachView(subtitle, ^(UIView *v) {
         if (![v isKindOfClass:UILabel.class]) return;
         UILabel *label = (UILabel *)v;
-        if (![label.textColor isEqual:SGRSecondary()]) label.textColor = SGRSecondary();
+        if (![label.textColor isEqual:SGRPageSecondary()]) label.textColor = SGRPageSecondary();
     });
 
     SGRTintPlayingRow(row, SGRAlbumFieldColor(cell));
@@ -471,7 +473,7 @@ static void applyRow(UIView *cell, UIView *page) {
         [((UICollectionViewCell *)cell).contentView layoutIfNeeded];
         inset = SGRAlbumPlaceLocalRow(row, title, subtitle);
     }
-    applyHairline(row, inset);
+    applyHairline(row, cell, inset);
     applyCredit(cell, row, page, inset);
     noteSize(row);
 }

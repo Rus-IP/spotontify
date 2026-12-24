@@ -52,8 +52,9 @@ static void clearSurface(UIView *view) {
     if (color && SGIsBaseSurface(color.CGColor)) view.backgroundColor = UIColor.clearColor;
 }
 
-static void applyHairline(UIView *row, CGFloat leading) {
-    SGRLayoutHairline(row, &kLineKey, leading, MAX(0, row.bounds.size.width - leading - SGRSideMargin));
+// As long as the cell is wide: the row in it takes a new width only after this pass.
+static void applyHairline(UIView *row, UIView *cell, CGFloat leading) {
+    SGRLayoutHairline(row, &kLineKey, leading, MAX(0, cell.bounds.size.width - leading - SGRSideMargin));
 }
 
 // Where the artwork has no Encore.ImageView of its own (Track.Row): the holder the picture is drawn in, a private
@@ -103,11 +104,11 @@ static BOOL applyRow(UIView *cell) {
     SGForEachView(subtitle, ^(UIView *v) {
         if (![v isKindOfClass:UILabel.class]) return;
         UILabel *label = (UILabel *)v;
-        if (![label.textColor isEqual:SGRSecondary()]) label.textColor = SGRSecondary();
+        if (![label.textColor isEqual:SGRPageSecondary()]) label.textColor = SGRPageSecondary();
     });
 
     SGRTintPlayingRow(row, SGRPlaylistFieldColor(cell));
-    applyHairline(row, leading);
+    applyHairline(row, cell, leading);
     return YES;
 }
 
@@ -118,7 +119,9 @@ static BOOL applyRow(UIView *cell) {
     if (!SGRPlaylistHeaderOf(cell)) return;
     SGRClearCellPaint(cell);
     // A track row is not the curation row, so only the other cells are searched for its toolbar.
-    if (!applyRow(cell)) SGRPlaylistTakeCuration(cell);
+    if (applyRow(cell)) return;
+    SGRPlaylistTakeCuration(cell);
+    SGRLiftGrays(cell);
 }
 
 - (UICollectionViewLayoutAttributes *)preferredLayoutAttributesFittingAttributes:(UICollectionViewLayoutAttributes *)attributes {

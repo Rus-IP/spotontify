@@ -19,6 +19,10 @@ on:
         description: "Add EeveeSpotify's app icons (see docs/eevee-icons.md)"
         default: false
         type: boolean
+      safari_links:
+        description: "Open Spotify links from Safari in the app; uses one more App ID (see docs/safari-links.md)"
+        default: false
+        type: boolean
       upload_method:
         description: "Where to put the result"
         default: artifacts
@@ -182,9 +186,10 @@ jobs:
           PIXIE: ${{ inputs.pixie && '1' || '0' }}
           CLOVER: ${{ inputs.clover && '1' || '0' }}
           EEVEE_ICONS: ${{ inputs.eevee_icons && '1' || '0' }}
+          SAFARI_LINKS: ${{ inputs.safari_links && '1' || '0' }}
         run: |
           ccache -z
-          make release PIXIE="$PIXIE" CLOVER="$CLOVER" EEVEE_ICONS="$EEVEE_ICONS"
+          make release PIXIE="$PIXIE" CLOVER="$CLOVER" EEVEE_ICONS="$EEVEE_ICONS" SAFARI_LINKS="$SAFARI_LINKS"
           ccache -s
           # Only what this build used or wrote recently goes back into the cache, so it does not grow for ever.
           ccache --evict-older-than 7d

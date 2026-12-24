@@ -101,8 +101,8 @@ static UIView *numberCard(void) {
     [self leadWithPreview:self.card below:nil];
 }
 - (CGFloat)layOutHeaderForWidth:(CGFloat)width {
-    CGFloat side = self.tableView.layoutMargins.left;
-    self.card.frame = CGRectMake(side, 8, width - 2 * side, 150);
+    CGFloat side = self.tableView.layoutMargins.left, inner = width - side - self.tableView.layoutMargins.right;
+    self.card.frame = CGRectMake(side, 8, inner, 150);
     return CGRectGetMaxY(self.card.frame);
 }
 @end
@@ -152,7 +152,7 @@ static UIViewController *samplerPage(void) {
         SGNotedSection(@"Waiting", @[gate, waiting, waitingSlider], @"The rows under the switch wait for it."),
         SGSection(@"Choices", @[pictures, segments, info,
             SGMenuRow(@"Menu", @[@"Spotify", @"Artwork"], ^NSString *{ return @"Spotify"; }, ^(NSInteger i) {}),
-            SGChoiceRow(@"List", nil, sample(@"list"), @[@"Small", @"Medium", @"Large"], 1), page]),
+            SGPickRow(@"List", nil, sample(@"list"), @[@"Small", @"Medium", @"Large"], 1), page]),
         SGSection(@"Restart", @[restart, SGActionRow(@"Reset", nil, ^{})]),
     ] footer:nil];
     made = sampler;

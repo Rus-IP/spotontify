@@ -26,6 +26,15 @@ SGPlayLog *SGListeningLog(void) {
     return log;
 }
 
+SGPlayLog *SGListeningChosenLog(void) {
+    static SGPlayLog *log;
+    if (!log) {
+        NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+        log = [[SGPlayLog alloc] initWithPath:[support stringByAppendingPathComponent:@"Vitrine/Chosen.tsv"]];
+    }
+    return log;
+}
+
 static NSString *stringIn(id value) {
     return [value isKindOfClass:NSString.class] ? value : nil;
 }
@@ -35,7 +44,7 @@ static NSString *stringIn(id value) {
 
 @implementation SGPlayRecorder {
     SGPlay *_play;
-    double _duration, _listened;
+    double _duration, _listened, _speed;
     CFAbsoluteTime _since;   // when it started playing, 0 while it is not
 }
 
@@ -58,8 +67,9 @@ static BOOL isMusic(NSString *uri) {
 // later, and would put it in the wrong week and past the 90 s by which an import knows it.
 - (void)count:(CFAbsoluteTime)now {
     if (_since) {
-        _listened += now - _since;
-        _play.end = (int64_t)time(NULL);
+        double elapsed = now - _since, heard = SGPlayHeard(elapsed, _duration, _speed);
+        _listened += heard;
+        _play.end = (int64_t)time(NULL) - (int64_t)(elapsed - heard);
     }
     _since = 0;
 }
@@ -70,6 +80,19 @@ static BOOL isMusic(NSString *uri) {
         [SGListeningLog() record:_play];
     }
     _play = nil;
+}
+
+- (void)start:(SPTPlayerState *)state at:(CFAbsoluteTime)now {
+    _since = now;
+    _speed = state.playbackSpeed;
+}
+
+// A seek back or a repeat starts a new stretch, so the cap on one does not cut a song heard more than once through.
+- (void)playerStateDidReport:(SPTPlayerState *)state {
+    if (!_since || ![SGURIString(state.track.URI) isEqualToString:_play.uri]) return;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    [self count:now];
+    [self start:state at:now];
 }
 
 - (void)playerStateDidChange:(SPTPlayerState *)state {
@@ -92,7 +115,13 @@ static BOOL isMusic(NSString *uri) {
     if (!_play) return;
     [self fill:state];
     BOOL loading = [state respondsToSelector:@selector(isLoading)] && state.isLoading;
-    if (state.isPlaying && !state.isPaused && !loading) _since = now;
+    if (state.isPlaying && !state.isPaused && !loading) [self start:state at:now];
+}
+
+- (void)forget {
+    _play = nil;
+    _since = 0;
+    [self playerStateDidChange:SGPlayerState()];
 }
 
 - (void)terminate {
@@ -104,9 +133,14 @@ static BOOL isMusic(NSString *uri) {
 
 @end
 
+static SGPlayRecorder *sg_recorder;
+
+void SGListeningForgetPlay(void) {
+    [sg_recorder forget];
+}
+
 %ctor {
-    static SGPlayRecorder *recorder;
-    recorder = [SGPlayRecorder new];
+    SGPlayRecorder *recorder = sg_recorder = [SGPlayRecorder new];
     SGAddPlayerStateObserver(recorder);
     [NSNotificationCenter.defaultCenter addObserver:recorder selector:@selector(terminate) name:UIApplicationWillTerminateNotification object:nil];
 }

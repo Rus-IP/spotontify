@@ -1,8 +1,8 @@
 // Settings: a Vitrine settings row above Account in Spotify's settings list opens the mod's own page, its rows
-// grouped by what they are under a heading each: Look (Redesigned UI's switch, Appearance, Tab bar, App language),
-// Screens (Player, Lyrics and DJ in both looks, Home & Library in the native one, Home, Search, Library, Albums and
-// Artists in the redesign), Sound (Karaoke, Stage, Audio effects, AutoMix, Vibrations), Outside Spotify (Lock
-// screen, Live Activity, AirPods gestures), Advanced (Premium, ads & privacy, Labs, and All flags, a searchable list
+// grouped by what they are under a heading each: Look (Redesigned UI's switch, Appearance, Tab bar, Settings language),
+// Screens (Home, Library, Albums, Artists, Player, Lyrics, DJ and Podcasts, with Search in the redesign and Playlists
+// in the native look), Sound & vibrations (Karaoke, Stage, Audio effects, AutoMix, Vibrations), Outside Spotify (Lock
+// screen, Live Activity, AirPods gestures), Premium, ads & privacy on its own, Advanced (API keys, Labs, and All flags, a searchable list
 // of every flag with an override per flag) and More (Listening stats, and About, the build, its updates and links).
 // Warnings lead the page with no heading. A row whose page is mostly one setting reads it out beside its chevron. The
 // same row leads the side drawer's list (trees/test6.txt), above Your plan, so the page is a tap from
@@ -16,6 +16,7 @@
 //   UITableView bg #121212: header with an 11pt gray description at (16, 24), 53pt cells with the
 #import "Core/SGCore.h"
 #import "Shared/Haptics/SGHapticRelay.h"
+#import "Shared/Navigation/SafariLinks.h"
 #import "Shared/Navigation/TabIcons.h"
 #import "Settings/SGPage.h"
 #import "Settings/SGPageStyle.h"
@@ -35,12 +36,16 @@
 #import "Shared/ListeningStats/ListeningStats.h"
 #import "Shared/FriendsActivity/FriendsActivity.h"
 #import "Shared/HeadGestures/HeadGestures.h"
+#import "Shared/VitrineDJ/VitrineDJ.h"
 #import "Shared/Player/PlayerSettings.h"
 #import "Shared/Sing/Sing.h"
 #import "Shared/Haptics/Haptics.h"
 #import "Shared/AnimatedArtwork/AnimatedArtwork.h"
 #import "App/About/About.h"
 #import "App/Onboarding/Onboarding.h"
+#import "Native/Album/Album.h"
+#import "Native/Artist/Artist.h"
+#import "Native/Playlist/Playlist.h"
 #import "Redesigned/Album/Album.h"
 #import "Redesigned/Artist/Artist.h"
 #import "Redesigned/Search/Search.h"
@@ -55,13 +60,18 @@ static const CGFloat kRowHeight = 56;
 static const CGFloat kPillHeight = 116 / 3.0, kPillInset = 8;
 static char kRowKey, kInsetKey;
 
-// Each part of Spotify on a tile of its own color, as Settings lists its own, so a row is found by its color.
+// Each row on a tile of its group's color.
 static SGModRow *pageRow(NSString *title, NSString *symbol, UIColor *color, UIViewController *(^page)(void)) {
     SGModRow *row = SGWithTile(SGIndexedPageRow(title, page), symbol, color);
     row.isNew = ^BOOL { return SGSettingsPageIsNew(title); };
     row.opened = ^{ SGSettingsPageOpened(title); };
     return row;
 }
+
+// One tile color for each group of the main page (SGLookTile, the first group's, is Pages.h's: Redesigned UI wears it too).
+// White on them has a contrast of 3.7:1 or more.
+static const NSInteger kLookTile = SGLookTile, kScreensTile = 0x0A78F0, kSoundTile = 0xE0305A, kOutsideTile = 0xDB5F00,
+                       kPremiumTile = 0x0B7F8A, kGrayTile = 0x636366;
 
 static NSString *onOrOff(BOOL on) { return on ? @"On" : @"Off"; }
 
@@ -88,29 +98,26 @@ static UIViewController *modSettingsPage(void) {
     addonUpdate.visible = ^BOOL { return SGHapticAddonOutdated(); };
     [sections addObject:SGSection(nil, @[addonUpdate])];
 
-    // The tile colors are the system palette's, in dark mode except where SGColorRGB gives a lighter or deeper shade.
-    SGModRow *language = pageRow(@"App language", @"globe", SGColorRGB(0x5E5CE6), ^UIViewController *{ return SGLanguagePage(); });
+    SGModRow *language = pageRow(@"Settings language", @"globe", SGColorRGB(kLookTile), ^UIViewController *{ return SGLanguagePage(); });
     language.value = ^NSString *{ return SGLanguageSummary(); };
-    [sections addObject:SGNotedSection(@"Look", @[
+    [sections addObject:SGSection(@"Look", @[
         SGRedesignedUIRow(),
-        pageRow(@"Appearance", @"paintpalette.fill", UIColor.systemPurpleColor, ^UIViewController *{ return SGAppearancePage(); }),
-        pageRow(@"Tab bar", @"rectangle.bottomthird.inset.filled", UIColor.systemGrayColor, ^UIViewController *{ return SGNavbarPage(); }),
+        pageRow(@"Appearance", @"paintpalette.fill", SGColorRGB(kLookTile), ^UIViewController *{ return SGAppearancePage(); }),
+        pageRow(@"Tab bar", @"rectangle.bottomthird.inset.filled", SGColorRGB(kLookTile), ^UIViewController *{ return SGNavbarPage(); }),
         language,
-    ], SGRestartNote)];
+    ])];
 
-    // Home & Library holds only the native look's switches; the redesign has its album and artist pages instead.
-    SGModRow *albums = pageRow(@"Albums", @"square.stack.fill", SGColorRGB(0x34C759), ^UIViewController *{ return SGRAlbumSettingsPage(); });
-    albums.visible = redesigned;
-    SGModRow *artists = pageRow(@"Artists", @"music.mic", SGColorRGB(0x30B0C7), ^UIViewController *{ return SGRArtistSettingsPage(); });
-    artists.visible = redesigned;
-    SGModRow *home = pageRow(@"Home & Library", @"house.fill", UIColor.systemBrownColor, ^UIViewController *{ return SGHomeSettingsPage(); });
-    home.visible = native;
-    SGModRow *redesignedHome = pageRow(@"Home", @"house.fill", UIColor.systemBrownColor, ^UIViewController *{ return SGRHomeSettingsPage(); });
-    redesignedHome.visible = redesigned;
-    SGModRow *search = pageRow(@"Search", @"magnifyingglass", UIColor.systemBlueColor, ^UIViewController *{
+    // Both looks have a Home, Library, Albums and Artists, each with pages of its own; only the stored look's rows show.
+    SGModRow *(^screen)(SGModRow *, BOOL (^)(void)) = ^SGModRow *(SGModRow *row, BOOL (^shows)(void)) {
+        row.visible = shows;
+        return row;
+    };
+    SGModRow *nativeHome = screen(pageRow(@"Home", @"house.fill", SGColorRGB(kScreensTile), ^UIViewController *{ return SGHomeSettingsPage(); }), native);
+    nativeHome.searchAliases = @[@"Home & Library"];
+    SGModRow *search = pageRow(@"Search", @"magnifyingglass", SGColorRGB(kScreensTile), ^UIViewController *{
         return [[SGModPage alloc] initWithTitle:@"Search" intro:SGRestartNote sections:@[
             SGSection(nil, @[
-                SGHideRow(@"Bottom Search", @"Moves the search field to the bottom tab bar.", SGRKeyBottomSearch),
+                SGFormerly(SGHideRow(@"Search field in the tab bar", @"In place of the one at the top of the page", SGRKeyBottomSearch), @"Bottom Search"),
                 SGRSearchCodesRow(),
                 SGRSearchResultColorRow(),
                 SGRSearchTopCardRow(),
@@ -119,73 +126,85 @@ static UIViewController *modSettingsPage(void) {
         ] footer:nil];
     });
     search.visible = redesigned;
-    SGModRow *redesignedLibrary = pageRow(@"Library", @"books.vertical.fill", UIColor.systemIndigoColor, ^UIViewController *{ return SGRLibrarySettingsPage(); });
-    redesignedLibrary.visible = redesigned;
     // The player's background and the lyrics' look are the redesign's; an empty value shows the chevron alone.
-    SGModRow *player = pageRow(@"Player", @"play.fill", UIColor.systemPinkColor, ^UIViewController *{ return SGPlayerSettingsPage(); });
+    SGModRow *player = pageRow(@"Player", @"play.fill", SGColorRGB(kScreensTile), ^UIViewController *{ return SGPlayerSettingsPage(); });
     player.value = ^NSString *{ return redesigned() ? SGRPlayerBackgroundNames()[(NSUInteger)SGRPlayerBackground()] : @""; };
-    SGModRow *lyrics = pageRow(@"Lyrics", @"quote.bubble.fill", UIColor.systemOrangeColor, ^UIViewController *{ return SGLyricsSettingsPage(); });
+    SGModRow *lyrics = pageRow(@"Lyrics", @"quote.bubble.fill", SGColorRGB(kScreensTile), ^UIViewController *{ return SGLyricsSettingsPage(); });
     lyrics.value = ^NSString *{ return redesigned() ? SGRLyricsLookSummary() : @""; };
+    SGModRow *dj = pageRow(@"DJ", @"dot.radiowaves.left.and.right", SGColorRGB(kScreensTile), ^UIViewController *{ return SGDJSettingsPage(); });
+    dj.value = ^NSString *{ return onOrOff(SGFlag(SGKeyVitrineDJ, NO)); };
     [sections addObject:SGSection(@"Screens", @[
-        redesignedHome,
+        screen(pageRow(@"Home", @"house.fill", SGColorRGB(kScreensTile), ^UIViewController *{ return SGRHomeSettingsPage(); }), redesigned),
+        nativeHome,
         search,
-        redesignedLibrary,
-        home,
+        screen(pageRow(@"Library", @"books.vertical.fill", SGColorRGB(kScreensTile), ^UIViewController *{ return SGRLibrarySettingsPage(); }), redesigned),
+        screen(pageRow(@"Library", @"books.vertical.fill", SGColorRGB(kScreensTile), ^UIViewController *{ return SGLibrarySettingsPage(); }), native),
+        screen(pageRow(@"Playlists", @"music.note.list", SGColorRGB(kScreensTile), ^UIViewController *{ return SGPlaylistSettingsPage(); }), native),
+        screen(pageRow(@"Albums", @"square.stack.fill", SGColorRGB(kScreensTile), ^UIViewController *{ return SGRAlbumSettingsPage(); }), redesigned),
+        screen(SGFormerly(pageRow(@"Albums", @"square.stack.fill", SGColorRGB(kScreensTile), ^UIViewController *{ return SGAlbumSettingsPage(); }), @"Album"), native),
+        screen(pageRow(@"Artists", @"music.mic", SGColorRGB(kScreensTile), ^UIViewController *{ return SGRArtistSettingsPage(); }), redesigned),
+        screen(SGFormerly(pageRow(@"Artists", @"music.mic", SGColorRGB(kScreensTile), ^UIViewController *{ return SGArtistSettingsPage(); }), @"Artist"), native),
         player,
         lyrics,
-        albums,
-        artists,
-        pageRow(@"DJ", @"music.mic", SGColorRGB(0x4857D9), ^UIViewController *{ return SGDJSettingsPage(); }),
+        dj,
+        pageRow(@"Podcasts", @"mic.badge.plus", SGColorRGB(kScreensTile), ^UIViewController *{ return SGPodcastsSettingsPage(); }),
     ])];
 
     // Sing and the audio effects work on the sound, so both looks have them; Audio effects says how many are on.
-    SGModRow *sing = pageRow(@"Karaoke", @"mic.fill", SGColorRGB(0x8C42B3), ^UIViewController *{ return SGSingSettingsPage(); });
+    SGModRow *sing = pageRow(@"Karaoke", @"mic.fill", SGColorRGB(kSoundTile), ^UIViewController *{ return SGSingSettingsPage(); });
     sing.value = ^NSString *{ return SGSingSummary(); };
-    SGModRow *audioEffects = pageRow(@"Audio effects", @"slider.vertical.3", UIColor.systemRedColor, ^UIViewController *{ return SGDSPSettingsPage(); });
+    SGModRow *audioEffects = pageRow(@"Audio effects", @"slider.vertical.3", SGColorRGB(kSoundTile), ^UIViewController *{ return SGDSPSettingsPage(); });
     audioEffects.value = ^NSString *{ return SGDSPSummary(); };
-    SGModRow *stage = pageRow(@"Stage", @"person.wave.2.fill", SGColorRGB(0x5856D6), ^UIViewController *{ return SGStageSettingsPage(YES); });
+    SGModRow *stage = pageRow(@"Stage", @"person.wave.2.fill", SGColorRGB(kSoundTile), ^UIViewController *{ return SGStageSettingsPage(YES); });
     stage.value = ^NSString *{ return onOrOff(SGStageOn()); };
     stage.visible = ^BOOL { return SGSingOSSupported(); };
     // AutoMix sets Spotify's own Automix and Crossfade, which its player does under either look.
-    SGModRow *autoMix = pageRow(@"AutoMix", @"arrow.triangle.merge", SGColorRGB(0xF05D6C), ^UIViewController *{ return SGAutoMixSettingsPage(); });
+    SGModRow *autoMix = pageRow(@"AutoMix", @"arrow.triangle.merge", SGColorRGB(kSoundTile), ^UIViewController *{ return SGAutoMixSettingsPage(); });
     autoMix.value = ^NSString *{ return SGAutoMixSummary(); };
     // Vibrations hook Spotify's own controls and its audio, so they answer under either look.
-    SGModRow *vibrations = pageRow(@"Vibrations", @"waveform", UIColor.systemGreenColor, ^UIViewController *{ return SGVibrationsSettingsPage(); });
+    SGModRow *vibrations = pageRow(@"Vibrations", @"waveform", SGColorRGB(kSoundTile), ^UIViewController *{ return SGVibrationsSettingsPage(); });
     vibrations.value = ^NSString *{ return SGVibrationsSummary(); };
-    [sections addObject:SGSection(@"Sound", @[sing, stage, audioEffects, autoMix, vibrations])];
+    [sections addObject:SGSection(@"Sound & vibrations", @[sing, stage, audioEffects, autoMix, vibrations])];
 
-    SGModRow *lockScreen = pageRow(@"Lock screen", @"lock.iphone", SGColorRGB(0x32ADE6), ^UIViewController *{ return SGLockScreenWidgetPage(); });
+    SGModRow *lockScreen = pageRow(@"Lock screen", @"lock.iphone", SGColorRGB(kOutsideTile), ^UIViewController *{ return SGLockScreenWidgetPage(); });
     // Below iOS 26 its page has no artwork to pick.
     if (@available(iOS 26.0, *)) lockScreen.value = ^NSString *{ return SGLockScreenArtworkSummary(); };
     NSMutableArray<SGModRow *> *outside = [NSMutableArray arrayWithObject:lockScreen];
     // The Live Activity works under both looks, where ActivityKit's card does.
     if (@available(iOS 17.0, *)) {
-        SGModRow *liveActivity = pageRow(@"Live Activity", @"iphone", UIColor.systemOrangeColor, ^UIViewController *{ return SGLiveActivitySettingsPage(); });
+        SGModRow *liveActivity = pageRow(@"Live Activity", @"iphone", SGColorRGB(kOutsideTile), ^UIViewController *{ return SGLiveActivitySettingsPage(); });
         liveActivity.value = ^NSString *{ return onOrOff(SGFlag(SGKeyLiveActivity, NO)); };
         [outside addObject:liveActivity];
     }
-    SGModRow *headGestures = pageRow(@"AirPods gestures", @"airpods", UIColor.systemCyanColor, ^UIViewController *{ return SGHeadGesturesSettingsPage(); });
+    SGModRow *headGestures = pageRow(@"AirPods gestures", @"airpods", SGColorRGB(kOutsideTile), ^UIViewController *{ return SGHeadGesturesSettingsPage(); });
     headGestures.value = ^NSString *{ return onOrOff(SGFlag(SGKeyHeadGestures, NO)); };
     [outside addObject:headGestures];
+    if (SGSafariLinksInstalled()) {
+        SGSafariLinksSummary();   // Safari answers later, by the time the row is drawn
+        SGModRow *safariLinks = pageRow(@"Safari links", @"safari.fill", UIColor.systemBlueColor, ^UIViewController *{ return SGSafariLinksPage(); });
+        safariLinks.value = ^NSString *{ return SGSafariLinksSummary() ?: @""; };
+        [outside addObject:safariLinks];
+    }
     [sections addObject:SGSection(@"Outside Spotify", outside)];
 
-    SGModRow *about = pageRow(@"About", @"info.circle", SGColorRGB(0x7D7D81), ^UIViewController *{ return SGAboutPage(); });
+    SGModRow *about = pageRow(@"About", @"info.circle", SGColorRGB(kGrayTile), ^UIViewController *{ return SGAboutPage(); });
     about.value = ^NSString *{ return SGUpdateVersion() ? SGUpdateStatus() : @(SG_VERSION); };
     [sections addObjectsFromArray:@[
+        SGSection(nil, @[pageRow(@"Premium, ads & privacy", @"hand.raised.fill", SGColorRGB(kPremiumTile), ^UIViewController *{ return SGAdsSettingsPage(); })]),
         SGSection(@"Advanced", @[
-            pageRow(@"Premium, ads & privacy", @"hand.raised.fill", UIColor.systemBlueColor, ^UIViewController *{ return SGAdsSettingsPage(); }),
-            pageRow(@"API keys", @"key.fill", UIColor.systemGrayColor, ^UIViewController *{ return SGAPIKeysPage(); }),
-            pageRow(@"Labs", @"testtube.2", UIColor.systemGreenColor, ^UIViewController *{ return SGLabsPage(); }),
-            pageRow(@"All flags", @"flag.fill", UIColor.systemOrangeColor, ^UIViewController *{ return SGAllFlagsPage(); }),
+            pageRow(@"API keys", @"key.fill", SGColorRGB(kGrayTile), ^UIViewController *{ return SGAPIKeysPage(); }),
+            pageRow(@"Labs", @"testtube.2", SGColorRGB(kGrayTile), ^UIViewController *{ return SGLabsPage(); }),
+            pageRow(@"All flags", @"flag.fill", SGColorRGB(kGrayTile), ^UIViewController *{ return SGAllFlagsPage(); }),
         ]),
         SGSection(@"More", @[
-            pageRow(@"Listening stats", @"chart.bar.fill", UIColor.systemBlueColor, ^UIViewController *{ return SGListeningStatsPage(); }),
-            pageRow(@"Friends Activity", @"person.2.fill", UIColor.systemTealColor, ^UIViewController *{ return SGFriendsActivityPage(); }),
+            pageRow(@"Listening stats", @"chart.bar.fill", SGColorRGB(kGrayTile), ^UIViewController *{ return SGListeningStatsPage(); }),
+            pageRow(@"Friends Activity", @"person.2.fill", SGColorRGB(kGrayTile), ^UIViewController *{ return SGFriendsActivityPage(); }),
             about,
         ]),
     ]];
     // These pages own their own data model, rather than SGModPage rows. Index their named controls
     // without instantiating the editors, loading data or enumerating Spotify's full flag table.
+    language.searchAliases = @[@"App language"];
     for (SGModSection *section in sections) for (SGModRow *row in section.rows) {
         if ([row.title isEqualToString:@"Audio effects"]) {
             row.searchChildren = NO;
@@ -194,7 +213,7 @@ static UIViewController *modSettingsPage(void) {
             row.searchChildren = NO;
             row.searchAliases = SGRedesignedUIStored()
                 ? SGRNavbarSearchTerms()
-                : @[@"Custom navbar", @"Add a tab", @"Split tabs", @"Use Spotify's order"];
+                : @[@"Custom tab bar", @"Custom navbar", @"Add a tab", @"Split tabs", @"Start page", @"Double tap and hold", @"Use Spotify's tabs", @"Use Spotify's order"];
         } else if ([row.title isEqualToString:@"All flags"]) {
             row.searchChildren = NO;
             row.searchAliases = @[@"Flag overrides", @"Remote config"];
@@ -445,6 +464,8 @@ static UIView *rowChevron(void) {
 
 static UINavigationController *navigationIn(UIViewController *page) {
     if ([page isKindOfClass:UINavigationController.class]) return (UINavigationController *)page;
+    // An iPhone Duo's tab bar controller has every tab's stack among its children.
+    if ([page isKindOfClass:UITabBarController.class]) return navigationIn(((UITabBarController *)page).selectedViewController);
     for (UIViewController *child in page.childViewControllers) {
         UINavigationController *found = navigationIn(child);
         if (found) return found;

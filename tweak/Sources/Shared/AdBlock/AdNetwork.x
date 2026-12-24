@@ -4,15 +4,17 @@
 // ad-logic/state/config, device 2026-10-10). A request for an ad is answered
 // empty. With Spoof Premium on, the bootstrap and customize bodies are rewritten by Premium.m
 // before the client sees them, the endpoints the server would use to log the account out are
-// answered as if they succeeded, and past the first thirty seconds the re-fetches that could bring
+// answered as if they succeeded, and past the first thirty seconds of a login the re-fetches that could bring
 // the real state back are canceled before they leave. Feeds go through Feeds.m. Everything here is
 // EeveeSpotify's, less its Ably hooks, which it does not turn on for 9.1 either.
 // With Hide upsells on, an in-app message that links to the purchase page is answered empty; that rule is the mod's.
 #import "Core/SGSpotifyBuild.h"
 #import "Core/SGCore.h"
+#import "Core/SGUIMode.h"
 #import "AdBlock.h"
 #import <dlfcn.h>
 #import <mach-o/dyld.h>
+#import <stdatomic.h>
 
 void SGActivateProductStateForce(void);
 
@@ -22,7 +24,9 @@ static BOOL ads, premium, upsells;
 static NSData *(*pixieAttributes)(NSData *);
 // Pixie's build patched Spotify for Offline Backup, so the core property that turns it on is safe to force.
 static BOOL offlineBackup;
-static NSDate *started;
+// When Spotify opened the session the thirty seconds below belong to. INFINITY while nobody is signed in, from launch or
+// from a logout on, which leaves those seconds open however long the login takes: its page needs the requests they let by.
+static _Atomic(CFAbsoluteTime) started;
 static NSObject *cacheLock;
 static NSData *cachedCustomize;         // the last rewritten customize body, for a 304 and re-fetches
 static NSData *cachedNebulaAttributes;  // the last rewritten nebula body, replayed for 304s on 9.2+
@@ -32,7 +36,7 @@ static char kBufferKey, kServedKey, kPassKey, kCoreAdKey, kKindKey;
 typedef NS_ENUM(NSInteger, SGNet) { SGNetPass, SGNetBlock, SGNetPatch };
 
 static NSTimeInterval elapsed(void) {
-    return -started.timeIntervalSinceNow;
+    return CFAbsoluteTimeGetCurrent() - started;
 }
 
 static BOOL has(NSString *text, NSString *needle) {
@@ -107,8 +111,8 @@ static BOOL isAd(NSURL *url, NSString *path) {
         || [host isEqualToString:@"aet.spotify.com"];
 }
 
-// The first thirty seconds are a fresh login's: signup/public and customize are part of it, and
-// answering them broke first launch.
+// The login page and a fresh login need these: without pses/screenconfig the page says that the phone is offline, and
+// answering signup/public and customize broke first launch.
 static BOOL isRefetch(NSString *path) {
     return has(path, @"signup/public") || has(path, @"select-ondemand-set") || has(path, @"trials-facade/start-trial")
         || has(path, @"premium-marketing/upselloffer") || (has(path, @"pendragon") && has(path, @"fetchmessagelist"))
@@ -125,7 +129,7 @@ static unsigned kindOf(NSURL *url) {
          | ((premium && (isBootstrap(path) || isCustomize(path)
               || isNebulaAttributes(path) || isRemoteConfiguration(path)))
              || (pixieAttributes && isNebulaAttributes(path)) || (offlineBackup && isRemoteConfiguration(path))
-             || (ads && isFeed(path)) || (upsells && isMessage(path)) ? kPatched : 0);
+             || (ads && isFeed(path)) || SGHomeHidesFeedSections(url) || (upsells && isMessage(path)) ? kPatched : 0);
 }
 
 // The thirty seconds are read at each call, as the task's data and its end arrive.
@@ -174,7 +178,7 @@ static NSData *blockedReply(NSString *path) {
 
 static NSData *patched(NSURL *url, NSData *body) {
     NSString *path = url.path.lowercaseString ?: @"";
-    if (isFeed(path)) return SGStripFeed(body);
+    if (isFeed(path)) return SGStripFeed(url, body, ads);
     if (isMessage(path)) {
         if (!sellsPremium(body)) return body;
         SGAdBlockCountOne(@"Requests");
@@ -433,6 +437,29 @@ static NSURLRequest *unconditional(NSURLRequest *request) {
     return plain;
 }
 
+// The kept replies are one account's, and the thirty seconds one login's. Every end of a session comes through the first
+// call, a logout by the user or by the server (read in 9.1.90's binary); no launch that finds its account signed in does.
+// Every start of one comes through the second, at such a launch as after a login, and not while the login page waits
+// (such a launch seen on 9.1.90 and 9.2.10, the login page on 9.2.10).
+%group Account
+%hook SPTAuthSessionImplementation
+- (void)callSessionDidLogoutOnDelegateWithReason:(NSInteger)reason {
+    started = INFINITY;
+    @synchronized (cacheLock) { cachedCustomize = cachedNebulaAttributes = cachedRemoteConfiguration = nil; }
+    SGLog(@"signed out: the kept account replies are dropped");
+    %orig;
+}
+// The replies kept since the logout are already the new account's.
+- (void)setDelegate:(id)delegate on:(id)scheduler {
+    CFAbsoluteTime nobody = INFINITY;
+    if (atomic_compare_exchange_strong(&started, &nobody, CFAbsoluteTimeGetCurrent())) {
+        SGLog(@"signed in: Spotify's account requests are held back in thirty seconds");
+    }
+    %orig;
+}
+%end
+%end
+
 %group PremiumRequests
 %hook NSURLSession
 - (NSURLSessionDataTask *)dataTaskWithRequest:(NSURLRequest *)request {
@@ -465,6 +492,7 @@ static Class checkedDelegate(NSString *name) {
 }
 
 %ctor {
+    SGHomeCheckSavedFeeds();
     ads = SGHidden(SGKeyHideAds);
     premium = SGHidden(SGKeyFakePremium);
     upsells = SGHidden(SGKeyHideUpsells);
@@ -484,8 +512,9 @@ static Class checkedDelegate(NSString *name) {
         dlclose(handle);
         break;
     }
-    if (!ads && !premium && !upsells && !pixieAttributes) return;
-    started = NSDate.date;
+    // Home takes its previews out of the feed whatever these switches say.
+    if (!ads && !premium && !upsells && !SGRedesignedUI() && !SGHomeHidesPreviews() && !pixieAttributes) return;
+    started = INFINITY;
     cacheLock = [NSObject new];
     Class dataLoader = modern ? checkedDelegate(@"SPTDataLoaderService") : objc_getClass("SPTDataLoaderService");
     if (dataLoader) {
@@ -510,6 +539,7 @@ static Class checkedDelegate(NSString *name) {
         if (modern) SGActivateProductStateForce();
     }
     if (premium || pixieAttributes) {
+        %init(Account);
         %init(PremiumRequests);
         SEL selector = @selector(dataTaskWithRequest:);
         Class local = objc_getClass("__NSURLSessionLocal");

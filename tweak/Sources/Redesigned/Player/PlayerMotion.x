@@ -41,6 +41,7 @@
 #import "Shared/AnimatedArtwork/AnimatedArtwork.h"
 #import "Shared/Player/PlayerState.h"
 #import "Shared/Player/SGLastTrack.h"
+#import "Shared/Player/SGVideoSurface.h"
 #import "Shared/Player/SpeedPitch.h"
 #import "Player.h"
 #import "Redesigned/Theme/PlayerSkin.h"
@@ -283,6 +284,7 @@ static UIBlurEffect *blurEffect(void) {
         return;
     }
     _file = [file copy];
+    SGMotionHold(self, file);
     [_looper disableLooping];
     [_player pause];
     _aspect = poster.size.height / poster.size.width;
@@ -589,7 +591,7 @@ UIView *SGRPlayerMotionPreview(void (^arrived)(void)) {
     sg_previewFile = nil;
     sg_previewPoster = nil;
     SGLog(@"redesign player: the Player page looks up the clip of %@%@", track, shown.current ? @"" : @", the last played");
-    SGMotionClipFor(track, shown.canvasURL, shown.artist, shown.album, SGMotionTall, SGMotionPixels(),
+    SGMotionClipFor(track, shown.canvasURL, shown.artist, shown.album, SGMotionTall, SGMotionPixels(), NO,
                     ^(NSURL *file, NSString *source) {
         if (![track isEqualToString:sg_previewTrack]) return;
         // Nothing found is not kept: the page asks again the next time it shows Animated.
@@ -608,6 +610,7 @@ UIView *SGRPlayerMotionPreview(void (^arrived)(void)) {
             }
             sg_previewFile = file;
             sg_previewPoster = poster;
+            SGMotionHold(poster, file);   // the two are kept together, with no view for as long as the page is not open
             SGLog(@"redesign player: the Player page's clip from %@, %@", source, file.lastPathComponent);
             if (done) done();
         });
@@ -622,20 +625,11 @@ static SGMotionFollower *sg_follower;
 static NSMapTable *sg_videos;
 static char kVideoDrewKey;
 
-// The video is a layer of its own in the surface, among the layers of its views.
-static BOOL drawsVideo(id surface) {
-    if (![surface isKindOfClass:UIView.class]) return NO;
-    for (CALayer *layer in ((UIView *)surface).layer.sublayers) {
-        if (![layer.delegate isKindOfClass:UIView.class]) return YES;
-    }
-    return NO;
-}
-
-// Switch to audio takes the layer away and says nothing (9.2.10), so a surface that has drawn counts while it draws.
+// A surface that has drawn counts only while it draws: Switch to audio does not tell of it (SGVideoSurface.m).
 static BOOL videoShowing(void) {
     for (id unit in sg_videos.keyEnumerator.allObjects) {
         id surface = [sg_videos objectForKey:unit];
-        if (drawsVideo(surface)) objc_setAssociatedObject(surface, &kVideoDrewKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (SGVideoSurfaceDraws(surface)) objc_setAssociatedObject(surface, &kVideoDrewKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         else if (surface && objc_getAssociatedObject(surface, &kVideoDrewKey)) continue;
         return YES;
     }
@@ -693,8 +687,10 @@ static void show(NSString *track, NSURL *file) {
         sg_motion = [[SGRPlayerMotionView alloc] initWithFrame:CGRectZero];
         sg_shown = track;
         SGRPlayerMotionView *motion = sg_motion;
+        // Weak: the view keeps this block, and a view that keeps itself never lets go of its video.
+        __weak SGRPlayerMotionView *weakMotion = motion;
         motion.gaveUp = ^{
-            if (sg_motion != motion) return;
+            if (!weakMotion || sg_motion != weakMotion) return;
             SGLog(@"redesign player: animated artwork %@ drew nothing in %.0f s, given up", file.lastPathComponent, kGiveUp);
             clear(YES);
         };
@@ -755,9 +751,9 @@ static BOOL beginTrack(NSString *track) {
 
 #pragma mark - the ⋯ menu's switch (Shared/Player/SpeedPitch.h)
 
-// The player's ⋯ menu offers live switching between Fluid, Animated, the Visualizer and Black while one of
-// those four is active; Still, Colors and Photo are chosen on the Player page (PlayerSettings.m), which also
-// switches live without a restart.
+// Fluid, Animated, the Visualizer and Black share the field, so the Speed & Pitch switch and the
+// Customize Player move between them without a restart when the player launched on one of them.
+// The other backgrounds are a field of another kind, chosen on the Player page (PlayerSettings.m).
 BOOL SGPlayerMenuOffersAnimatedArtwork(void) {
     SGRPlayerBackgroundKind kind = SGRPlayerBackground();
     return sg_follower && kind >= SGRPlayerBackgroundFluid && kind <= SGRPlayerBackgroundBlack;

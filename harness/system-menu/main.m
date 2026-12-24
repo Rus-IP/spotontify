@@ -16,6 +16,8 @@
 #import <objc/runtime.h>
 #import "Redesigned/ContextMenu/ContextMenu.h"
 #import "Shared/LyricsSources/LyricsSources.h"
+#import "Shared/Player/PodcastChapters.h"
+#import "Shared/Player/SleepTimer.h"
 
 // The album footer is exercised by harness/album-queue and the Spotify simulator test. These
 // player-menu fixtures do not provide an album page or the shared album footer.
@@ -101,9 +103,56 @@ void SGLyricsChooseAutomatic(NSString *trackID) {}
 // Animated and the Visualizer; Show Animated Artwork switches it on.
 NSInteger SGRPlayerBackground(void) { return sg_background; }
 void SGRPlayerMenuSetBackground(NSInteger kind) { sg_background = kind; SGPlayerMenuSetAnimatedArtwork(kind == 3); }
-@class SPTPlayerState;
-SPTPlayerState *SGPlayerState(void) { return nil; }
-NSString *SGURIString(id uri) { return nil; }
+// An episode playing in the chapter scenarios, whose chapters are asked for as the menu opens; nothing otherwise.
+static NSString *const kEpisode = @"spotify:episode:harness";
+static BOOL chapterRun(void) { return is(@"chapters") || is(@"nochapters"); }
+@interface SGHarnessTrack : NSObject
+@property (nonatomic, readonly) NSString *URI, *trackTitle;
+@end
+@implementation SGHarnessTrack
+- (NSString *)URI { return kEpisode; }
+- (NSString *)trackTitle { return nil; }
+@end
+@interface SGHarnessState : NSObject
+@property (nonatomic, readonly) SGHarnessTrack *track;
+@property (nonatomic, readonly) NSString *contextURI;
+@property (nonatomic, readonly) BOOL isPaused;
+@property (nonatomic, readonly) double position;
+@end
+@implementation SGHarnessState
+- (SGHarnessTrack *)track { return [SGHarnessTrack new]; }
+- (NSString *)contextURI { return @"spotify:show:harness"; }
+- (BOOL)isPaused { return NO; }
+- (double)position { return 10; }
+@end
+SPTPlayerState *SGPlayerState(void) { return chapterRun() ? (id)[SGHarnessState new] : nil; }
+id SGPlayer(void) { return nil; }
+id SGKaraokePlayer(void) { return nil; }
+NSInteger SGKaraokePositionMs(void) { return -1; }
+NSString *SGURIString(id uri) { return chapterRun() ? uri : nil; }
+
+NSNotificationName const SGPodcastChaptersDidLoadNotification = @"SGPodcastChaptersDidLoadNotification";
+@implementation SGPodcastChapter
+@end
+static BOOL sg_chaptersIn, sg_chaptersFailed;
+static NSUInteger sg_chaptersAsked;
+NSArray<SGPodcastChapter *> *SGPodcastChaptersForURI(NSString *episode) { return sg_chaptersIn ? @[[SGPodcastChapter new]] : nil; }
+BOOL SGPodcastChaptersFailedForURI(NSString *episode) { return sg_chaptersFailed; }
+SGPodcastChapter *SGPodcastChapterAt(SPTPlayerState *state, NSInteger ms) { return sg_chaptersIn ? [SGPodcastChapter new] : nil; }
+void SGPodcastChaptersPrefetch(NSString *episode) {
+    if (sg_chaptersAsked++) return;
+    after(3, ^{
+        if (is(@"chapters")) sg_chaptersIn = YES;
+        else sg_chaptersFailed = YES;
+        // Another string of the same episode, as the player gives.
+        [NSNotificationCenter.defaultCenter postNotificationName:SGPodcastChaptersDidLoadNotification object:[kEpisode mutableCopy]];
+    });
+}
+static SGSleepTimerMode sg_timerSet;
+SGSleepTimerMode SGSleepTimerCurrentMode(void) { return sg_timerSet; }
+NSDate *SGSleepTimerEnd(void) { return nil; }
+void SGSetSleepTimer(SGSleepTimerMode mode, NSTimeInterval seconds) { sg_timerSet = mode; }
+void SGSleepTimerNoteNativeCleared(void) {}
 UIView *SGRPinnedMoreRecentButton(void) { return nil; }
 void SGRPinnedMoreSpend(void) {}
 @class SGRMirrorButton;
@@ -428,6 +477,20 @@ static BOOL menuShowsAny(NSArray<NSString *> *titles) {
     return NO;
 }
 
+// Whether the open menu has a spinner, the system's loading row.
+static BOOL loadingShown(void) {
+    __block BOOL found = NO;
+    void (^walk)(UIView *);
+    __block __weak void (^weakWalk)(UIView *);
+    weakWalk = walk = ^(UIView *view) {
+        if ([view isKindOfClass:UIActivityIndicatorView.class] && !view.hidden) found = YES;
+        for (UIView *child in view.subviews) weakWalk(child);
+    };
+    UIView *menu = openMenu();
+    if (menu) walk(menu);
+    return found;
+}
+
 static void pick(NSString *title) {
     UIView *menu = openMenu();
     UIMenuElement *element = sg_elements[title];
@@ -442,7 +505,7 @@ static void pick(NSString *title) {
     self.view.backgroundColor = [UIColor colorWithRed:0.25 green:0.1 blue:0.2 alpha:1];
     // Spotify's header row (trees/clean/player/01.txt: HeaderElementsUnit's view is a 402x48 row holding the
     // down arrow, 48x48 at x 12, and the ⋯, 48x48 at the trailing edge), each button with the redesign's 44pt
-    // glass circle first among its subviews, taking no touches (PlayerHeader.x, SGRGlassInside).
+    // glass circle first among its subviews, taking no touches (SGRGlassInside).
     self.header = [[UIView alloc] initWithFrame:CGRectMake(0, 70, 402, 48)];
     [self.view addSubview:self.header];
     self.arrow = [self headerButton:@"chevron.down" at:12 identifier:@"now-playing-minimize-button" label:@"Minimize"];
@@ -450,14 +513,14 @@ static void pick(NSString *title) {
     self.more = [self headerButton:@"ellipsis" at:342 identifier:@"Context menu" label:@"More options"];
     [self.more addTarget:self action:@selector(moreTapped) forControlEvents:UIControlEventTouchUpInside];
     SGRPlayerMenuWatch(self.more);
-    // The press PlayerHeader.x's circle listens to: down, and up or drag out (not the cancel UIKit sends as the
+    // The press PlayerHeader.x's glyph dims by: down, and up or drag out (not the cancel UIKit sends as the
     // menu comes up, which the mod's button turns into a touch up outside once the menu ends).
     [self.front addTarget:self action:@selector(frontDown) forControlEvents:UIControlEventTouchDown];
     [self.front addTarget:self action:@selector(frontUp) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchDragExit];
     [self.front addTarget:self action:@selector(frontCancel) forControlEvents:UIControlEventTouchCancel];
 }
 
-// As PlayerHeader.x does on every layout of Spotify's header unit.
+// As PlayerHeader.x does on every layout.
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     SGRPlayerMenuWatch(self.more);
@@ -778,6 +841,29 @@ static NSArray<NSString *> *quickTitles(void) {
                 after(0.3, ^{
                     pick(@"Go to show");
                     [self gone:@"picked Go to show" selected:@"Go to show" from:CACurrentMediaTime() finish:finish];
+                });
+            });
+        });
+        return;
+    }
+    if (chapterRun()) {
+        // The first menu of an episode: its chapters come, or fail, 3 s after the ⋯, with the Sleep Timer submenu open.
+        BOOL found = is(@"chapters");
+        pick(@"Sleep Timer");
+        waitFor(^BOOL { return menuShows(@"End of Episode"); }, 1, ^{
+            check(menuShowsAll(@[@"5 Minutes", @"End of Episode"]), @"the submenu is up before the chapters are in");
+            check(!menuShows(@"End of Chapter"), @"with no End of Chapter yet");
+            waitFor(^BOOL { return found ? menuShows(@"End of Chapter") : sg_chaptersFailed; }, 5, ^{
+                after(1, ^{
+                    check(menuShows(@"End of Chapter") == found, found ? @"End of Chapter came into the open submenu" : @"chapters that failed bring no End of Chapter");
+                    check(menuShowsAll(@[@"5 Minutes", @"End of Episode"]), @"the other rows are still there");
+                    check(!menuShowsAny(@[@"Loading…"]) && !loadingShown(), @"no loading row is left");
+                    if (!found) { finish(); return; }
+                    pick(@"End of Chapter");
+                    after(1, ^{
+                        check(sg_timerSet == SGSleepTimerEndOfChapter, @"picking it sets the timer");
+                        finish();
+                    });
                 });
             });
         });

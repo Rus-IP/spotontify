@@ -2,10 +2,12 @@
 // (Redesigned/Lyrics/SGRSingButton.m) and the Sing page (Sing on Mod Settings' main page, and Lyrics > Karaoke),
 // under either look: the work is on Spotify's sound.
 //
-//     SGSingModel.m       the voice model: downloaded, each file checked against its size and SHA-256, loaded
+//     SGSingModel.m       the voice models and their files' sizes and SHA-256 (Shared/ModelDownload/ downloads them)
 //     SGSingLoader.m      the model in memory: a CPU copy, then a Neural Engine one beside it, each load with a deadline
 //     SGSingSeparator.m   the STFT around the model: two seconds in, their vocals out, on the faster copy in
 //     SGSingEngine.m      Spotify's mixer pulled ahead of what plays, the vocals separated in the lead, mixed down
+//     SGSingCache.m       what the model found in the songs sung before, on disk, so they play without it
+//     SGSingMasks.m       a separated window made into what is kept, and applied to the same place of the song again
 //     SGSingStage.m       the parts placed around the listener and the venue: the stage's sound
 //     Sing.x              the engine put between Spotify's mixer and its output (through Shared/Player/SpeedPitch.x's
 //                         chain), Spotify's clock and seeks kept true to what plays, the heat, what Sing is doing,
@@ -25,14 +27,16 @@
 // the same repo's separator-light.mlmodelc: the vocals of HiDolen's Mini-BS-RoFormer-18M (MIT), exported in float16
 // by harness/sing/export_light.py with the same input and output, smaller and less clean. Or Instruments,
 // separator-stems.mlmodelc: SCNet (starrytong, MIT), exported by harness/sing/export_stems.py, which gives the drums and
-// the bass besides the vocals, so the page has a level for each of them and for the rest.
+// the bass besides the vocals, so the page has a level for each of them and for the rest. Or Combined, both of the
+// first and the last: the full model takes the vocals out and Instruments splits what is left, which finds every part
+// better than Instruments alone and runs two models for each window.
 //
 // Threading: main thread, but for what Sing.x's render side and the engine say.
 #import <UIKit/UIKit.h>
 #import "Core/SGPrefs.h"
 #import "SGSingStage.h"
 
-@class SPTPlayerState;
+@class SPTPlayerState, SGModelStore;
 
 // The mic: on and off at once, from the button or the Sing page; off until switched on.
 #define SGKeySing @"spotifyglass.sing"
@@ -45,7 +49,7 @@ BOOL SGSingButtonShown(void);
 // The vocals' level, 0 (gone) through 1 (as the song has them) to 2 (the vocals alone) at the slider's top.
 #define SGKeySingLevel @"spotifyglass.sing.level"
 // The drums', the bass's and everything else's levels, 0 (gone) to 1 (as the song has them, until set), which only the
-// Instruments model can tell apart: with another they are kept and do nothing.
+// Instruments model, alone or in Combined, can tell apart: with another they are kept and do nothing.
 #define SGKeySingDrums @"spotifyglass.sing.drums"
 #define SGKeySingBass @"spotifyglass.sing.bass"
 #define SGKeySingOther @"spotifyglass.sing.other"
@@ -117,7 +121,7 @@ void SGSetSingOn(BOOL on);
 BOOL SGSingRuns(void);
 float SGSingLevel(void);
 void SGSetSingLevel(float level);
-// An instrument's level by its key, 1 unless the Instruments model is chosen; and stored and heard at once.
+// An instrument's level by its key, 1 unless the chosen model gives the instruments; and stored and heard at once.
 float SGSingInstrument(NSString *key);
 void SGSetSingInstrument(NSString *key, float level);
 // The loudness (RMS) of the vocals and of the rest of the song as heard, per tenth of a second, for the `count`
@@ -194,14 +198,15 @@ UIViewController *SGSingSettingsPage(void);
 #define SGKeySingModel @"spotifyglass.sing.model"
 typedef NS_ENUM(NSInteger, SGSingModelKind) {
     SGSingModelFull,    // separator-ane.mlmodelc, 210 MB: the cleanest separation
-    SGSingModelLight,   // separator-light.mlmodelc, 31 MB: Mini-BS-RoFormer-18M's vocals, for older iPhones
+    SGSingModelLight,   // separator-light.mlmodelc, 31 MB: Mini-BS-RoFormer-18M's vocals, for chips before the A14
     SGSingModelStems,   // separator-stems.mlmodelc, 22 MB: SCNet's vocals, drums and bass
+    SGSingModelCombined,   // the full one, then Instruments on what it leaves: both files, 232 MB
 };
+// The store under everything below (Shared/ModelDownload/SGModelStore.h).
+SGModelStore *SGSingModels(void);
 SGSingModelKind SGSingChosenModel(void);
 // Stored, a running download stopped (it keeps what came in for when its model is chosen again), and announced.
 void SGSetSingChosenModel(SGSingModelKind kind);
-// A model's download size, for the rows that choose it.
-NSString *SGSingModelSizeTextOf(SGSingModelKind kind);
 // The bytes the models not chosen take on the iPhone, downloaded or partly (the old model with the full one), and
 // their removal.
 long long SGSingOtherModelsBytes(void);
@@ -228,7 +233,7 @@ long long SGSingModelPausedBytes(void);
 // The last download's failure, nil when there was none (too little free space among them: the download does not
 // start then).
 NSString *SGSingModelError(void);
-// The download's size, for the row that offers it.
+// The download's size, for the row that offers it: only what is missing, for Combined with one of its two there.
 NSString *SGSingModelSizeText(void);
 void SGSingDownloadModel(void);
 void SGSingCancelModelDownload(void);
@@ -237,6 +242,12 @@ void SGSingDeleteModel(void);
 // (separator.mlmodelc) where it is still on the iPhone; else nil. On a FLEX build a copy put in Application
 // Support/Vitrine/Sing/dev/<separator-ane, separator-light or separator-stems>.mlmodelc by hand comes first, unchecked.
 NSURL *SGSingModelURL(void);
+// The folders of all the models the choice runs, in the order they run: the one above, and Combined's second.
+NSArray<NSURL *> *SGSingModelURLs(void);
+// What tells the models in `urls` from any other, for what is kept of their work (SGSingCache.h).
+NSString *SGSingModelIdentity(NSArray<NSURL *> *urls);
+// Deletes what is kept of every song.
+void SGSingForgetSongs(void);
 // The model is the old one: it runs on the CPU alone, and the download is its update.
 BOOL SGSingModelUpdateAvailable(void);
 // That update downloading (SGSingModelProgress and the rest say how far).

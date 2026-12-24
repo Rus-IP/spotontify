@@ -36,11 +36,6 @@ static NSInteger hex(NSString *text) {
     return [text isEqualToString:@"-1"] ? -1 : (NSInteger)strtol(text.UTF8String, NULL, 16);
 }
 
-static SGModRow *thumbed(SGModRow *row) {
-    row.thumbnail = ^UIImage *(CGSize size) { return SGRMiniatureImage(SGRMiniatureTrackNumbers, size); };
-    return row;
-}
-
 @interface AppDelegate : UIResponder <UIApplicationDelegate>
 @property (nonatomic, strong) UIWindow *window;
 @property (nonatomic, strong) UINavigationController *nav;
@@ -74,9 +69,6 @@ static SGModRow *thumbed(SGModRow *row) {
     many.waitsOn = @"spotifyglass.harness.gate";
     return [[SGModPage alloc] initWithTitle:@"Pictures" intro:SGRestartNote sections:@[
         SGSection(nil, @[row(@"Four looks", @[@"Small", @"Full width", @"Numbers", @"Counts"], &four), gate, many]),
-        // Thumbnails on the other two kinds of row that take one.
-        SGSection(nil, @[thumbed(SGChoiceRow(@"Choice with a drawing", nil, @"spotifyglass.harness.choice", @[@"Small", @"Full width"], 0)),
-                         thumbed(SGMenuRow(@"Menu with a drawing", @[@"Small", @"Full width"], ^NSString *{ return @"Small"; }, ^(NSInteger index) {}))]),
     ] footer:nil];
 }
 
@@ -232,9 +224,8 @@ static SGModRow *thumbed(SGModRow *row) {
                 NSLog(@"[harness] stored %@ = %@", key, [all[key] isKindOfClass:NSNumber.class] && [all[key] integerValue] >= 0 ? [NSString stringWithFormat:@"%06lX", (long)[all[key] integerValue]] : all[key]);
         }
         NSLog(@"[harness] in effect: native #%06lX, redesign #%06lX", (long)SGAccentRGB(), (long)SGRAccentRGB());
-        // What Fonts.x's launch would get: the file registered again, and a font made from its name.
-        NSString *name = SGRegisterCustomFont();
-        NSLog(@"[harness] the launch registers %@, which makes %@", name, name ? [UIFont fontWithName:name size:13] : nil);
+        // What Fonts.x's launch would get.
+        NSLog(@"[harness] the launch finds %@", [SGCustomFontFaces() valueForKey:@"postscriptName"]);
         for (NSInteger section = 0; section < table.numberOfSections; section++) {
             NSMutableArray<NSString *> *rows = [NSMutableArray array];
             for (NSInteger row = 0; row < [table numberOfRowsInSection:section]; row++) {

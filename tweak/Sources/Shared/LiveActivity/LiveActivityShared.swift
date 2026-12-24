@@ -55,6 +55,9 @@ struct SGLyricsAttributes: ActivityAttributes {
         var textSize: Int?
         // The sleep timer pauses at the end of the album or playlist playing.
         var timerEndOfAlbum: Bool?
+        // The sleep timer pauses at the end of the podcast chapter playing; nil when no chapter plays, and the timer
+        // page then offers the album's end instead.
+        var timerEndOfChapter: Bool?
         // The page's options (LiveActivity.h), nil in a state from a build before them, which reads as each
         // one's default. The lyric lines' alignment, SGLiveActivityAlignment's values: 0 left, 1 center.
         var alignment: Int?
@@ -150,11 +153,12 @@ struct SGShortcutError: Error, CustomLocalizedStringResourceConvertible {
     var localizedStringResource: LocalizedStringResource { "\(message)" }
 }
 
-// What Spotify answered `action` with: one of SGLiveActivityActionIntent's actions, like, or sing:MODE.
+// What Spotify answered `action` with: one of SGLiveActivityActionIntent's actions, like, sing:MODE, or
+// dj:ID and a request (VitrineDJ.h). It asks four times a second, `times` in all.
 @MainActor
-private func askSpotify(_ action: String) async throws -> String {
+private func askSpotify(_ action: String, times: Int = 32) async throws -> String {
     // ponytail: 8 s of asking, untimed on a phone; raise it if a launch in the background takes longer.
-    for _ in 0..<32 {
+    for _ in 0..<times {
         let reply = NSMutableDictionary()
         NotificationCenter.default.post(name: SGShortcutNotification, object: action, userInfo: ["reply": reply])
         if let failed = reply["failed"] as? String { throw SGShortcutError(message: failed) }
@@ -167,7 +171,7 @@ private func askSpotify(_ action: String) async throws -> String {
 @available(iOS 16.0, *)
 enum SGSleepTimerLength: String, AppEnum {
     // The raw values are the timer action's, timer:VALUE.
-    case fifteen = "15", thirty = "30", hour = "60", endOfTrack = "track", endOfAlbum = "album", off = "cancel"
+    case fifteen = "15", thirty = "30", hour = "60", endOfTrack = "track", endOfAlbum = "album", endOfChapter = "chapter", off = "cancel"
 
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "Sleep Timer"
     static let caseDisplayRepresentations: [SGSleepTimerLength: DisplayRepresentation] = [
@@ -176,6 +180,7 @@ enum SGSleepTimerLength: String, AppEnum {
         .hour: "1 Hour",
         .endOfTrack: "End of Track",
         .endOfAlbum: "End of Album",
+        .endOfChapter: "End of Chapter",
         .off: "Off",
     ]
 }
@@ -263,6 +268,45 @@ struct SGSingIntent: LiveActivityIntent {
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         .result(dialog: "\(try await askSpotify("sing:\(mode.rawValue)"))")
+    }
+}
+
+// The DJ answers once its music plays, so that the system does not put Spotify to sleep before. It looks for songs first, and a request
+// for more of them.
+@available(iOS 17.0, *)
+struct SGDJIntent: AudioPlaybackIntent {
+    static let title: LocalizedStringResource = "Start Vitrine DJ"
+    static let description = IntentDescription("Plays a set of Vitrine DJ's in Spotify, or another one while it plays.")
+
+    init() {}
+
+    func perform() async throws -> some IntentResult {
+        _ = try await askSpotify("dj:\(UUID().uuidString)", times: 60)
+        return .result()
+    }
+}
+
+@available(iOS 17.0, *)
+struct SGDJRequestIntent: AudioPlaybackIntent {
+    static let title: LocalizedStringResource = "Ask Vitrine DJ"
+    static let description = IntentDescription("Has Vitrine DJ play what you ask for in Spotify: an artist, a song, a mood, a genre or a decade.")
+
+    @Parameter(title: "Request", requestValueDialog: "What do you want to hear?")
+    var request: String
+
+    init() {}
+
+    init(_ request: String) {
+        self.request = request
+    }
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Ask Vitrine DJ for \(\.$request)")
+    }
+
+    func perform() async throws -> some IntentResult {
+        _ = try await askSpotify("dj:\(UUID().uuidString) \(request)", times: 80)
+        return .result()
     }
 }
 

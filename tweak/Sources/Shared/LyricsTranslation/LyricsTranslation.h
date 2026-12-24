@@ -7,8 +7,8 @@
 
 @class SGKaraokeLine, SGModRow, SGModSection;
 
-// Posted on the main thread when the saved translations are deleted or Translate any song changes: the lyrics
-// page syncs its song again and redraws.
+// Posted on the main thread when the saved translations are deleted, an album or playlist was translated or Translate
+// any song changes: the lyrics page syncs its song again and redraws.
 extern NSNotificationName const SGLyricsTranslationsDidChangeNotification;
 
 // On: the translate menu is offered for every song, not only those found in another language.
@@ -65,11 +65,15 @@ void SGLyricsTranslateWithAI(NSString *trackID, NSArray<SGKaraokeLine *> *lines,
                              void (^done)(NSArray<NSString *> *translations, NSString *error));
 // Multiple songs translated in one prompt, keyed by track URI (or ID). Streams live phase ("Thinking…",
 // "Writing") and per-song completions as each song's array closes in the SSE stream. A machine translator takes
-// the songs one after another instead, each to onSong as it is done, and stops at the first that fails. Main queue.
+// the songs one after another instead, each to onSong as it is done. Main queue. Results and an error come together when
+// some songs are missing from the answer. `everyBatch`: the failure is not about these songs (the network, the status, an
+// empty answer), so the next batch would fail too.
 void SGLyricsTranslateBatchWithAI(NSDictionary<NSString *, NSArray<NSString *> *> *songs, NSString *languageTag,
                                   void (^onPhase)(NSString *phase),
                                   void (^onSong)(NSString *trackKey, NSArray<NSString *> *lines),
-                                  void (^done)(NSDictionary<NSString *, NSArray<NSString *> *> *results, NSString *error));
+                                  void (^done)(NSDictionary<NSString *, NSArray<NSString *> *> *results, NSString *error, BOOL everyBatch));
+// The songs of a batch's answer by the key the model gave them, or by their place in a list without usable keys.
+NSDictionary *SGAIBatchSongsIn(NSString *text);
 // Forgets the song's answers kept for the launch, so it is asked again; a nil track forgets every song's.
 void SGLyricsForgetAITranslation(NSString *trackID, NSString *languageTag);
 
@@ -98,6 +102,15 @@ NSArray<SGModRow *> *SGAITranslatorRows(void);
 NSArray<SGModSection *> *SGAIKeySections(BOOL translators);
 SGModRow *SGAITimeoutRow(void);
 
+// The AI providers for anything else that asks one (Vitrine DJ), by id: all but the machine translators. The problem is a
+// sentence for the user while the provider has no key, model or usable server, nil when it can be asked.
+NSArray<NSString *> *SGAIListProviders(void);
+NSString *SGAIProviderName(NSString *tag);
+NSString *SGAIProviderProblem(NSString *tag);
+// `prompt` answered as a list of at most `count` strings, `things` naming what they are ("songs"), or nil and a sentence
+// for the user. Neither the prompt nor the answer is logged. `done` runs on the main queue.
+void SGAIAskForList(NSString *tag, NSString *prompt, NSUInteger count, NSString *things, void (^done)(NSArray<NSString *> *list, NSString *error));
+
 // On the iPhone itself (OnDeviceTranslation.swift): Apple's Translate, with both languages downloaded in the
 // Translate app, and Apple Intelligence's model. Each gives one translation per line ("" for a line with no
 // words), or nil and a message to show, on the main queue.
@@ -122,6 +135,10 @@ SGTranslationSource *SGLyricsSyncSavedTranslation(NSString *track, NSString *lan
 // deleted or the language changed, never while a save is on its way to disk. Main thread; elsewhere it does nothing.
 void SGLyricsSyncSavedTranslationOnce(NSString *track, NSArray<SGKaraokeLine *> *lines);
 SGTranslationSource *SGLyricsSaveTranslation(NSString *track, NSString *language, NSArray<SGKaraokeLine *> *lines, SGTranslationSource *source);
+// Posts SGLyricsTranslationsDidChangeNotification once every save asked so far is on disk, where its observers read.
+void SGLyricsTranslationsSaved(void);
+// Deletes the oldest files of a folder until the rest take at most `most` bytes; gives the bytes left.
+long long SGLyricsKeepNewestFiles(NSURL *directory, long long most);
 BOOL SGLyricsHasSavedTranslation(NSString *track, NSString *language);
 BOOL SGKaraokeInAnotherLanguage(NSArray<SGKaraokeLine *> *lines, NSString *language);
 // Deletes the song's saved translation and the launch's answers for it, then posts SGLyricsTranslationsDidChangeNotification.

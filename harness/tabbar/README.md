@@ -115,8 +115,8 @@ com.apple.Accessibility ReduceMotionEnabled` in the simulator) the bar and the c
 `jam` plays a Jam: a strip under the class name of Spotify's (a SwiftUI hosting view of
 `Jam_AttachmentsImpl.JamHatElement`, 44 pt) over the card, both in a view painted the album color too,
 the bar 44 pt taller, and the strip gone again at 3.5 s. The log then lists the bar's glass panes. The
-card's glass should be the track card's (386x56), the strip's pane 36 pt above it with a 4 pt gap, and
-once the Jam is over the card's glass should still be 386x56 and the strip's pane should have no effect.
+card's glass should be the track card's (386x56, or 48 pt high with the compact bar, a phone's default), the strip's
+pane 36 pt above it with a 4 pt gap, and once the Jam is over the card's glass should still be as high and the strip's pane should have no effect.
 Before the fix the card's glass was the painted view around both, cut to 80 pt, over the strip and
 the top 36 pt of the track. How Spotify really nests the strip is not known; this is one way the spec's description
 allows.
@@ -128,3 +128,14 @@ and the glass bar stood the difference above it, over the now playing bar.
 What it does not cover: Spotify's own chrome, which is Swift with no symbols (the constraints above
 are read from its code, not run), the real now playing bar's content and its page's inset, the tab
 bar hidden by a page, the player's open and close over the bars, and a regular width.
+
+`color` tints the glass (`Redesigned/Navbar/TabBarColor.m`): none, red, red minimized and expanded again, yellow, another
+tab picked, none again. Each step asks UIKit's platter for the glass it draws with and says ok or FAILED: the tint is there
+after every pass, the bar is in the appearance that draws its tabs in the ink the color needs (light on yellow), and both are gone at the end. `show=<number>` keeps one color for a picture and
+`white` puts a light page under the bars. `ink-check.c` runs the choice of black or white over every color on the Mac:
+
+    cc -O2 -I../../tweak/Sources/Redesigned/Navbar ink-check.c -o build/ink-check && build/ink-check
+
+`feel` counts the light tap of Vibrations > Controls (`Shared/Haptics/TabHaptics.m`, `Redesigned/Navbar/NavbarTap.m`) for each
+thing that can happen on the bar and says ok or FAILED: one as another tab opens, as Home is tapped down its list and for a
+tab of the mod's own, none for the same tab at its top, Create's menu, a tab the app opens or the switch off.

@@ -315,8 +315,7 @@ static void lookNow(void) {
     static NSInteger delay;
     static atomic_bool delayPending;
     delay = SGKaraokeDelayMs();
-    [NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification object:nil queue:nil
-                                                usingBlock:^(NSNotification *note) {
+    void (^compare)(NSNotification *) = ^(NSNotification *note) {
         SGPrefsChanged();
         if (atomic_exchange(&delayPending, true)) return;
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -326,7 +325,9 @@ static void lookNow(void) {
             delay = now;
             lookNow();
         });
-    }];
+    };
+    for (NSNotificationName name in @[NSUserDefaultsDidChangeNotification, SGLyricsDelayDidChangeNotification])
+        [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:compare];
     // The large cover's lyrics coming or going: the artist back at once, or the line.
     static int areaToken;
     notify_register_dispatch(kSGRelayLockGestureArea, &areaToken, dispatch_get_main_queue(), ^(int t) {

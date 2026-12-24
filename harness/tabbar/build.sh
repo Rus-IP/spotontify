@@ -5,6 +5,9 @@ SRC=${SRC:-$(cd "$(dirname "$0")/../../tweak/Sources" && pwd)}
 OUT=$(dirname "$0")/build
 rm -rf "$OUT"; mkdir -p "$OUT/gen" "$OUT/TabBarHarness.app"
 
+# The wide card's size rule, run here on the Mac.
+clang -I"$SRC/Redesigned/Navbar" "$(dirname "$0")/wide-card-check.c" -lm -o "$OUT/wide-card-check" && "$OUT/wide-card-check"
+
 for f in Shared/Navigation/Links.x Redesigned/Navbar/TabBar.x Redesigned/Navbar/TabBarMinimize.x Redesigned/NowPlayingBar/NowPlayingBar.x; do
     name=$(basename "$f" .x)
     "$THEOS/bin/logos.pl" -c generator=internal "$SRC/$f" > "$OUT/gen/$name.m"
@@ -19,7 +22,7 @@ xcrun -sdk iphonesimulator clang -target arm64-apple-ios17.0-simulator -fobjc-ar
     "$SRC"/Core/SGLog.m "$SRC"/Core/SGPrefs.m "$SRC"/Core/SGViewTree.m "$SRC"/Core/SGGlass.m "$SRC"/Core/SGLegacyGlass.m "$SRC"/Core/SGGlassTouch.m \
     "$SRC"/Core/SGBackdrop.m "$SRC"/Core/SGFlagForce.m "$SRC"/Core/SGUIMode.m \
     "$SRC"/Redesigned/Kit/SGRTokens.m "$SRC"/Redesigned/Kit/SGRGlass.m "$SRC"/Redesigned/Kit/SGRPass.m "$SRC"/Redesigned/Kit/SGRGlyph.m \
-    "$SRC"/Redesigned/Navbar/NavbarLayout.m "$SRC"/Redesigned/Navbar/TabBarRoom.m "$SRC"/Shared/Navigation/TabIcons.m "$SRC"/Shared/Navigation/StockTabs.m "$SRC"/Settings/SGMarquee.m \
+    "$SRC"/Redesigned/Navbar/NavbarLayout.m "$SRC"/Redesigned/Navbar/TabBarRoom.m "$SRC"/Redesigned/Navbar/TabBarColor.m "$SRC"/Redesigned/Navbar/NavbarTap.m "$SRC"/Shared/Haptics/TabHaptics.m "$SRC"/Shared/Navigation/TabIcons.m "$SRC"/Shared/Navigation/StockTabs.m "$SRC"/Shared/Navigation/BarTabs.m "$SRC"/Shared/Gestures/TapActionStore.m "$SRC"/Shared/Gestures/GestureZones.m "$SRC"/Settings/SGMarquee.m \
     -framework UIKit -framework IOKit -framework QuartzCore -framework CoreGraphics -framework Foundation -framework Symbols \
     -o "$OUT/TabBarHarness.app/TabBarHarness"
 

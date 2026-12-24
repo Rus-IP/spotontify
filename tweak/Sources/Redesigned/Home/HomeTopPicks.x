@@ -75,7 +75,7 @@ BOOL SGRHomeIsTopPicksSection(UICollectionView *list, NSInteger section) {
 static CGFloat targetWidth(void) {
     // On a phone on its side a share of the page is a card taller than the screen.
     if (SGRSidewaysWidth(sg_containerWidth)) return kLargeCard;
-    return MIN(round(sg_containerWidth * kCardShare), kWidestCard);
+    return MAX(kLargeCard, MIN(round(sg_containerWidth * kCardShare), kWidestCard));
 }
 
 // The large shelf's heading goes, and the band it took with it, unless Show Top picks heading keeps both. Its
@@ -118,7 +118,8 @@ static UICollectionViewCompositionalLayoutSectionProvider wrapped(UICollectionVi
         sg_cardWidth = sg_cardGrow = 0;
         NSCollectionLayoutSection *made = provider(section, environment);
         if (sg_enlarging && made && !sg_showHeading) headingAside(made, layout);
-        if (layout && sg_cardGrow > 0) objc_setAssociatedObject(layout, &kGrowKey, @(sg_cardGrow), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        // 0 is an answer too: at the accessibility text sizes Spotify's own cards are as wide, and the cell takes their height.
+        if (layout && sg_cardWidth > 0) objc_setAssociatedObject(layout, &kGrowKey, @(sg_cardGrow), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         sg_enlarging = was;
         sg_cardWidth = wasWidth;
         sg_cardGrow = wasGrow;
@@ -685,15 +686,15 @@ CGFloat SGRHomeCardRadius = 16;
 @property (nonatomic, strong) UIView *surface;
 @property (nonatomic, strong) UIImageView *cover;   // the Kit's, edge to edge at the card's top
 @property (nonatomic, strong) UILabel *lead, *second;
+@property (nonatomic, strong) UIColor *tint;   // the shown cover's color, once it is read
 @property (nonatomic, copy) NSArray<UILabel *> *theirs;   // Spotify's labels made transparent, to bring back
 @property (nonatomic, strong) UIColor *tintColor;
 @end
 @implementation SGRLargeCardParts
 @end
 
-static UILabel *footerLabel(UIFont *font, UIColor *color) {
+static UILabel *footerLabel(UIColor *color) {
     UILabel *label = [UILabel new];
-    label.font = font;
     label.textColor = color;
     label.lineBreakMode = NSLineBreakByTruncatingTail;
     label.userInteractionEnabled = NO;
@@ -765,9 +766,11 @@ static void tintCard(UIView *card, UIImageView *cover) {
     // rather than the card and the page going black between.
     if (!image) return;
     if (objc_getAssociatedObject(card, &kShownKey) == image) {
+        // The page lost its color as the shelf was made large again (dropLarge), the card kept its own.
         if (isFirstCard(card) && parts.tintColor) SGRHomeSetPageTint(parts.tintColor);
         return;
     }
+    parts.tintColor = nil;
     objc_setAssociatedObject(card, &kShownKey, image, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak UIView *weakCard = card;
     SGRHomeTintForCover(image, ^(UIColor *color) {
@@ -811,8 +814,8 @@ static BOOL styleLargeCard(UIView *card) {
         parts.surface = [UIView new];
         parts.surface.userInteractionEnabled = NO;
         parts.surface.backgroundColor = SGRElevated(UIColor.blackColor);
-        parts.lead = footerLabel(SGRFont(UIFontTextStyleBody, UIFontWeightSemibold, UIContentSizeCategoryLarge), SGRPrimary());
-        parts.second = footerLabel(SGRFont(UIFontTextStyleFootnote, UIFontWeightRegular, UIContentSizeCategoryLarge), SGRSecondary());
+        parts.lead = footerLabel(SGRPrimary());
+        parts.second = footerLabel(SGRSecondary());
         // The cover drawn by the Kit, edge to edge at the card's top: Spotify keeps its own 2pt in on every side (9.1.90),
         // and a transform scaling its holder out to the edges was reset by the stack's later pass. Spotify's image view
         // goes transparent and keeps everything else (the button's touches, its accessibility label, the image the tint
@@ -889,7 +892,17 @@ static BOOL styleLargeCard(UIView *card) {
     // lays the cover out after this pass, so its frame is not the one to go by.
     CGFloat footerTop = card.bounds.size.height - kFooter;
     CGFloat x = kFooterInset, width = MAX(0, card.bounds.size.width - x * 2);
-    CGFloat leadHeight = ceil(parts.lead.font.lineHeight), secondHeight = ceil(parts.second.font.lineHeight);
+    // As large as the footer, whose height is fixed, has room for.
+    UIFont *leadFont = SGRFont(UIFontTextStyleBody, UIFontWeightSemibold, UIContentSizeCategoryExtraExtraLarge);
+    UIFont *secondFont = SGRFont(UIFontTextStyleFootnote, UIFontWeightRegular, UIContentSizeCategoryExtraExtraLarge);
+    if (![parts.lead.font isEqual:leadFont]) parts.lead.font = leadFont;
+    if (![parts.second.font isEqual:secondFont]) parts.second.font = secondFont;
+    // With larger text a line alone takes the second one's room too.
+    BOOL larger = UIContentSizeCategoryCompareToCategory(card.traitCollection.preferredContentSizeCategory, UIContentSizeCategoryLarge) == NSOrderedDescending;
+    NSInteger leadLines = second.length || !larger ? 1 : 2;
+    if (parts.lead.numberOfLines != leadLines) parts.lead.numberOfLines = leadLines;
+    CGFloat leadHeight = ceil(leadLines > 1 ? [parts.lead sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)].height : parts.lead.font.lineHeight);
+    CGFloat secondHeight = ceil(parts.second.font.lineHeight);
     CGRect leadFrame = CGRectMake(x, footerTop + kFooterTop, width, leadHeight);
     CGRect secondFrame = CGRectMake(x, CGRectGetMaxY(leadFrame) + kFooterGap, width, secondHeight);
     if (!CGRectEqualToRect(parts.lead.frame, leadFrame)) parts.lead.frame = leadFrame;

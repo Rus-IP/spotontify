@@ -68,6 +68,9 @@ static void scrolled(UIScrollView *scrollView, CGFloat before) {
             sg_other = scrollView;
             return;
         }
+        // A shelf or a short list has no way to go, and would take the count over from the page it is on.
+        UIEdgeInsets inset = scrollView.adjustedContentInset;
+        if (scrollView.contentSize.height + inset.top + inset.bottom - scrollView.bounds.size.height < kSGRMinimizeRange) return;
         sg_page = scrollView;
         sg_track = (SGRMinimizeTrack){offset, currentMinimized};
     }
@@ -121,6 +124,12 @@ static void releaseSquishIfIdle(UIScrollView *scrollView) {
             SGRSetTabBarScrollSquish(0, !SGRReduceMotion());
         }
     });
+}
+
+void SGRExpandInWideWindow(UIView *stockBar) {
+    if (!SGRTabBarMinimized() || stockBar.traitCollection.horizontalSizeClass != UIUserInterfaceSizeClassRegular) return;
+    // A large phone on its side is as wide, and minimized there.
+    if (!SGRSideways(stockBar.window)) SGRSetTabBarMinimized(NO, NO);
 }
 
 @interface SGRScrollPanWatcher : NSObject

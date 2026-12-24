@@ -17,16 +17,14 @@
 // the header in a right to left language. The pills stay in the stack with no alpha rather than hidden,
 // the way the redesign takes any view out of a stack Spotify arranges (Kit/SGRRestyle.h).
 //
-// The title is Spotify's own name for the tab, read off its tab bar item (id=TabBar.Item.Home, 10.txt:3100),
-// so it follows the app's language.
+// The title is Spotify's own name for the tab, read off its tab bar item, so it follows the app's language.
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
+#import "Shared/Navigation/BarTabs.h"
+#import "Shared/Navigation/StockTabs.h"
 #import "Home.h"
 
-// Tries at finding the tab's name before settling for the English one: a miss walks the window.
-static const NSUInteger kTitleTries = 8;
-
-static char kTitleKey, kTabKey, kPillGlassKey, kPillDimKey, kGlassKey, kButtonsKey, kConnectKey, kTintKey, kWatchKey;
+static char kTitleKey, kPillGlassKey, kPillDimKey, kGlassKey, kButtonsKey, kConnectKey, kTintKey, kWatchKey;
 // The title row's pill: a glass capsule around the filter button and the avatar, 44pt tall, as the reference has
 // it; the menu drives Spotify's own filter chips, hidden in the stack, and offers the device picker when Spotify
 // has one (a now playing bar) and the large shelf's Show all while its heading is gone (HomeTopPicks.x). While
@@ -372,21 +370,17 @@ static UIView *childNamed(UIView *host, NSString *marker) {
     return nil;
 }
 
-static NSString *tabName(UIWindow *window) {
-    if (sg_tabName || !window) return sg_tabName ?: @"Home";
-    static NSUInteger tries;
-    if (tries >= kTitleTries) return @"Home";
-    tries++;
-    UIView *item = SGRFindByIdentifier(window, @"TabBar.Item.Home", &kTabKey);
+// "Home" until the bar has its tabs. By the tab's identity: its accessibility identifier is in Spotify's language too.
+static NSString *tabName(void) {
+    if (sg_tabName) return sg_tabName;
+    UIView *item = SGBarTab(@"tab:home");
+    if (!item) return SGBarTabOpen ? SGStockTabTitle(@"tab:home") : @"Home";
     __block NSString *name = nil;
-    if (item) SGFirstView(item, ^BOOL(UIView *v) {
+    SGFirstView(item, ^BOOL(UIView *v) {
         if ([v isKindOfClass:UILabel.class] && ((UILabel *)v).text.length) name = ((UILabel *)v).text;
         return name != nil;
     });
-    if (!name) {
-        if (tries == kTitleTries) SGLog(@"redesign home: the Home tab's name not found, the title stays English");
-        return @"Home";
-    }
+    if (!name) return @"Home";
     sg_tabName = [name copy];
     SGLog(@"redesign home: title \"%@\" from the tab bar", sg_tabName);
     return sg_tabName;
@@ -413,6 +407,7 @@ static __weak UIView *sg_header;
 static __weak UIStackView *sg_stack;
 // The stack's place the header was last laid out for.
 static CGRect sg_stackPlace;
+static CGFloat sg_headerWidth;   // the header's width at that pass
 // Spotify's feed chip can finish its state transition after the menu is
 // dismissed. Remember the selection made *through this menu* so reopening it
 // immediately shows one checked action even while the hidden chip is stale.
@@ -2051,11 +2046,28 @@ static void layoutHeader(UIViewController *page) {
         stack.semanticContentAttribute = UISemanticContentAttributeForceRightToLeft;
         [stack setNeedsLayout];
     }
+    // Spotify keeps the avatar 16pt from the page's edge, by the stack's margin, which on a closed iPhone Duo is under the
+    // clock. Its own margin is kept, and put back when the device opens upright.
+    static char kMarginKey;
+    CGFloat side = SGRSideways(header) ? 0 : SGRSideInsets(header).right;
+    NSNumber *own = objc_getAssociatedObject(stack, &kMarginKey);
+    if (side > 0 && !own) {
+        own = @(stack.directionalLayoutMargins.leading);
+        objc_setAssociatedObject(stack, &kMarginKey, own, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (own) {
+        NSDirectionalEdgeInsets margins = stack.directionalLayoutMargins;
+        if (margins.leading != own.doubleValue + side) {
+            // Leading: the stack runs right to left here (above).
+            margins.leading = own.doubleValue + side;
+            stack.directionalLayoutMargins = margins;
+        }
+    }
     [stack layoutIfNeeded];
     // With the Home look off, the avatar stands alone in the stack and the title ends before it; it rises and fades
     // with the title either way.
     UILabel *title = titleIn(header);
-    NSString *text = tabName(header.window);
+    NSString *text = tabName();
     if (![title.text isEqualToString:text]) {
         title.text = text;
         title.accessibilityLabel = text;
@@ -2074,6 +2086,7 @@ static void layoutHeader(UIViewController *page) {
     CGFloat height = ceil(font.lineHeight);
     CGFloat leading = SGRSideMargin + SGRSideInsets(header).left;
     sg_stackPlace = untransformed(stack);
+    sg_headerWidth = header.bounds.size.width;
     CGRect frame = CGRectMake(leading, round(CGRectGetMidY(sg_stackPlace) - height / 2), MAX(0, trailing - leading), height);
     place(title, frame);
     // At launch the first pass comes with the header 0x0 and the stack above the screen's top: the title and the pill,
@@ -2089,7 +2102,15 @@ static void layoutHeader(UIViewController *page) {
     __weak UIViewController *weakPage = page;
     SGRWatchLayout(title, ^(UIView *laidOut) {
         UIViewController *shown = weakPage;
-        if (shown && sg_stack && laidOut.superview == sg_header && !CGRectEqualToRect(untransformed(sg_stack), sg_stackPlace)) layoutHeader(shown);
+        if (!shown || !sg_stack || laidOut.superview != sg_header) return;
+        if (!CGRectEqualToRect(untransformed(sg_stack), sg_stackPlace)) layoutHeader(shown);
+        // Right to left, the stack gets its new place after the title.
+        else if (sg_header.bounds.size.width != sg_headerWidth) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                UIViewController *still = weakPage;
+                if (still && sg_header.bounds.size.width != sg_headerWidth) layoutHeader(still);
+            });
+        }
     });
     follow(view);
     if (keepTitle()) {
@@ -2248,10 +2269,8 @@ static void refreshWrapped(void) {
 }
 %end
 
-%hook _TtC16Home_EvoPageImpl33EvoLoadableResourceViewController
-- (void)viewDidLayoutSubviews {
-    %orig;
-    UIView *view = ((UIViewController *)self).viewIfLoaded;
+static void feedLaidOut(UIViewController *page) {
+    UIView *view = page.viewIfLoaded;
     if (!sg_pageView || !view.window || ![view isDescendantOfView:sg_pageView]) return;
     if (legacyFridayEvidence()) scheduleHomeReflowForLoadedPage(view);
     else probeFridayContent(sg_pageView);
@@ -2262,6 +2281,22 @@ static void refreshWrapped(void) {
         }
     }
 }
+
+%hook _TtC16Home_EvoPageImpl33EvoLoadableResourceViewController
+- (void)viewDidLayoutSubviews {
+    %orig;
+    feedLaidOut((UIViewController *)self);
+}
+%end
+
+// 9.2.10 has a second class for Home's page, with the same methods.
+%group HomeIA
+%hook _TtC16Home_EvoPageImpl39HomeIAEvoLoadableResourceViewController
+- (void)viewDidLayoutSubviews {
+    %orig;
+    feedLaidOut((UIViewController *)self);
+}
+%end
 %end
 
 %hook _TtC19Home_FunkisPageImpl20FunkisViewController
@@ -2276,11 +2311,17 @@ static void refreshWrapped(void) {
     %orig;
     [((UIViewController *)self).viewIfLoaded setNeedsLayout];
 }
+
+- (void)viewSafeAreaInsetsDidChange {
+    %orig;
+    SGRLayOutAgain(((UIViewController *)self).viewIfLoaded);
+}
 %end
 
 %ctor {
     if (!SGRedesignedUI()) return;
     %init;
+    if (objc_getClass("_TtC16Home_EvoPageImpl39HomeIAEvoLoadableResourceViewController")) %init(HomeIA);
     sg_followsPlayer = followsPlayer();
     if (SGRHomeLook()) {
         [NSNotificationCenter.defaultCenter addObserverForName:SGRPlayingColourDidChangeNotification object:nil queue:nil

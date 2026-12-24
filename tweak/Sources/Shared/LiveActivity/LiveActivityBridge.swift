@@ -299,7 +299,7 @@ public final class SGLiveActivityBridge: NSObject {
     @objc public static func show(view: Int, paused: Bool, line: String, nextLine: String,
                                   titles: [String], artists: [String], uris: [String],
                                   tab: Int, title: String, artist: String, shuffle: Bool, repeatMode: Int,
-                                  timerEnd: Date?, timerEndOfTrack: Bool, timerEndOfAlbum: Bool,
+                                  timerEnd: Date?, timerEndOfTrack: Bool, timerEndOfAlbum: Bool, timerEndOfChapter: NSNumber?,
                                   tint: String?, trackStart: Date?, trackEnd: Date?, pausedAt: NSNumber?, translation: String?,
                                   cover: Data?, textSize: Int, alignment: Int, noLyrics: Bool, withoutLyrics: Int,
                                   colors: Int, accent: String?, progressBar: Bool,
@@ -314,7 +314,7 @@ public final class SGLiveActivityBridge: NSObject {
             tab: SGLyricsAttributes.Tab(rawValue: tab) ?? .controls, title: title, artist: artist,
             shuffle: shuffle, repeatMode: repeatMode, timerEnd: timerEnd, timerEndOfTrack: timerEndOfTrack,
             tint: tint, trackStart: trackStart, trackEnd: trackEnd, pausedAt: pausedAt?.doubleValue,
-            translation: translation, cover: cover, textSize: textSize, timerEndOfAlbum: timerEndOfAlbum,
+            translation: translation, cover: cover, textSize: textSize, timerEndOfAlbum: timerEndOfAlbum, timerEndOfChapter: timerEndOfChapter?.boolValue,
             alignment: alignment, noLyrics: noLyrics, withoutLyrics: withoutLyrics, colors: colors, accent: accent,
             progressBar: progressBar, liked: liked?.boolValue, contextURI: contextURI, contextName: contextName,
             locked: locked == 0 ? nil : locked)

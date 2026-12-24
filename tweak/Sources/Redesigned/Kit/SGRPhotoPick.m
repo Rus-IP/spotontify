@@ -58,10 +58,9 @@ static CGFloat fillSide(NSDictionary *properties, CGSize fill, CGFloat cap) {
 }
 
 // Off the main thread: the picture is read from its file already scaled down (a 48 MP photo decoded whole is about
-// 190 MB), turned upright, and written as `encode` makes it (a JPEG without one) to *written, a file of its own beside
+// 190 MB), turned upright, and written as a JPEG to *written, a file of its own beside
 // `destination`. Nil when it could not be read, encoded or written, or has too many pixels (*alert says so).
-static UIImage *scale(NSURL *picked, NSURL *destination, CGSize fill, CGFloat cap, NSData *(^encode)(UIImage *),
-                      NSURL **written, NSArray<NSString *> **alert) {
+static UIImage *scale(NSURL *picked, NSURL *destination, CGSize fill, CGFloat cap, NSURL **written, NSArray<NSString *> **alert) {
     CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)picked, NULL);
     if (!source) {
         SGLog(@"redesign: photo not read");
@@ -88,7 +87,7 @@ static UIImage *scale(NSURL *picked, NSURL *destination, CGSize fill, CGFloat ca
     }
     UIImage *image = [UIImage imageWithCGImage:scaled];
     CGImageRelease(scaled);
-    NSData *data = encode ? encode(image) : UIImageJPEGRepresentation(image, 0.85);
+    NSData *data = UIImageJPEGRepresentation(image, 0.85);
     if (!data) {
         SGLog(@"redesign: photo not encoded");
         return nil;
@@ -98,7 +97,7 @@ static UIImage *scale(NSURL *picked, NSURL *destination, CGSize fill, CGFloat ca
     NSError *failure = nil;
     if (![NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:&failure]
         || ![data writeToURL:url options:0 error:&failure]) {
-        SGLog(@"redesign: photo not stored: %@", failure.localizedDescription);
+        SGLog(@"redesign: photo not stored: %@", SGErrorCode(failure));
         return nil;
     }
     *written = url;
@@ -130,7 +129,7 @@ static UIImage *exportClip(NSURL *picked, NSURL *still, CGFloat longSide, NSURL 
     }];
     dispatch_semaphore_wait(generated, DISPATCH_TIME_FOREVER);
     if (!frame) {
-        SGLog(@"redesign: video frame not read: %@", frameFailure.localizedDescription);
+        SGLog(@"redesign: video frame not read: %@", SGErrorCode(frameFailure));
         return nil;
     }
     UIImage *image = [UIImage imageWithCGImage:frame];
@@ -142,7 +141,7 @@ static UIImage *exportClip(NSURL *picked, NSURL *still, CGFloat longSide, NSURL 
     NSURL *picture = [folder URLByAppendingPathComponent:[name stringByAppendingPathExtension:@"part"]];
     NSError *failure = nil;
     if (![files createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:&failure]) {
-        SGLog(@"redesign: video not stored: %@", failure.localizedDescription);
+        SGLog(@"redesign: video not stored: %@", SGErrorCode(failure));
         return nil;
     }
     // A 4K ProRes minute is several GB, and the header shows it small; the export also takes any container. The audio
@@ -154,13 +153,13 @@ static UIImage *exportClip(NSURL *picked, NSURL *still, CGFloat longSide, NSURL 
     [session exportAsynchronouslyWithCompletionHandler:^{ dispatch_semaphore_signal(exported); }];
     if (session) dispatch_semaphore_wait(exported, DISPATCH_TIME_FOREVER);
     if (session.status != AVAssetExportSessionStatusCompleted) {
-        SGLog(@"redesign: video not exported: %@", session ? session.error.localizedDescription : @"no export session for it");
+        SGLog(@"redesign: video not exported: %@", session ? [NSString stringWithFormat:@"%@ %ld", session.error.domain, (long)session.error.code] : @"no export session for it");
         [files removeItemAtURL:movie error:nil];
         *alert = @[@"Video not kept", @"This video could not be converted."];
         return nil;
     }
     if (![UIImageJPEGRepresentation(image, 0.85) writeToURL:picture options:0 error:&failure]) {
-        SGLog(@"redesign: video frame not stored: %@", failure.localizedDescription);
+        SGLog(@"redesign: video frame not stored: %@", SGErrorCode(failure));
         [files removeItemAtURL:movie error:nil];
         return nil;
     }
@@ -187,7 +186,6 @@ static void showAlert(NSString *title, NSString *message) {
 @property (nonatomic) CGSize fill;
 @property (nonatomic) CGFloat longSide;
 @property (nonatomic) BOOL video;
-@property (nonatomic, copy) NSData *(^encode)(UIImage *image);
 @property (nonatomic, copy) void (^done)(UIImage *image, NSURL *clip);
 @end
 
@@ -201,14 +199,13 @@ static void showAlert(NSString *title, NSString *message) {
     CGSize fill = self.fill;
     CGFloat longSide = self.longSide;
     BOOL video = self.video;
-    NSData *(^encode)(UIImage *) = self.encode;
     void (^done)(UIImage *, NSURL *) = self.done;
     NSUInteger pick;
     @synchronized(SGRPhotoPicker.class) { pick = bump(destination); }
     // The file is there only inside the handler, which runs off the main thread, so the export finishes in it.
     [provider loadFileRepresentationForTypeIdentifier:(video ? UTTypeMovie : UTTypeImage).identifier completionHandler:^(NSURL *file, NSError *error) {
         if (!file) {
-            SGLog(@"redesign: photo not read: %@", error.localizedDescription);
+            SGLog(@"redesign: photo not read: %@ %ld", error.domain, (long)error.code);
             return;
         }
         // Scaled, encoded, exported and written before the lock, which covers only the count and the file swap, so a
@@ -216,7 +213,7 @@ static void showAlert(NSString *title, NSString *message) {
         NSURL *written = nil, *clip = nil;
         NSArray<NSString *> *alert = nil;
         UIImage *image = video ? exportClip(file, destination, longSide, &clip, &written, &alert)
-                               : scale(file, destination, fill, longSide, encode, &written, &alert);
+                               : scale(file, destination, fill, longSide, &written, &alert);
         if (!image) {
             if (alert) dispatch_async(dispatch_get_main_queue(), ^{ showAlert(alert[0], alert[1]); });
             return;
@@ -254,13 +251,13 @@ static void showAlert(NSString *title, NSString *message) {
 
 @end
 
-static void present(NSURL *destination, CGSize fill, CGFloat longSide, BOOL video, NSData *(^encode)(UIImage *),
+static void present(NSURL *destination, CGSize fill, CGFloat longSide, BOOL video,
                     void (^done)(UIImage *image, NSURL *clip)) {
     // The previous controller (e.g. a menu) may still be going away, and nothing can be presented until it has.
     id<UIViewControllerTransitionCoordinator> leaving = SGTopController().isBeingDismissed ? SGTopController().transitionCoordinator : nil;
     if (leaving) {
         [leaving animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
-            present(destination, fill, longSide, video, encode, done);
+            present(destination, fill, longSide, video, done);
         }];
         return;
     }
@@ -274,7 +271,6 @@ static void present(NSURL *destination, CGSize fill, CGFloat longSide, BOOL vide
     delegate.fill = fill;
     delegate.longSide = longSide;
     delegate.video = video;
-    delegate.encode = encode;
     delegate.done = done;
     picker.delegate = delegate;
     SGPresentDark(picker);
@@ -282,20 +278,16 @@ static void present(NSURL *destination, CGSize fill, CGFloat longSide, BOOL vide
 }
 
 void SGRPickPhotoToFill(NSURL *destination, CGSize fill, CGFloat longSide, void (^done)(UIImage *image)) {
-    present(destination, fill, longSide, NO, nil, ^(UIImage *image, NSURL *clip) { done(image); });
+    present(destination, fill, longSide, NO, ^(UIImage *image, NSURL *clip) { done(image); });
 }
 
 // A square of `longSide` is filled by the picture at `longSide`, whatever its shape.
-void SGRPickPhotoAs(NSURL *destination, CGFloat longSide, NSData *(^encode)(UIImage *scaled), void (^done)(UIImage *image)) {
-    present(destination, CGSizeMake(longSide, longSide), longSide, NO, encode, ^(UIImage *image, NSURL *clip) { done(image); });
-}
-
 void SGRPickPhoto(NSURL *destination, CGFloat longSide, void (^done)(UIImage *image)) {
-    SGRPickPhotoAs(destination, longSide, nil, done);
+    present(destination, CGSizeMake(longSide, longSide), longSide, NO, ^(UIImage *image, NSURL *clip) { done(image); });
 }
 
 void SGRPickVideo(NSURL *destination, CGFloat longSide, void (^done)(UIImage *still, NSURL *clip)) {
-    present(destination, CGSizeMake(longSide, longSide), longSide, YES, nil, done);
+    present(destination, CGSizeMake(longSide, longSide), longSide, YES, done);
 }
 
 // A removal drops a pick of the same destination that has not been swapped in yet, so it cannot bring the picture back.
@@ -307,7 +299,7 @@ void SGRRemovePhoto(NSURL *destination) {
         removed = [NSFileManager.defaultManager removeItemAtURL:destination error:&failure];
         removeClips(destination);
     }
-    if (!removed) SGLog(@"redesign: photo not removed: %@", failure.localizedDescription);
+    if (!removed) SGLog(@"redesign: photo not removed: %@", SGErrorCode(failure));
 }
 
 NSString *SGRPlainID(NSString *identifier) {

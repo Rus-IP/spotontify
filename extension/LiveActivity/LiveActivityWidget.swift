@@ -30,6 +30,12 @@ private extension EnvironmentValues {
 private typealias State = SGLyricsAttributes.ContentState
 private typealias Tab = SGLyricsAttributes.Tab
 
+private extension State {
+    // Whether a line is being sung. The tweak sends a note before the first line and in a break (LiveActivity.x), and
+    // nothing for a track without timed lyrics.
+    var hasLine: Bool { !line.isEmpty && line != "♪" }
+}
+
 @main
 struct SGLiveActivityBundle: WidgetBundle {
     var body: some Widget {
@@ -37,6 +43,7 @@ struct SGLiveActivityBundle: WidgetBundle {
         if #available(iOS 18.0, *) {
             SGLyricsWatchLiveActivity()
             SGLikeControl()
+            SGDJControl()
             SGSingControl()
             SGSleepTimerControl()
         }
@@ -243,7 +250,7 @@ private struct SmallView: View {
     let state: State
 
     private var lines: (String, String) {
-        if state.view == .lyrics, !state.line.isEmpty {
+        if state.view == .lyrics, state.hasLine {
             return (state.line, state.translation.flatMap { $0.isEmpty ? nil : $0 } ?? state.nextLine)
         }
         return (state.title, state.artist)
@@ -421,14 +428,12 @@ private struct LyricsView: View {
     var body: some View {
         // No line being sung (before the first, in a break, without lyrics): the track holds the place, and on a
         // track with no timed lyrics under Without lyrics' Note, at its own size over a line saying so.
-        if state.line.isEmpty || state.line == "♪" {
-            if state.noLyrics == true, (state.withoutLyrics ?? 0) == 0 {
-                note
-            } else {
-                track
-            }
-        } else {
+        if state.hasLine {
             line
+        } else if state.noLyrics == true, (state.withoutLyrics ?? 0) == 0 {
+            note
+        } else {
+            track
         }
     }
 
@@ -762,6 +767,8 @@ private struct Summary: View {
                     Text("Music stops at the end of this track")
                 } else if state.timerEndOfAlbum == true {
                     Text("Music stops at the end of this album")
+                } else if state.timerEndOfChapter == true {
+                    Text("Music stops at the end of this chapter")
                 } else {
                     Text("No sleep timer")
                 }
@@ -972,7 +979,7 @@ private struct TimerPage: View {
 
     var body: some View {
         Group {
-            if (state.timerEnd.map { $0 > Date() } ?? false) || state.timerEndOfTrack || state.timerEndOfAlbum == true {
+            if (state.timerEnd.map { $0 > Date() } ?? false) || state.timerEndOfTrack || state.timerEndOfAlbum == true || state.timerEndOfChapter == true {
                 HStack(alignment: .center, spacing: 12) {
                     VStack(alignment: .leading, spacing: 0) {
                         Text("Music stops")
@@ -983,7 +990,7 @@ private struct TimerPage: View {
                                 .font(.system(size: 34, weight: .bold).monospacedDigit())
                                 .foregroundStyle(accent)
                         } else {
-                            Text(state.timerEndOfAlbum == true ? "End of album" : "End of track")
+                            Text(state.timerEndOfChapter == true ? "End of chapter" : (state.timerEndOfAlbum == true ? "End of album" : "End of track"))
                                 .font(.title2.weight(.bold))
                                 .foregroundStyle(accent)
                         }
@@ -1003,7 +1010,11 @@ private struct TimerPage: View {
                     ChipButton(action: "timer:30", symbol: "moon", label: "30m", spoken: "30 minutes")
                     ChipButton(action: "timer:60", symbol: "moon", label: "1h", spoken: "1 hour")
                     ChipButton(action: "timer:track", symbol: "music.note", label: "Track", spoken: "End of track")
-                    ChipButton(action: "timer:album", symbol: "square.stack", label: "Album", spoken: "End of album")
+                    if state.timerEndOfChapter != nil {
+                        ChipButton(action: "timer:chapter", symbol: "list.bullet", label: "Chapter", spoken: "End of chapter")
+                    } else {
+                        ChipButton(action: "timer:album", symbol: "square.stack", label: "Album", spoken: "End of album")
+                    }
                 }
             }
         }

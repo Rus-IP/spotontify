@@ -4,6 +4,7 @@
 #import <CoreMotion/CoreMotion.h>
 #import <objc/runtime.h>
 #import "Core/SGCore.h"
+#import "Shared/ModelDownload/SGModelStore.h"
 #import "Shared/Sing/Sing.h"
 
 #pragma mark - Sing
@@ -38,6 +39,7 @@ void SGSetSingLevel(float level) {
 }
 void SGSetSingIgnoresHeat(BOOL ignores) {}
 void SGSingPartChanged(void) {}
+void SGSingForgetSongs(void) {}
 BOOL SGKaraokeRuns(void) { return YES; }
 void SGKaraokeReaderWillChange(void) {}
 BOOL SGSingRuns(void) { return SGSingOn() || SGStageOn(); }
@@ -55,7 +57,7 @@ void SGStageShown(BOOL shown) { NSLog(@"[harness] the page is %@", shown ? @"sho
 BOOL SGStageSounds(void) { return SGStageCurrentState() == SGSingStateSinging; }
 NSString *SGStageStatusText(void) { return SGStageOn() ? @"As recorded" : @"Off"; }
 NSString *SGStageStatusDetail(void) { return nil; }
-BOOL SGStagePartsApart(void) { return SGSingChosenModel() == SGSingModelStems; }
+BOOL SGStagePartsApart(void) { return SGSingChosenModel() == SGSingModelStems || SGSingChosenModel() == SGSingModelCombined; }
 // Sing.x's stored sound, with its defaults and ranges; no engine to hand it to.
 static double storedNumber(NSString *key, double fallback, double low, double high) {
     id value = [NSUserDefaults.standardUserDefaults objectForKey:key];
@@ -126,6 +128,42 @@ BOOL SGSingReadLevels(float *vocals, float *rest, int count) {
     return YES;
 }
 void SGSingComputeUnitsChanged(void) {}
+// The store the page's card reads: nothing is downloaded, and the launch line says what it answers.
+@interface FakeStore : SGModelStore
+@end
+@implementation FakeStore
+- (SGModelState)state { return sg_singState == SGSingStateDownloading ? SGModelDownloading : sg_singState == SGSingStateNoModel || SGSingModelUpdateAvailable() ? SGModelMissing : SGModelReady; }
+- (BOOL)downloading { return self.state == SGModelDownloading; }
+- (double)progress { return 0.42; }
+- (BOOL)waiting { return sg_waiting; }
+- (BOOL)checking { return sg_checking; }
+- (BOOL)overCellular { return NO; }
+- (long long)pausedBytes { return SGSingModelPausedBytes(); }
+- (NSString *)error { return sg_failed ? @"The request timed out." : nil; }
+- (NSString *)sizeText { return @[@"210.4 MB", @"30.8 MB", @"21.9 MB", @"232.3 MB"][self.chosen]; }
+// `-partly 1` on the launch line: Combined with Best quality there and Instruments not.
+- (NSArray<NSNumber *> *)missing {
+    if (self.state != SGModelMissing) return @[];
+    if (self.chosen != SGSingModelCombined) return @[@(self.chosen)];
+    return [NSUserDefaults.standardUserDefaults boolForKey:@"partly"] ? @[@(SGSingModelStems)] : @[@(SGSingModelFull), @(SGSingModelStems)];
+}
+- (NSString *)downloadText { return self.chosen == SGSingModelCombined && self.missing.count == 1 ? @"21.9 MB" : self.sizeText; }
+- (long long)otherBytes { return sg_otherBytes; }
+- (void)download {}
+- (void)downloadOverCellular {}
+- (void)cancel {}
+- (void)remove {}
+- (void)removeOthers {}
+@end
+SGModelStore *SGSingModels(void) {
+    static FakeStore *store;
+    if (!store) {
+        static const SGModelFiles none[4];
+        store = [[FakeStore alloc] initWithModels:none count:4 repo:@"" folder:@"Harness" key:SGKeySingModel];
+        store.notification = SGSingChangedNotification;
+    }
+    return store;
+}
 SGSingModelState SGSingModelCurrentState(void) {
     return sg_singState == SGSingStateDownloading ? SGSingModelDownloading : sg_singState == SGSingStateNoModel ? SGSingModelMissing : SGSingModelReady;
 }
@@ -136,7 +174,7 @@ BOOL SGSingModelOverCellular(void) { return NO; }
 void SGSingDownloadModelOverCellular(void) {}
 long long SGSingModelPausedBytes(void) { return SGSingModelCurrentState() == SGSingModelMissing ? sg_pausedBytes : 0; }
 NSString *SGSingModelError(void) { return sg_failed ? @"The request timed out." : nil; }
-NSString *SGSingModelSizeText(void) { return SGSingModelSizeTextOf(SGSingChosenModel()); }
+NSString *SGSingModelSizeText(void) { return SGSingModels().sizeText; }
 // `-update 1` on the launch line: the old model in place, its update not downloaded.
 BOOL SGSingModelUpdateAvailable(void) { return SGSingModelCurrentState() == SGSingModelReady && [NSUserDefaults.standardUserDefaults boolForKey:@"update"]; }
 BOOL SGSingModelUpdateDownloading(void) { return NO; }
@@ -145,8 +183,7 @@ void SGSingDownloadModel(void) {}
 void SGSingCancelModelDownload(void) {}
 void SGSingDeleteModel(void) {}
 SGSingModelKind SGSingChosenModel(void) { return [NSUserDefaults.standardUserDefaults integerForKey:SGKeySingModel]; }
-void SGSetSingChosenModel(SGSingModelKind kind) { [NSUserDefaults.standardUserDefaults setInteger:kind forKey:SGKeySingModel]; }
-NSString *SGSingModelSizeTextOf(SGSingModelKind kind) { return @[@"210.4 MB", @"30.8 MB", @"21.9 MB"][kind]; }
+void SGSetSingChosenModel(SGSingModelKind kind) { SGSingModels().chosen = kind; }
 float SGSingInstrument(NSString *key) { NSNumber *stored = [NSUserDefaults.standardUserDefaults objectForKey:key]; return stored ? stored.floatValue : 1; }
 void SGSetSingInstrument(NSString *key, float level) { [NSUserDefaults.standardUserDefaults setFloat:level forKey:key]; }
 long long SGSingOtherModelsBytes(void) { return sg_otherBytes; }

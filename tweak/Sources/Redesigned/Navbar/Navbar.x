@@ -21,7 +21,9 @@
 #import "Core/SGCore.h"
 #import "Diagnostics/SGPageLoad.h"
 #import "Navbar.h"
+#import "Shared/Navigation/BarTabs.h"
 #import "Shared/Navigation/Links.h"
+#import "Shared/Navigation/StartPage.h"
 #import "Shared/Navigation/StockTabs.h"
 #import "Shared/Navigation/TabIcons.h"
 #import "Redesigned/Library/Library.h"
@@ -123,6 +125,7 @@ static UIView *iconView(NSDictionary *entry) {
 @property (nonatomic, copy) NSString *uri;
 - (instancetype)initWithEntry:(NSDictionary *)entry;
 - (void)applyEntry:(NSDictionary *)entry;
+- (void)open;
 @end
 
 @implementation SGRTabItemView {
@@ -214,6 +217,15 @@ static UIView *iconView(NSDictionary *entry) {
 
 @end
 
+void SGRNavbarOpenEntry(NSDictionary *entry) {
+    static NSMutableDictionary<NSString *, SGRTabItemView *> *items;
+    if (!items) items = [NSMutableDictionary dictionary];
+    NSString *ident = entry[SGRNavbarID];
+    if (items[ident]) [items[ident] applyEntry:entry];
+    else items[ident] = [[SGRTabItemView alloc] initWithEntry:entry];
+    [items[ident] open];
+}
+
 #pragma mark - composition
 
 // Spotify's items are told apart by the label under the icon, looked up in Spotify's strings so that it is the same
@@ -267,6 +279,7 @@ void SGRComposeTabBar(UIView *tabBar) {
         NSString *ident = stockID(item);
         if (stockViews[ident]) continue;
         stockViews[ident] = item;
+        SGBarTabPlaced(ident, item);
         measureItem(item);
         if (!sg_stockOrder) sg_stockOrder = [NSMutableArray array];
         if (![sg_stockOrder containsObject:ident]) [sg_stockOrder addObject:ident];
@@ -382,6 +395,8 @@ void SGRComposeTabBar(UIView *tabBar) {
     for (UIView *item in order) {
         objc_setAssociatedObject(item, &kApartKey, apartCount && [apartSet containsObject:item] ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    [custom enumerateKeysAndObjectsUsingBlock:^(NSString *ident, SGRTabItemView *item, BOOL *stop) { SGBarTabPlaced(ident, item); }];
+    if (SGStartPagePending) SGStartPageTabsPlaced();
     sg_row = stack;
     if (![order isEqualToArray:objc_getAssociatedObject(stack, &kOrderKey)] || apartCount != sg_apartCount) {
         sg_apartCount = apartCount;
@@ -479,6 +494,10 @@ UIView *SGRNavbarLitTab(void) {
     return CACurrentMediaTime() - sg_tappedAt < kTabPush ? sg_tappedTab : nil;
 }
 
+void SGRNavbarForgetTap(void) {
+    sg_tappedTab = nil;
+}
+
 void SGRNavbarForgetTab(void) {
     sg_tappedTab = sg_pageTab = nil;
     sg_tabPage = nil;
@@ -543,6 +562,7 @@ BOOL SGRTabIsApart(UIView *item) {
 
 void SGRRefreshTabBar(void) {
     [sg_navbarRoot setNeedsLayout];
+    SGRRefreshSystemTabBar();
 }
 
 // What the row settled on, logged whenever it changes: `make log` then says whether the items fit,

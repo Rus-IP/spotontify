@@ -1,6 +1,7 @@
 // What the harness does not compile: the accent hook (SGRAccent.x) and the repaint hook (SGRRepaint.x).
 #import <UIKit/UIKit.h>
 UIColor *SGRAccentColor(void) { return nil; }
+BOOL SGRAccentSwap(CGFloat *r, CGFloat *g, CGFloat *b) { return NO; }
 __weak UIView *sgr_nowPlayingRoot = nil;
 NSHashTable<UIView *> *sgr_nowPlayingPainted = nil;
 __weak UIView *sgr_lyricsCardRoot = nil;
@@ -33,3 +34,6 @@ void SGRHoldClear(UIView *view) {}
 void SGRLibraryWash(UIView *page, UIView *header) {}
 void SGRWatchLibraryCreateMenu(UIView *source) {}
 void SGRWatchLegacyLibraryCreateDropdown(UIView *source) {}
+
+// Theme/LookPages.x: the Standard app look, which leaves the header as it is.
+void SGRLookDressHeader(UIView *header) {}

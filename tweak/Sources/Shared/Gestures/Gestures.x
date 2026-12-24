@@ -55,8 +55,8 @@ static void performOnPlayer(SGGestureAction action, id<SPTPlayer> player, SPTPla
         case SGGestureRepeat:
             // Off, then the playlist or album, then the track, then off again, the way Spotify's button goes.
             if (state.options.repeatingTrack) {
-                [player setRepeatingTrack:NO];
                 [player setRepeatingContext:NO];
+                [player setRepeatingTrack:NO];
             } else if (state.options.repeatingContext) {
                 [player setRepeatingTrack:YES];
             } else {
@@ -68,10 +68,10 @@ static void performOnPlayer(SGGestureAction action, id<SPTPlayer> player, SPTPla
     }
 }
 
-static void perform(SGGestureAction action) {
+void SGGesturePerform(SGGestureAction action, BOOL tell) {
     // Needs no player, and is answered only when something was liked: an episode or an ad gets nothing.
     if (action == SGGestureLike) {
-        if (SGLikePlayingTrack() && sg_observer) sg_observer(action);
+        if (SGLikePlayingTrack() && tell && sg_observer) sg_observer(action);
         return;
     }
     SPTNowPlayingPlaybackControllerImplementation *player = sg_player;
@@ -87,7 +87,7 @@ static void perform(SGGestureAction action) {
         SGLog(@"gestures: %@ not sent, Spotify refuses it here", action == SGGestureShuffle ? @"shuffle" : @"repeat");
         return;
     }
-    if (action != SGGestureNothing && sg_observer) sg_observer(action);
+    if (action != SGGestureNothing && tell && sg_observer) sg_observer(action);
     if (!player) {
         performOnPlayer(action, core, state);
         return;
@@ -149,7 +149,7 @@ static void perform(SGGestureAction action) {
     NSInteger cell = SGGestureCellAt(point, visible.size);
     NSArray<NSNumber *> *zones = SGGestureZones();
     if (cell < 0 || cell >= (NSInteger)zones.count) return;
-    perform((SGGestureAction)zones[(NSUInteger)cell].integerValue);
+    SGGesturePerform((SGGestureAction)zones[(NSUInteger)cell].integerValue, YES);
 }
 
 @end

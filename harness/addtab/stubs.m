@@ -3,12 +3,15 @@
 // reads off Spotify's bar, which are drawn here the way the stand-in Encore views draw them (main.m).
 #import <UIKit/UIKit.h>
 #import "Redesigned/Navbar/Navbar.h"
+#import "Shared/Gestures/TapActions.h"
 #import "Shared/Navigation/TabIcons.h"
+#import "Shared/VitrineDJ/VitrineDJ.h"
 #import "Redesigned/Kit/SGRTokens.h"
 #import "Redesigned/Kit/SGRGlass.h"
 #import "Redesigned/NowPlayingBar/NowPlayingBar.h"
 
 void SGOpenModSettings(UIView *source) {}
+BOOL SGRSystemTabBarOn(void) { return NO; }   // only an iPhone Duo has that bar
 void SGRRefreshTabBar(void) {}
 void SGRShrinkTabTitles(UIView *bar) {
     for (UIView *sub in bar.subviews) {
@@ -43,3 +46,14 @@ void SGRNowPlayingBarFollowTabBar(void) {}
 
 // TabBarLegacy.x, the bar below iOS 26 with Legacy Liquid Glass: the editor the harness shows is the one main has.
 BOOL SGRLegacyTabBarOn(void) { return NO; }
+
+#pragma mark - what the Double tap and hold page asks of the tweak
+
+BOOL SGVitrineDJOn(void) { return YES; }
+void SGTapActionsChanged(void) {}
+void SGTapPerform(NSString *place, SGTapKind kind) {}
+
+// The glass color row (Kit/SGRAccentSwatches.m, Navbar/TabBarColor.m): the accent's value, and the Standard app look.
+NSInteger SGRAccentRGB(void) { return 0x1ED760; }
+@class SGRLook;
+SGRLook *SGRLookNow(void) { return nil; }

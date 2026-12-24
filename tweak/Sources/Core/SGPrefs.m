@@ -40,6 +40,12 @@ static id stored(NSString *key) {
     return value;
 }
 
+// The stored switch or choice. A list or a dictionary there, from a settings file made by hand, counts as unset.
+static id storedScalar(NSString *key) {
+    id value = stored(key);
+    return [value isKindOfClass:NSNumber.class] || [value isKindOfClass:NSString.class] ? value : nil;
+}
+
 void SGPrefsWriteUnmemoized(void (^write)(void)) {
     BOOL was = writingUnmemoized;
     writingUnmemoized = YES;
@@ -48,9 +54,9 @@ void SGPrefsWriteUnmemoized(void (^write)(void)) {
 }
 
 BOOL SGFlag(NSString *key, BOOL fallback) {
-    id value = stored(key);
+    id value = storedScalar(key);
     if (value) return [value boolValue];
-    return fallback && ![stored(SGKeyStock) boolValue];
+    return fallback && ![storedScalar(SGKeyStock) boolValue];
 }
 
 BOOL SGEnabled(NSString *key) {
@@ -62,14 +68,14 @@ BOOL SGHidden(NSString *key) {
 }
 
 void SGSetEnabled(NSString *key, BOOL on) {
-    id current = stored(key);
+    id current = storedScalar(key);
     if (current && [current boolValue] == on) return;
     [NSUserDefaults.standardUserDefaults setBool:on forKey:key];
     SGPrefsChanged();
 }
 
 NSInteger SGInt(NSString *key, NSInteger fallback) {
-    id value = stored(key);
+    id value = storedScalar(key);
     return value ? [value integerValue] : fallback;
 }
 
@@ -85,16 +91,42 @@ NSArray *SGArray(NSString *key) {
 }
 
 void SGSetInt(NSString *key, NSInteger value) {
-    id current = stored(key);
+    id current = storedScalar(key);
     if (current && [current integerValue] == value) return;
     [NSUserDefaults.standardUserDefaults setInteger:value forKey:key];
     SGPrefsChanged();
 }
 
+static NSUInteger keptIndex(NSArray *list, NSString *identifier) {
+    return [list indexOfObjectPassingTest:^BOOL(id entry, NSUInteger i, BOOL *stop) {
+        return [entry isKindOfClass:NSDictionary.class] && [entry[@"id"] isEqual:identifier];
+    }];
+}
+
+NSDictionary *SGKeptFor(NSString *key, NSString *identifier) {
+    NSArray *list = [NSUserDefaults.standardUserDefaults arrayForKey:key];
+    NSUInteger index = keptIndex(list, identifier);
+    return list && index != NSNotFound ? list[index] : nil;
+}
+
+void SGKeepFor(NSString *key, NSString *identifier, NSDictionary *entry, NSUInteger limit) {
+    NSMutableArray *list = [NSMutableArray arrayWithArray:[NSUserDefaults.standardUserDefaults arrayForKey:key]];
+    NSUInteger index = keptIndex(list, identifier);
+    if (index != NSNotFound) [list removeObjectAtIndex:index];
+    if (entry) {
+        NSMutableDictionary *named = [entry mutableCopy];
+        named[@"id"] = identifier;
+        [list addObject:named];
+        if (list.count > limit) [list removeObjectsInRange:NSMakeRange(0, list.count - limit)];
+    }
+    SGPrefsWriteUnmemoized(^{ [NSUserDefaults.standardUserDefaults setObject:list forKey:key]; });
+}
+
 NSString *const SGFlagOverridePrefix = @"spotifyglass.flag.";
 
 id SGFlagOverride(NSString *key) {
-    return [NSUserDefaults.standardUserDefaults objectForKey:[SGFlagOverridePrefix stringByAppendingString:key]];
+    id value = [NSUserDefaults.standardUserDefaults objectForKey:[SGFlagOverridePrefix stringByAppendingString:key]];
+    return [value isKindOfClass:NSNumber.class] || [value isKindOfClass:NSString.class] ? value : nil;
 }
 
 void (^SGRestartMayHaveChanged)(void);
@@ -131,11 +163,16 @@ void SGMigrateKey(NSString *from, NSString *to) {
     [store removeObjectForKey:from];
 }
 
+NSNotificationName const SGWillRestartNotification = @"SGWillRestartNotification";
+
 void SGRestartSpotify(void) {
     // A restart inside the first seconds is not the hang SGUIMode.m looks for.
     [NSUserDefaults.standardUserDefaults removeObjectForKey:SGKeyRedesignStarting];
     [NSUserDefaults.standardUserDefaults synchronize];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ exit(0); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [NSNotificationCenter.defaultCenter postNotificationName:SGWillRestartNotification object:nil];
+        exit(0);
+    });
 }
 
 BOOL SGPrefsKeyIsInstallState(NSString *key) {
@@ -148,12 +185,20 @@ BOOL SGPrefsKeyIsInstallState(NSString *key) {
             @"spotifyglass.adblock.counts", @"spotifyglass.privacy.counts",
             @"spotifyglass.sponsorblock.skipCount", @"spotifyglass.sponsorblock.timeSaved",
             @"spotifyglass.trimSilence.saved",
+            // The order of Your Library's pins, kept to this device as its page says.
+            @"spotifyglass.pinOrder",
+            // Repeat turned off by a sleep timer still waiting.
+            @"spotifyglass.sleepTimer.repeatHeld",
             // Tokens and sessions services handed this install; another install adopting them would share them.
             @"spotifyglass.musixmatch.token", @"spotifyglass.motion.token", @"spotifyglass.driver.token",
-            @"spotifyglass.djqueue.session",
+            @"spotifyglass.djqueue.session", @"spotifyglass.vitrineDJ.memory", @"spotifyglass.vitrineDJ.queues",
+            // The listener's own name: a settings file is made to be handed on.
+            @"spotifyglass.vitrineDJ.name",
             // Which server SponsorBlock's private user id was last set for (the id is in the Keychain), and segments
             // marked and not sent yet.
             @"spotifyglass.sponsorblock.userID", @"spotifyglass.sponsorblock.drafts",
+            // Whether the Home feeds Spotify saved here have their previews.
+            @"spotifyglass.home.savedWithoutPreviews",
             // What the update check last fetched and told, the signing warning, the tour and the other notes this
             // install has shown. The update check's two choices (its notice and betas) are settings and travel.
             @"spotifyglass.update.checked", @"spotifyglass.update.releases", @"spotifyglass.update.told", @"spotifyglass.signing.", @"spotifyglass.onboarding.", @"spotifyglass.whatsnew.seen",
@@ -162,12 +207,16 @@ BOOL SGPrefsKeyIsInstallState(NSString *key) {
             // Spotify's own values kept to be put back, and state that follows what this install played or saw.
             @"spotifyglass.navbar.stock", @"spotifyglass.redesign.navbar.stock", @"spotifyglass.tabNames",
             @"spotifyglass.automix.saved", @"spotifyglass.lossless.savedQuality",
-            @"spotifyglass.liveActivity.startedAt", @"spotifyglass.audioOutputLast", @"spotifyglass.lastTrack",
+            @"spotifyglass.liveActivity.startedAt", @"spotifyglass.audioOutputLast", @"spotifyglass.lastTrack", @"spotifyglass.albumPlaces", @"spotifyglass.episodePause",
             @"spotifyglass.redesign.home.shelvesSeen", @"spotifyglass.settingsSearch.visited",
             @"spotifyglass.bugmark",
+            // The icons learned from Spotify's own menus, as archived images, which no export can hold.
+            @"spotifyglass.redesign.player.menuRows.glyphs",
             // Sing's models on this iPhone: where the Neural Engine copy last loaded from, and a paused download.
             @"spotifyglass.sing.neuralReadyOn", @"spotifyglass.sing.downloadPaused", @"spotifyglass.sing.light.downloadPaused",
             @"spotifyglass.sing.stems.downloadPaused",
+            // The same of the DJ's match files.
+            @"spotifyglass.vitrineDJ.match.500k.downloadPaused", @"spotifyglass.vitrineDJ.match.1m.downloadPaused",
         ];
     });
     for (NSString *prefix in prefixes) {

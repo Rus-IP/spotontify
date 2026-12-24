@@ -85,7 +85,7 @@ static char kRowKey, kDecidedKey;
     BOOL blocked = _blocked;   // what the row says
     if (blocked) SGUnblockSong(uri);
     else SGBlockSong(uri, title, self.song[SGSongArtist]);
-    SGLog(@"song block: %@ %@", uri, blocked ? @"unblocked" : @"blocked");
+    SGLog(@"song block: a song %@", blocked ? @"unblocked" : @"blocked");
     [self.menu dismissViewControllerAnimated:YES completion:nil];
     [SGAlbumQueueNotice showIn:nil title:blocked ? SGL(@"Song unblocked") : SGL(@"Song blocked") detail:title
                         symbol:blocked ? @"checkmark.circle" : @"nosign"];
@@ -115,7 +115,9 @@ static NSDictionary *songOf(UIViewController *menu, UITableView *table) {
     if (!uri) return SGPlayerMenuIsPlayers(menu) ? playing : nil;
     if ([uri isEqualToString:playing[SGArtistURI]]) return playing;
     NSArray<NSString *> *heading = headingOf(menu.view);
-    return @{SGArtistURI: uri, SGArtistName: heading.firstObject ?: uri, SGSongArtist: heading.count > 1 ? heading[1] : @""};
+    // The second line can name the album after the artist.
+    NSString *artist = heading.count > 1 ? [heading[1] componentsSeparatedByString:@" • "].firstObject : @"";
+    return @{SGArtistURI: uri, SGArtistName: heading.firstObject ?: uri, SGSongArtist: artist};
 }
 
 void SGSongBlockInstall(UIViewController *menu) {

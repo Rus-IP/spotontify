@@ -35,6 +35,7 @@
 //              and the ⋯ menu's switch to Fluid and back; the log ends with visualizer checks n of m right
 //              -- PASS or FAIL
 // HARNESS_VOLUME=0 leaves out the volume row the phone has (trees/clean/player/01.txt has none).
+#import "Settings/SGModPage.h"
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
@@ -49,11 +50,14 @@
 #import "Redesigned/Kit/SGRGlyph.h"
 #import "Redesigned/Lyrics/MeaningSheet.h"
 #import "Redesigned/Lyrics/SGRKaraokeView.h"
+#import "Redesigned/NowPlayingBar/NowPlayingBar.h"
 
 void SGRHarnessPlayFrom(NSInteger ms);
+extern BOOL sgr_harnessStyled;   // stubs.m
+extern void (^sgr_harnessPhotoPicked)(void);
 void SGRHarnessSetTrack(NSString *uri, NSString *imageURI, BOOL paused);
 // ../tabbar/touch.m: a finger's touches, through UIKit's own recognizers.
-extern void SGHarnessHold(UIWindow *window, CGPoint point, NSTimeInterval seconds);
+extern void SGHarnessTap(UIWindow *window, CGPoint point);
 
 static NSString *scenario(void) {
     const char *value = getenv("HARNESS_SCENARIO");
@@ -260,6 +264,10 @@ static NSString *colorName(UIImage *image) {
 - (void)handleTap {}
 @end
 
+// What holds the cover's picture, and tells PlayerArtwork.x which view is the cover.
+@interface _TtC22NowPlaying_ElementsKitP33_1D6A1393FEB35D7207F503DA17E7748E14ImageViewProxy : UIView @end
+@implementation _TtC22NowPlaying_ElementsKitP33_1D6A1393FEB35D7207F503DA17E7748E14ImageViewProxy @end
+
 @interface _TtC22Lyrics_NPVContainerKit19LyricsContainerView : UIView @end
 @implementation _TtC22Lyrics_NPVContainerKit19LyricsContainerView @end
 
@@ -289,16 +297,69 @@ static UIView *box(UIView *parent, Class cls, CGRect frame, NSString *identifier
     return view;
 }
 
-static UILabel *marquee(UIView *parent, CGRect frame, NSString *text, CGFloat size, UIColor *color, NSString *identifier) {
-    UIView *clip = box(parent, UIView.class, frame, identifier);
+// Encore's marquee label: a new text is written on its label, in Spotify's type, only when it is asked for its height or
+// laid out, and the label's frame is measured from what is on it then.
+@interface _TtCE14Encore_TextKitO16EncoreFoundation6Encore12MarqueeLabel : UIView
+@property (nonatomic, copy) NSString *text;
+@property (nonatomic) CGFloat size;
+@property (nonatomic) UIColor *color;
+@property (nonatomic) UILabel *label;
+@end
+@implementation _TtCE14Encore_TextKitO16EncoreFoundation6Encore12MarqueeLabel {
+    BOOL _dirty;
+}
+- (void)setText:(NSString *)text {
+    _text = [text copy];
+    _dirty = YES;
+    [self setNeedsLayout];
+}
+- (void)write {
+    if (!_dirty) return;
+    _dirty = NO;
+    NSMutableParagraphStyle *lines = [NSMutableParagraphStyle new];
+    lines.minimumLineHeight = lines.maximumLineHeight = self.size * 1.4;
+    self.label.attributedText = [[NSAttributedString alloc] initWithString:self.text attributes:@{
+        NSFontAttributeName: [UIFont fontWithName:@"Georgia-Bold" size:self.size], NSForegroundColorAttributeName: self.color,
+        NSKernAttributeName: @1, NSParagraphStyleAttributeName: lines }];
+}
+- (CGSize)intrinsicContentSize {
+    [self write];
+    return CGSizeMake(UIViewNoIntrinsicMetric, self.label.intrinsicContentSize.height);
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    [self write];
+    self.label.frame = CGRectMake(0, 0, self.label.intrinsicContentSize.width, self.bounds.size.height);
+}
+@end
+
+// Spotify's TrackInfoContainerView: the title over the badges and the artist, each as high as it asks to be.
+@interface MockTrackInfo : UIView @end
+@implementation MockTrackInfo
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    UIView *title = self.subviews[0], *badges = self.subviews[1], *artist = self.subviews[2];
+    CGFloat first = title.intrinsicContentSize.height, second = artist.intrinsicContentSize.height, width = self.bounds.size.width;
+    CGFloat top = (self.bounds.size.height - first - second) / 2, left = badges.hidden ? 0 : 18;
+    void (^put)(UIView *, CGRect) = ^(UIView *view, CGRect frame) {
+        view.bounds = (CGRect){CGPointZero, frame.size};
+        view.center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
+    };
+    put(title, CGRectMake(0, top, width, first));
+    put(badges, CGRectMake(0, top + first + (second - 12) / 2, 12, 12));
+    put(artist, CGRectMake(left, top + first, width - left, second));
+}
+@end
+
+static void marquee(UIView *parent, NSString *text, CGFloat size, UIColor *color, NSString *identifier) {
+    _TtCE14Encore_TextKitO16EncoreFoundation6Encore12MarqueeLabel *clip = (id)box(parent,
+        _TtCE14Encore_TextKitO16EncoreFoundation6Encore12MarqueeLabel.class, CGRectZero, identifier);
     clip.clipsToBounds = YES;
-    UILabel *inner = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 900, frame.size.height)];
-    inner.text = text;
-    inner.font = [UIFont systemFontOfSize:size weight:UIFontWeightBold];
-    inner.textColor = color;
-    [inner sizeToFit];
-    [clip addSubview:inner];
-    return inner;
+    clip.label = [UILabel new];
+    [clip addSubview:clip.label];
+    clip.size = size;
+    clip.color = color;
+    clip.text = text;
 }
 
 static UIView *glyphButton(UIView *parent, CGRect frame, NSString *symbol, NSString *identifier) {
@@ -448,7 +509,7 @@ static void checkScrubber(SGRPlayerScrubber *bar) {
 
 @implementation SGRHarnessDelegate {
     NSArray<UIViewController *> *_units;
-    NSUInteger _headerDowns;
+    NSUInteger _closes, _mores;
     UIImageView *_cover, *_barCover;
     UIViewController *_bar;
     UICollectionView *_covers;
@@ -480,6 +541,7 @@ static void checkScrubber(SGRPlayerScrubber *bar) {
     CGFloat bottomTop = H - bottomHeight - 61.33;
     CGFloat bandHeight = bottomTop - bandTop;
     CGFloat coverSide = MIN(354, W - 48);
+    if (bandHeight < coverSide) NSLog(@"[harness] a window of %.0fx%.0f has no room for this player: the `cover` and `title` checks need a phone's", W, H);
 
     // NPVScrollViewController: the list the player is the header of.
     UIView *page = box(root.view, UIView.class, root.view.bounds, nil);
@@ -546,17 +608,27 @@ static void checkScrubber(SGRPlayerScrubber *bar) {
 
     UIView *infoView = box(bottom, UIView.class, CGRectMake(0, 0, W, 64), nil);
     UIView *infoRow = box(infoView, UIStackView.class, CGRectMake(12, 8, W - 24, 48), nil);
-    UIView *infoInner = box(infoRow, UIStackView.class, infoRow.bounds, nil);
-    box(infoInner, UIView.class, CGRectMake(0, 24, 0, 0), nil);          // Spotify's own mini cover, unused
-    box(infoInner, UIView.class, CGRectMake(0, 24, 12, 0), nil);         // the spacer after it
+    // Spotify's row: arranged, so a margin at its end moves the add button and narrows the title.
+    UIStackView *infoInner = (UIStackView *)box(infoRow, UIStackView.class, infoRow.bounds, nil);
+    infoInner.alignment = UIStackViewAlignmentCenter;
     CGFloat titleWidth = infoInner.bounds.size.width - 12 - 60;
-    UIView *titleElement = box(infoInner, UIView.class, CGRectMake(12, 2.33, titleWidth, 43.33), nil);
-    UIView *titleContainer = box(titleElement, UIView.class, titleElement.bounds, nil);
-    marquee(titleContainer, CGRectMake(0, 0, titleWidth, 25.33), @"We Are The People - southstar Remix (Extended)", 21,
-            UIColor.whiteColor, @"now-playing-title-label");
-    marquee(titleContainer, CGRectMake(0, 25.33, titleWidth, 18), @"Canon", 13,
-            [UIColor colorWithWhite:1 alpha:0.7], @"now-playing-subtitle-label");
-    glyphButton(infoInner, CGRectMake(infoInner.bounds.size.width - 48, 0, 48, 48), @"star", @"Components.UI.AddToButton");
+    UIView *miniCover = box(infoInner, UIView.class, CGRectZero, nil);   // Spotify's own mini cover, unused
+    UIView *spacer = box(infoInner, UIView.class, CGRectZero, nil);
+    UIView *titleElement = box(infoInner, UIView.class, CGRectMake(12, 0, titleWidth, 48), nil);
+    UIView *titleContainer = box(titleElement, MockTrackInfo.class, titleElement.bounds, nil);
+    titleContainer.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    marquee(titleContainer, @"We Are The People - southstar Remix (Extended)", 24, UIColor.whiteColor, @"now-playing-title-label");
+    UIView *badges = box(titleContainer, UIView.class, CGRectZero, @"harness-badges");
+    badges.backgroundColor = [UIColor colorWithWhite:0.7 alpha:1];
+    badges.hidden = YES;
+    marquee(titleContainer, @"Canon", 16, [UIColor colorWithWhite:1 alpha:0.7], @"now-playing-subtitle-label");
+    UIView *add = glyphButton(infoInner, CGRectMake(0, 0, 48, 48), @"star", @"Components.UI.AddToButton");
+    NSArray<NSArray *> *sizes = @[@[miniCover, @0, @0], @[spacer, @12, @0], @[titleElement, @-1, @48], @[add, @48, @48]];
+    for (NSArray *size in sizes) {
+        [infoInner addArrangedSubview:size[0]];
+        if ([size[1] doubleValue] >= 0) [[size[0] widthAnchor] constraintEqualToConstant:[size[1] doubleValue]].active = YES;
+        [[size[0] heightAnchor] constraintEqualToConstant:[size[2] doubleValue]].active = YES;
+    }
 
     UIView *durationView = box(bottom, UIView.class, CGRectMake(0, 64, W, 40), nil);
     UIView *track = box(durationView, UIView.class, CGRectMake(24, 8, W - 48, 6), nil);
@@ -696,6 +768,8 @@ static void checkScrubber(SGRPlayerScrubber *bar) {
     });
     if ([scenario() isEqualToString:@"artwork"]) [self runArtworkChecks];
     else if ([scenario() isEqualToString:@"look"]) [self runLook];
+    else if ([scenario() isEqualToString:@"title"]) [self runTitleChecks];
+    else if ([scenario() isEqualToString:@"rows"]) [self runRowsChecks];
     else if ([scenario() isEqualToString:@"scroll"]) [self runScrollChecks];
     else if ([scenario() isEqualToString:@"landscape"]) [self runLandscape];
     else if ([scenario() isEqualToString:@"motion"]) [self runMotionChecks];
@@ -704,8 +778,11 @@ static void checkScrubber(SGRPlayerScrubber *bar) {
     else if ([scenario() isEqualToString:@"cover"]) [self runCoverChecks];
     else if ([scenario() isEqualToString:@"immersive"]) [self runImmersiveChecks];
     else if ([scenario() isEqualToString:@"settings"]) [self runSettingsChecks];
+    else if ([scenario() isEqualToString:@"customize"]) [self runCustomizeChecks];
+    else if ([scenario() isEqualToString:@"taps"]) [self runTapChecks];
     else if ([scenario() isEqualToString:@"preview"]) [self runPreviewChecks];
     else if ([scenario() isEqualToString:@"seek"]) [self runSeekChecks];
+    else if ([scenario() isEqualToString:@"styled"]) [self runStyledChecks];
     else if ([scenario() isEqualToString:@"visualiser"]) [self runVisualiserChecks];
     else if ([scenario() isEqualToString:@"header"]) [self runHeaderChecks];
     else if ([scenario() isEqualToString:@"agentbar"]) [self runAgentBarChecks];
@@ -769,7 +846,7 @@ static void after(NSTimeInterval seconds, dispatch_block_t block) {
     // card: nothing plays; the Player page's card shows the last track played, or none.
     if ([scenario() isEqualToString:@"card"]) {
         after(1, ^{
-            UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:SGRPlayerSettingsPage(@[])];
+            UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:SGRPlayerSettingsPage(@[], nil, @[])];
             nav.modalPresentationStyle = UIModalPresentationFullScreen;
             [self.window.rootViewController presentViewController:nav animated:NO completion:nil];
             after(2, ^{
@@ -1251,20 +1328,20 @@ static NSString *termOf(NSURL *url) {
 
     sg_catalogBody = catalogAlbums(@[@[@"Midnights", @"Taylor Swift", @"https://canvas.harness/standard.m3u8"],
                                      @[@"Midnights (3am Edition)", @"Taylor Swift", @"https://canvas.harness/3am.m3u8"]]);
-    after(1, ^{ SGMotionAlbumCover(@"Taylor Swift", @"Midnights (3am Edition)", SGMotionTall, 600, ^(NSURL *file) {}); });
+    after(1, ^{ SGMotionAlbumCover(@"Taylor Swift", @"Midnights (3am Edition)", SGMotionTall, 600, NO, ^(NSURL *file) {}); });
     after(2.5, ^{
         NSString *term = termOf(sg_catalogAsked.firstObject), *master = sg_canvasAsked.firstObject.lastPathComponent;
         [self expect:sg_catalogAsked.count == 1 && [term isEqualToString:@"Taylor Swift Midnights"] step:@"the term"
               detail:[NSString stringWithFormat:@"%lu asked, \"%@\"", (unsigned long)sg_catalogAsked.count, term]];
         [self expect:[master isEqualToString:@"3am.m3u8"] step:@"the album of the same name first" detail:master ?: @"none asked"];
         sg_catalogStatus = 429;
-        SGMotionAlbumCover(@"Artist X", @"Album One", SGMotionTall, 600, ^(NSURL *file) {});
+        SGMotionAlbumCover(@"Artist X", @"Album One", SGMotionTall, 600, NO, ^(NSURL *file) {});
     });
     __block BOOL answered = NO;
     after(4, ^{
         [self expect:sg_catalogAsked.count == 2 step:@"a 429" detail:[NSString stringWithFormat:@"%lu asked", (unsigned long)sg_catalogAsked.count]];
         sg_catalogStatus = 200;
-        SGMotionAlbumCover(@"Artist X", @"Album Two", SGMotionTall, 600, ^(NSURL *file) { answered = !file; });
+        SGMotionAlbumCover(@"Artist X", @"Album Two", SGMotionTall, 600, NO, ^(NSURL *file) { answered = !file; });
     });
     after(5, ^{
         [self expect:sg_catalogAsked.count == 2 && answered step:@"paused after it"
@@ -1283,56 +1360,124 @@ static UIView *firstOfClass(UIView *root, NSString *name) {
     return nil;
 }
 
-// The Player page over the player, its card checked for each background the segmented control picks.
+// The cards of the page's first row, Background; the Player style row has a strip of its own.
+static UIScrollView *backgroundStrip(UITableView *table) {
+    return (UIScrollView *)firstOfClass([table cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]], @"SGPictureStrip");
+}
+
+// A background picked as a tap on its card does.
+static void pickBackground(UITableView *table, NSInteger index) {
+    for (UIControl *card in backgroundStrip(table).subviews) {
+        if ([card isKindOfClass:UIControl.class] && card.tag == index) return [card sendActionsForControlEvents:UIControlEventTouchUpInside];
+    }
+    NSLog(@"[harness] settings: no card for background %ld", (long)index);
+}
+
+// A finger's tap on one background after another, the green ring followed on every frame: it dips about its picture's
+// middle with the card and comes back, and goes nowhere else.
+- (void)runTapChecks {
+    __block UINavigationController *nav;
+    __block UIView *followed = nil;
+    __block CGFloat rest = 0, least = 0, most = 0, apart = 0;
+    UITableView *(^table)(void) = ^{ return ((UITableViewController *)nav.topViewController).tableView; };
+    after(1, ^{
+        nav = [[UINavigationController alloc] initWithRootViewController:SGRPlayerSettingsPage(@[], nil, @[])];
+        nav.modalPresentationStyle = UIModalPresentationFullScreen;
+        [self.window.rootViewController presentViewController:nav animated:NO completion:nil];
+    });
+    CGRect (^shown)(UIView *) = ^(UIView *view) {
+        CALayer *layer = view.layer.presentationLayer;
+        return [layer convertRect:layer.bounds toLayer:view.window.layer.presentationLayer];
+    };
+    [NSTimer scheduledTimerWithTimeInterval:1 / 60.0 repeats:YES block:^(NSTimer *timer) {
+        if (!followed.window) return;
+        CGRect ring = shown([followed valueForKey:@"ring"]), picture = shown([followed valueForKey:@"picture"]);
+        CGFloat off = CGRectGetMidY(ring) - rest;
+        least = MIN(least, off);
+        most = MAX(most, off);
+        apart = MAX(apart, fabs(CGRectGetMidY(ring) - CGRectGetMidY(picture)));
+    }];
+    NSArray<NSNumber *> *picks = @[@2, @1, @3, @2, @0];
+    [picks enumerateObjectsUsingBlock:^(NSNumber *pick, NSUInteger i, BOOL *stop) {
+        after(2.5 + 1.5 * i, ^{
+            for (UIView *card in backgroundStrip(table()).subviews) {
+                if ([card isKindOfClass:UIControl.class] && card.tag == pick.integerValue) followed = card;
+            }
+            CGRect picture = shown([followed valueForKey:@"picture"]);
+            rest = CGRectGetMidY(shown([followed valueForKey:@"ring"]));
+            least = most = apart = 0;
+            SGHarnessTap(followed.window, CGPointMake(CGRectGetMidX(picture), CGRectGetMidY(picture)));
+        });
+        after(2.5 + 1.5 * i + 1.3, ^{
+            [self expect:SGRPlayerBackground() == pick.integerValue && most < 1 && least > -1 && apart < 0.5 step:SGRPlayerBackgroundNames()[pick.unsignedIntegerValue]
+                  detail:[NSString stringWithFormat:@"the ring's middle went %.1f to %.1f pt, %.1f from its picture's", least, most, apart]];
+            followed = nil;
+        });
+    }];
+    after(2.5 + 1.5 * picks.count, ^{
+        NSLog(@"[harness] taps checks: %lu of %lu right -- %@", (unsigned long)(self->_checks - self->_failures), (unsigned long)self->_checks, self->_failures ? @"FAIL" : @"PASS");
+    });
+}
+
+// The Player page over the player, its card checked for each background the Background row picks.
 - (void)runSettingsChecks {
     __block UINavigationController *nav;
     __block CGFloat headerHeight = 0;
+    __block UIImage *standard = nil;   // on the Standard card of the Player style row, drawn over the background picked
     UITableView *(^table)(void) = ^{ return ((UITableViewController *)nav.topViewController).tableView; };
     UIView *(^showcase)(void) = ^{ return firstOfClass(table().tableHeaderView, @"SGRPlayerShowcase"); };
-    UISegmentedControl *(^control)(void) = ^{ return (UISegmentedControl *)firstOfClass(table().tableHeaderView, @"UISegmentedControl"); };
-    // A segment picked as a tap on it does.
-    void (^pick)(NSUInteger) = ^(NSUInteger index) {
-        UISegmentedControl *segments = control();
-        segments.selectedSegmentIndex = (NSInteger)index;
-        [segments sendActionsForControlEvents:UIControlEventValueChanged];
-    };
+    void (^pick)(NSUInteger) = ^(NSUInteger index) { pickBackground(table(), (NSInteger)index); };
     void (^expectBackground)(NSString *, BOOL, BOOL, BOOL, BOOL) = ^(NSString *step, BOOL fluid, BOOL flows, BOOL clip, BOOL hills) {
         UIView *view = showcase();
         SGRArtworkField *field = (SGRArtworkField *)firstOfClass(view, @"SGRArtworkField");
         UIView *motion = firstOfClass(view, @"SGRPlayerMotionView"), *visualiser = firstOfClass(view, @"SGRVisualiserView");
         UIView *cover = [view valueForKey:@"_cover"];
-        UILabel *note = [nav.topViewController valueForKey:@"_note"];
+        UILabel *note = [[table() cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]] valueForKey:@"_note"];
         NSInteger rows = [table() numberOfRowsInSection:0];
+        NSInteger sliders = [table() numberOfRowsInSection:1];   // Fluid's, and Reset: Speed is not the Visualizer's
         CGFloat height = table().tableHeaderView.bounds.size.height;
+        // The rows a pick brings in never scroll the swatches under the card.
+        UIView *picker = [table() cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
+        BOOL stays = picker && CGRectGetMinY([picker convertRect:picker.bounds toView:nil]) >= CGRectGetMaxY([view convertRect:view.bounds toView:nil]) - 0.5;
+        UIImage *before = standard;
+        UITableViewCell *styles = [table() cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:2]];
+        BOOL styleShown = styles != nil;
+        for (UIView *card in firstOfClass(styles, @"SGPictureStrip").subviews) {
+            if ([card isKindOfClass:UIControl.class] && card.tag == 0) standard = ((UIImageView *)[card valueForKey:@"picture"]).image;
+        }
         BOOL ok = field && field.fluid == fluid && field.flows == flows && (motion != nil) == clip && (visualiser != nil) == hills
-                  && field.motionHeld == (clip || hills) && !cover.hidden && rows == (clip ? 2 : 0)
-                  && note.text.length && (headerHeight == 0 || fabs(height - headerHeight) < 0.5);
+                  && field.motionHeld == (clip || hills) && !cover.hidden && rows == (clip ? 3 : 1) && sliders == (hills ? 5 : fluid ? 6 : 0)
+                  && stays && (standard != before || !styleShown) && note.text.length && (headerHeight == 0 || fabs(height - headerHeight) < 0.5);
         headerHeight = height;
-        [self expect:ok step:step detail:[NSString stringWithFormat:@"field %@ fluid %d flows %d held %d, clip %@, hills %@, cover %@, %ld rows over the Mini player (%@), header %.0f, note \"%@\"",
+        [self expect:ok step:step detail:[NSString stringWithFormat:@"field %@ fluid %d flows %d held %d, clip %@, hills %@, cover %@, %ld rows in the Background section and %ld in Fluid's (%@), header %.0f, the swatches %@, the Standard card %@, note \"%@\"",
                                           field ? @"in" : @"missing", field.fluid, field.flows, field.motionHeld, motion ? @"on" : @"off", visualiser ? @"on" : @"off", cover.hidden ? @"hidden" : @"shown",
-                                          (long)rows, view.accessibilityValue, height, note.text]];
+                                          (long)rows, (long)sliders, view.accessibilityValue, height, stays ? @"in view" : @"scrolled away", !styleShown ? @"off screen" : standard != before ? @"drawn again" : @"as it was", note.text]];
     };
     // The clip is in by 3 s (the motion scenario's first step), and the page opens over the player then.
     after(3, ^{
-        nav = [[UINavigationController alloc] initWithRootViewController:SGRPlayerSettingsPage(@[])];
+        nav = [[UINavigationController alloc] initWithRootViewController:SGRPlayerSettingsPage(@[], nil, @[])];
         nav.modalPresentationStyle = UIModalPresentationFullScreen;
         [self.window.rootViewController presentViewController:nav animated:NO completion:nil];
     });
     after(4, ^{
         UIView *view = showcase();
-        UISegmentedControl *segments = control();
+        UIScrollView *strip = backgroundStrip(table());
         CGRect card = view.frame, header = table().tableHeaderView.frame;
         BOOL shaped = view.window && card.size.width > card.size.height && card.size.width > header.size.width - 48;
-        // Every segment's title whole: the widest, Visualizer's, is not cut short.
+        // Every name whole: each fits the label it is drawn in.
+        NSArray<UILabel *> *names = [self labelsIn:strip];
         BOOL whole = YES;
-        for (UILabel *label in [self labelsIn:segments]) whole = whole && label.intrinsicContentSize.width <= label.bounds.size.width + 0.5;
-        [self expect:shaped && segments.numberOfSegments == 5 && whole && CGRectGetMinY(segments.frame) > CGRectGetMaxY(card)
-                step:@"the card leads the page, the five backgrounds under it, their names whole"
-              detail:[NSString stringWithFormat:@"card %@ in a header of %@, control %@ with %ld segments", NSStringFromCGRect(card),
-                      NSStringFromCGRect(header), NSStringFromCGRect(segments.frame), (long)segments.numberOfSegments]];
-        NSInteger sections = table().numberOfSections;
-        [self expect:sections == 2 && [table() numberOfRowsInSection:1] == 3 step:@"the Mini player section on the page"
-              detail:[NSString stringWithFormat:@"%ld sections, %ld rows in the second", (long)sections, (long)[table() numberOfRowsInSection:1]]];
+        for (UILabel *label in names) {
+            CGSize needed = [label sizeThatFits:CGSizeMake(label.bounds.size.width, CGFLOAT_MAX)];
+            whole = whole && needed.width <= label.bounds.size.width + 0.5 && needed.height <= label.bounds.size.height + 0.5;
+        }
+        [self expect:shaped && names.count == SGRPlayerBackgroundNames().count && whole && strip.contentSize.width > strip.bounds.size.width
+                step:@"the card leads the page, a card for each background under it, their names whole"
+              detail:[NSString stringWithFormat:@"card %@ in a header of %@, a strip of %@ with %@ in it, %lu names", NSStringFromCGRect(card),
+                      NSStringFromCGRect(header), NSStringFromCGSize(strip.bounds.size), NSStringFromCGSize(strip.contentSize), (unsigned long)names.count]];
+        NSInteger last = table().numberOfSections - 1;   // the harness adds no sections after the Mini player's
+        [self expect:last > 0 && [table() numberOfRowsInSection:last] == (NSInteger)SGRNowPlayingBarRows().count step:@"the Mini player section on the page"
+              detail:[NSString stringWithFormat:@"%ld sections, %ld rows in the last", (long)last + 1, (long)[table() numberOfRowsInSection:last]]];
         expectBackground(@"Animated", YES, NO, YES, NO);
         pick(2);
     });
@@ -1352,17 +1497,65 @@ static UIView *firstOfClass(UIView *root, NSString *name) {
     });
 }
 
+static UIView *withIdentifier(UIView *root, NSString *identifier) {
+    if ([root.accessibilityIdentifier isEqualToString:identifier]) return root;
+    for (UIView *sub in root.subviews) {
+        UIView *found = withIdentifier(sub, identifier);
+        if (found) return found;
+    }
+    return nil;
+}
+
+// The lyrics opened and closed under a player style, looked at 60 times a second: the thumbnail and the lines fade at one
+// size and the title is never on its way between its two places. HARNESS_STYLED=0 runs it under Standard, where it fails.
+- (void)runStyledChecks {
+    const char *styled = getenv("HARNESS_STYLED");
+    sgr_harnessStyled = !styled || atoi(styled);
+    NSMutableArray<NSNumber *> *titles = [NSMutableArray array];
+    NSMutableSet<NSNumber *> *sizes = [NSMutableSet set], *lines = [NSMutableSet set], *alphas = [NSMutableSet set];
+    __block BOOL looking = NO;
+    CGFloat (^rounded)(CGFloat) = ^CGFloat(CGFloat value) { return round(value * 2) / 2; };
+    [NSTimer scheduledTimerWithTimeInterval:1 / 60.0 repeats:YES block:^(NSTimer *timer) {
+        if (!looking) return;
+        CALayer *title = withIdentifier(self.window, @"now-playing-title-label").layer.presentationLayer;
+        if (title) [titles addObject:@(rounded([title convertPoint:CGPointZero toLayer:self.window.layer.presentationLayer].y))];
+        UIView *overlay = firstOfClass(self.window, @"SGRPlayerLyricsOverlay");
+        UIView *thumb = [overlay valueForKey:@"thumb"], *stage = [overlay valueForKey:@"stage"];
+        CALayer *shown = thumb.layer.presentationLayer;
+        if (!shown) return;
+        [sizes addObject:@(rounded(shown.frame.size.width))];
+        [lines addObject:@(round([[stage.layer.presentationLayer valueForKeyPath:@"transform.scale.x"] doubleValue] * 100))];
+        [alphas addObject:@(round(shown.opacity * 20))];
+    }];
+    void (^look)(void) = ^{
+        [titles removeAllObjects];
+        for (NSMutableSet *set in @[sizes, lines, alphas]) [set removeAllObjects];
+        SGRPlayerToggleLyrics();
+        looking = YES;
+    };
+    void (^judge)(NSString *, NSUInteger) = ^(NSString *step, NSUInteger places) {
+        looking = NO;
+        NSUInteger found = [NSSet setWithArray:titles].count;
+        [self expect:titles.count > 20 && found == places && sizes.count == 1 && lines.count == 1 && alphas.count > 4 step:step
+              detail:[NSString stringWithFormat:@"%lu looks, the title at %lu places, the thumbnail %lu wide, the lines at %lu scales, %lu opacities",
+                      (unsigned long)titles.count, (unsigned long)found, (unsigned long)sizes.count, (unsigned long)lines.count, (unsigned long)alphas.count]];
+    };
+    after(3, look);
+    after(4.5, ^{ judge(@"the lyrics fading in", 1); });
+    after(5, look);
+    after(6.5, ^{
+        judge(@"the lyrics fading out", 2);   // where it was, then its own place once the style is over it
+        NSLog(@"[harness] styled checks: %lu of %lu right -- %@", (unsigned long)(self->_checks - self->_failures), (unsigned long)self->_checks, self->_failures ? @"FAIL" : @"PASS");
+    });
+}
+
 // The Player page opened with the player showing no clip, Animated picked on it: the card looks the clip up.
 - (void)runPreviewChecks {
     __block UINavigationController *nav;
     UIView *(^showcase)(void) = ^{
         return firstOfClass(((UITableViewController *)nav.topViewController).tableView.tableHeaderView, @"SGRPlayerShowcase");
     };
-    void (^pick)(NSUInteger) = ^(NSUInteger index) {
-        UISegmentedControl *segments = (UISegmentedControl *)firstOfClass(showcase().superview, @"UISegmentedControl");
-        segments.selectedSegmentIndex = (NSInteger)index;
-        [segments sendActionsForControlEvents:UIControlEventValueChanged];
-    };
+    void (^pick)(NSUInteger) = ^(NSUInteger index) { pickBackground(((UITableViewController *)nav.topViewController).tableView, (NSInteger)index); };
     NSString *(^card)(void) = ^{
         UIView *view = showcase();
         SGRArtworkField *field = (SGRArtworkField *)firstOfClass(view, @"SGRArtworkField");
@@ -1376,7 +1569,7 @@ static UIView *firstOfClass(UIView *root, NSString *name) {
     after(1, ^{
         [self expect:sg_canvasServed == 0 && !SGRPlayerMotionShowing() step:@"before the page, nothing asked for"
               detail:[NSString stringWithFormat:@"the clip served %lu times, the player's clip %@", (unsigned long)sg_canvasServed, SGRPlayerMotionShowing() ? @"in" : @"none"]];
-        nav = [[UINavigationController alloc] initWithRootViewController:SGRPlayerSettingsPage(@[])];
+        nav = [[UINavigationController alloc] initWithRootViewController:SGRPlayerSettingsPage(@[], nil, @[])];
         nav.modalPresentationStyle = UIModalPresentationFullScreen;
         [self.window.rootViewController presentViewController:nav animated:NO completion:nil];
     });
@@ -1395,7 +1588,7 @@ static UIView *firstOfClass(UIView *root, NSString *name) {
                 step:@"the clip in the card, the player left alone" detail:card()];
         NSLog(@"[harness] preview: screenshot the card now");
         // The player's walk asks the store the same way: it finds the file without asking the server again.
-        SGMotionFile([NSURL URLWithString:@(getenv("HARNESS_CANVAS"))], ^(NSURL *file) {
+        SGMotionFile([NSURL URLWithString:@(getenv("HARNESS_CANVAS"))], NO, ^(NSURL *file) {
             [self expect:file && sg_canvasServed == 1 step:@"the clip in the store for the player"
                   detail:[NSString stringWithFormat:@"%@, served %lu times", file.lastPathComponent ?: @"no file", (unsigned long)sg_canvasServed]];
         });
@@ -1581,17 +1774,100 @@ static CGFloat hillHeight(UIView *view, NSString *ivar) {
         [self->_covers layoutIfNeeded];
     });
     after(2.5, ^{
-        check(@"the preview takes no room", CGSizeEqualToSize(preview.frame.size, CGSizeZero)
-              && CGSizeEqualToSize(preview.intrinsicContentSize, CGSizeZero) && CGSizeEqualToSize([preview sizeThatFits:room.bounds.size], CGSizeZero),
-              [NSString stringWithFormat:@"frame %@, intrinsic %@", NSStringFromCGRect(preview.frame), NSStringFromCGSize(preview.intrinsicContentSize)]);
+        check(@"the preview is hidden", preview && preview.hidden, preview.hidden ? @"hidden" : @"on screen");
         check(@"with lyrics, the cover fills its room", CGRectEqualToRect(tilt.frame, square), NSStringFromCGRect(tilt.frame));
         CGRect drawn = SGRPlayerCoverFrameIn(room);
         check(@"the Kit sees it", CGRectEqualToRect(CGRectIntegral(drawn), square),
               [NSString stringWithFormat:@"%@, the picture %@", NSStringFromCGRect(drawn), NSStringFromCGSize(self->_cover.bounds.size)]);
         NSLog(@"[harness] cover: screenshot with lyrics now");
     });
+    after(2.7, ^{
+        // Large text: too little room for the preview under a whole cover, so the cover comes smaller than its tilt view.
+        UIView *large = [[_TtC35CreativeWorkCommons_CoverArtTiltKit16CoverArtTiltView alloc] initWithFrame:square];
+        UIView *cover = box(large, UIView.class, CGRectMake(0, 0, side - 92, side - 92), nil);
+        box(cover, _TtC22NowPlaying_ElementsKitP33_1D6A1393FEB35D7207F503DA17E7748E14ImageViewProxy.class, cover.bounds, nil);
+        [room addSubview:large];
+        [large setNeedsLayout];
+        [large layoutIfNeeded];
+        check(@"with large text, the cover fills its tilt view", CGSizeEqualToSize(cover.bounds.size, square.size) && fabs(cover.center.x - side / 2) < 0.5,
+              [NSString stringWithFormat:@"%@ in the middle of %.0f", NSStringFromCGSize(cover.bounds.size), side]);
+        [large removeFromSuperview];
+    });
     after(3, ^{
         NSLog(@"[harness] cover checks: %lu of %lu right -- %@", (unsigned long)right, (unsigned long)checks, right == checks ? @"PASS" : @"FAIL");
+    });
+}
+
+#pragma mark - Customize Player
+
+// The sheet opened as the ⋯ menu does, over a player whose lyrics and style (a stub's) come and go under it.
+- (void)runCustomizeChecks {
+    __block UINavigationController *nav;
+    UITableView *(^table)(void) = ^{ return ((UITableViewController *)nav.topViewController).tableView; };
+    // The rows of each section: the lyrics' look, the style, the background, the cover.
+    void (^rows)(NSString *, NSArray<NSNumber *> *) = ^(NSString *step, NSArray<NSNumber *> *wanted) {
+        NSMutableArray<NSNumber *> *shown = [NSMutableArray array];
+        for (NSInteger i = 0; i < table().numberOfSections; i++) [shown addObject:@([table() numberOfRowsInSection:i])];
+        [self expect:[shown isEqualToArray:wanted] step:step detail:[NSString stringWithFormat:@"rows %@", [shown componentsJoinedByString:@" "]]];
+    };
+    void (^cover)(NSString *, CGFloat, CGFloat) = ^(NSString *step, CGFloat radius, CGFloat scale) {
+        CALayer *layer = self->_cover.superview.layer;   // the Encore.ImageView, which the picture fills
+        CGFloat drawn = [[layer valueForKeyPath:@"transform.scale.x"] doubleValue];
+        [self expect:fabs(layer.cornerRadius - radius) < 0.01 && fabs(drawn - scale) < 0.001 step:step
+              detail:[NSString stringWithFormat:@"corners %.1f, scale %.3f", layer.cornerRadius, drawn]];
+    };
+    after(1.5, ^{
+        cover(@"the cover as it comes", 12, 1);
+        [SGRPlayerCustomizeItem(self->_host) performWithSender:nil target:nil];
+    });
+    after(3, ^{
+        nav = (UINavigationController *)self.window.rootViewController.presentedViewController;
+        CGRect sheet = [nav.view convertRect:nav.view.bounds toView:nil], area = SGRPlayerArtworkAreaIn(self.window);
+        [self expect:nav && CGRectGetMinY(sheet) >= CGRectGetMaxY(area) - 1 && sheet.size.height >= 250 step:@"the sheet is under the cover"
+              detail:[NSString stringWithFormat:@"sheet %@, the cover's room %@", NSStringFromCGRect(sheet), NSStringFromCGRect(area)]];
+        rows(@"the cover up", @[@0, @1, @1, @2]);
+        NSLog(@"[harness] customize: screenshot the sheet now");
+    });
+    after(4, ^{
+        NSArray<SGModRow *> *look = SGRPlayerCoverRows(nil);
+        look[0].setSegmentIndex(1);
+        look[1].setNumber(80);
+    });
+    after(5, ^{
+        cover(@"square and at 80 %", 0, 0.8);
+        NSIndexPath *backgrounds = [NSIndexPath indexPathForRow:0 inSection:2];
+        [table() scrollToRowAtIndexPath:backgrounds atScrollPosition:UITableViewScrollPositionTop animated:NO];
+        [table() layoutIfNeeded];
+        for (UIControl *card in firstOfClass([table() cellForRowAtIndexPath:backgrounds], @"SGPictureStrip").subviews) {
+            if ([card isKindOfClass:UIControl.class] && card.tag == SGRPlayerBackgroundPhoto) [card sendActionsForControlEvents:UIControlEventTouchUpInside];
+        }
+        [self expect:SGRPlayerBackground() == SGRPlayerBackgroundFluid step:@"Photo with none picked waits for the picker"
+              detail:SGRPlayerBackgroundNames()[(NSUInteger)SGRPlayerBackground()]];
+        if (sgr_harnessPhotoPicked) sgr_harnessPhotoPicked();
+    });
+    after(6, ^{
+        [self expect:SGRPlayerBackground() == SGRPlayerBackgroundPhoto step:@"and is on once one is picked"
+              detail:SGRPlayerBackgroundNames()[(NSUInteger)SGRPlayerBackground()]];
+        rows(@"Photo", @[@0, @1, @2, @2]);
+        sgr_harnessStyled = YES;
+    });
+    after(8, ^{
+        rows(@"under a style", @[@0, @2, @0, @0]);
+        SGRPlayerToggleLyrics();
+    });
+    after(10, ^{
+        rows(@"the lyrics up", @[@1, @0, @2, @0]);
+        NSLog(@"[harness] customize: screenshot the lyrics' rows now");
+    });
+    after(12, ^{
+        sgr_harnessStyled = NO;
+        SGRPlayerToggleLyrics();
+    });
+    after(14, ^{
+        rows(@"the cover back", @[@0, @1, @2, @2]);
+        cover(@"as it was left", 0, 0.8);
+        [nav dismissViewControllerAnimated:NO completion:nil];
+        NSLog(@"[harness] customize checks: %lu of %lu right -- %@", (unsigned long)(self->_checks - self->_failures), (unsigned long)self->_checks, self->_failures ? @"FAIL" : @"PASS");
     });
 }
 
@@ -1818,11 +2094,10 @@ static BOOL linesSeek(SGRKaraokeView *lyrics) {
     });
 }
 
-// The header's glass circles press in under a finger (PlayerHeader.x): held on the down arrow and then on the
-// ⋯, each circle is smaller while the finger is down and whole again once it lifts.
-- (void)headerDown:(UIControl *)control {
-    _headerDowns++;
-}
+// The grabber and the ⋯ of the title row (PlayerHeader.x), by a finger's touches: what each reaches and which of Spotify's
+// buttons, both at alpha 0, it fires.
+- (void)spotifyCloses { _closes++; }
+- (void)spotifyMenus { _mores++; }
 
 - (void)runHeaderChecks {
     __block NSUInteger right = 0, checks = 0;
@@ -1831,37 +2106,305 @@ static BOOL linesSeek(SGRKaraokeView *lyrics) {
         if (ok) right++;
         NSLog(@"[harness] header %@: %@ -- %@", step, detail, ok ? @"ok" : @"WRONG");
     };
-    UIView *header = _units.firstObject.view;
-    NSMutableArray<UIView *> *buttons = [NSMutableArray array];
-    for (UIView *view in header.subviews) if ([view isKindOfClass:MockEncoreButton.class]) [buttons addObject:view];
-    check(@"buttons", buttons.count == 2, [NSString stringWithFormat:@"%lu Encore buttons in the header", (unsigned long)buttons.count]);
-    __block NSUInteger i = 0;
-    __block void (^next)(void);
-    next = ^{
-        if (i == buttons.count) {
-            NSLog(@"[harness] header checks: %lu of %lu right -- %@", (unsigned long)right, (unsigned long)checks, right == checks ? @"PASS" : @"FAIL");
-            next = nil;
-            return;
-        }
-        UIView *button = buttons[i++];
-        NSString *name = button.accessibilityIdentifier;
-        UIView *circle = button.subviews.firstObject;
-        check(name, [circle isKindOfClass:UIVisualEffectView.class] && circle.bounds.size.width == 44, [NSString stringWithFormat:@"a 44pt glass circle first in it (%@)", NSStringFromClass(circle.class)]);
-        CGPoint middle = [button convertPoint:CGPointMake(CGRectGetMidX(button.bounds), CGRectGetMidY(button.bounds)) toView:nil];
-        check(name, [self.window hitTest:middle withEvent:nil] == button, @"a touch at its middle lands on the button");
-        [(UIControl *)button addTarget:self action:@selector(headerDown:) forControlEvents:UIControlEventTouchDown];
-        SGHarnessHold(self.window, middle, 0.5);
-        after(0.4, ^{
-            CGFloat scale = circle.transform.a;
-            check(name, scale < 0.95, [NSString stringWithFormat:@"its circle pressed in while the finger is down (scale %.2f, touch down events %lu, tracking %d)", scale, (unsigned long)self->_headerDowns, ((UIControl *)button).tracking]);
-        });
-        after(1.2, ^{
-            CGFloat scale = [[circle.layer.presentationLayer valueForKeyPath:@"transform.scale.x"] doubleValue];
-            check(name, fabs(scale - 1) < 0.01 && CGAffineTransformIsIdentity(circle.transform), [NSString stringWithFormat:@"and whole again once it lifts (scale %.2f)", scale]);
-            next();
-        });
+    UIWindow *window = self.window;
+    UIView *(^find)(NSString *) = ^UIView *(NSString *name) { return SGFirstView(window, ^BOOL(UIView *v) { return [v.accessibilityIdentifier isEqualToString:name]; }); };
+    CGRect (^onScreen)(UIView *) = ^CGRect(UIView *view) { return [view convertRect:view.bounds toView:nil]; };
+    CGPoint (^middle)(UIView *) = ^CGPoint(UIView *view) { CGRect f = onScreen(view); return CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f)); };
+    UIControl *arrow = (UIControl *)find(@"now-playing-minimize-button"), *menu = (UIControl *)find(@"Context menu");
+    [arrow addTarget:self action:@selector(spotifyCloses) forControlEvents:UIControlEventTouchUpInside];
+    [menu addTarget:self action:@selector(spotifyMenus) forControlEvents:UIControlEventTouchUpInside];
+    UIView *header = _units.firstObject.view, *add = find(@"Components.UI.AddToButton"), *title = find(@"now-playing-title-label");
+
+    after(2, ^{
+        UIView *bar = find(@"vitrine-player-grabber"), *more = find(@"vitrine-player-more");
+        check(@"spotify's", arrow.alpha == 0 && !arrow.hidden && menu.alpha == 0 && !menu.hidden, @"the arrow and the corner's ⋯ at alpha 0, neither hidden");
+        CGRect at = onScreen(bar);
+        check(@"grabber", at.size.width == 60 && at.size.height == 4 && fabs(CGRectGetMidX(at) - window.bounds.size.width / 2) < 1, NSStringFromCGRect(at));
+        UIView *touch = [window hitTest:middle(bar) withEvent:nil];
+        check(@"grabber", touch.bounds.size.height >= 44 && touch.bounds.size.width >= 44 && ![touch isKindOfClass:UIControl.class],
+              [NSString stringWithFormat:@"a touch on it lands on a %@ %.0fx%.0f, no control", touch.class, touch.bounds.size.width, touch.bounds.size.height]);
+        CGPoint name = CGPointMake(CGRectGetMidX(at), CGRectGetMinY(onScreen(header)) + 30);
+        check(@"name", [window hitTest:name withEvent:nil] != touch, @"a touch on the name under it is not the grabber's");
+        SGHarnessTap(window, middle(bar));
+
+        CGRect row = onScreen(add.superview), a = onScreen(add), m = onScreen(more), t = onScreen(title);
+        check(@"row", CGRectGetMaxX(t) <= CGRectGetMinX(a) && CGRectGetMaxX(a) <= CGRectGetMinX(m) && CGRectGetMidX(m) < CGRectGetMaxX(row),
+              [NSString stringWithFormat:@"the title ends at %.1f, add is %.1f to %.1f, the ⋯ %.1f to %.1f", CGRectGetMaxX(t), CGRectGetMinX(a), CGRectGetMaxX(a), CGRectGetMinX(m), CGRectGetMaxX(m)]);
+        check(@"row", m.size.width >= 44 && m.size.height >= 44 && fabs(CGRectGetMidY(m) - CGRectGetMidY(a)) < 1, @"the ⋯ takes 44 pt, level with add");
+    });
+    after(2.6, ^{
+        check(@"grabber", self->_closes == 1, [NSString stringWithFormat:@"a tap on it pressed the arrow %lu times", (unsigned long)self->_closes]);
+        SGHarnessTap(window, middle(find(@"vitrine-player-more")));
+    });
+    after(3.2, ^{
+        check(@"more", self->_mores == 1, [NSString stringWithFormat:@"a tap on it pressed Spotify's ⋯ %lu times", (unsigned long)self->_mores]);
+        [self->_units.lastObject accessibilityPerformEscape];
+        check(@"escape", self->_closes == 2, @"VoiceOver's escape pressed the arrow");
+        UIView *touch = [window hitTest:middle(find(@"vitrine-player-grabber")) withEvent:nil];
+        header.alpha = 0;
+        check(@"faded", [window hitTest:middle(find(@"vitrine-player-grabber")) withEvent:nil] != touch, @"with the header faded the grabber takes no touch");
+        header.alpha = 1;
+        SGRPlayerToggleLyrics();
+    });
+    after(5, ^{
+        UIView *more = find(@"vitrine-player-more");
+        UIView *element = title.superview.superview;
+        CGFloat end = CGRectGetMinX(onScreen(element)) + (element.layer.mask ? CGRectGetMaxX(element.layer.mask.frame) : element.bounds.size.width);
+        check(@"lyrics", SGRPlayerLyricsOpen(), @"the lyrics are open");
+        check(@"lyrics", [window hitTest:middle(more) withEvent:nil] == more && [window hitTest:middle(add) withEvent:nil] == add, @"over the lyrics add and the ⋯ still take their touches");
+        check(@"lyrics", end <= CGRectGetMinX(onScreen(add)), [NSString stringWithFormat:@"the title fades out at %.1f, before add at %.1f", end, CGRectGetMinX(onScreen(add))]);
+        add.hidden = YES;   // an ad, an episode with nothing to add
+        [self->_units[1].view setNeedsLayout];
+        [self->_units[1].view layoutIfNeeded];
+    });
+    after(5.6, ^{
+        UIView *more = find(@"vitrine-player-more"), *element = title.superview.superview;
+        CGFloat end = CGRectGetMinX(onScreen(element)) + (element.layer.mask ? CGRectGetMaxX(element.layer.mask.frame) : element.bounds.size.width);
+        check(@"no add", end <= CGRectGetMinX(onScreen(more)), [NSString stringWithFormat:@"with no add button the title fades out at %.1f, before the ⋯ at %.1f", end, CGRectGetMinX(onScreen(more))]);
+        add.hidden = NO;
+        SGRPlayerToggleLyrics();
+        // Spotify takes the header's row out and puts it back on top; a wider player lays the title row out anew.
+        UIView *player = header.superview;
+        [header removeFromSuperview];
+        [player addSubview:header];
+        [self->_units.firstObject viewDidLayoutSubviews];
+        check(@"put back", [NSStringFromClass([window hitTest:middle(find(@"vitrine-player-grabber")) withEvent:nil].class) isEqualToString:@"SGRPlayerGrabberTouch"], @"the grabber takes its touch over a header put back on top");
+        UIView *info = self->_units[1].view, *outer = info.subviews.firstObject;
+        outer.frame = CGRectInset(outer.frame, 20, 0);
+        [outer addConstraint:[outer.subviews.firstObject.widthAnchor constraintEqualToAnchor:outer.widthAnchor]];
+        outer.subviews.firstObject.translatesAutoresizingMaskIntoConstraints = NO;
+        [self->_units[1] viewDidLayoutSubviews];
+        UIView *row = add.superview;
+        CGFloat inset = CGRectGetMaxX(onScreen(row)) - CGRectGetMidX(onScreen(more));
+        check(@"narrower", fabs(inset - 21) < 0.5, [NSString stringWithFormat:@"after one pass the ⋯ is %.1f from the end of the row, %.0f wide", inset, row.bounds.size.width]);
+        NSLog(@"[harness] header checks: %lu of %lu right -- %@", (unsigned long)right, (unsigned long)checks, right == checks && checks == 16 ? @"PASS" : @"FAIL");
+    });
+}
+
+// The title's and the artist's type (PlayerTitle.x) over a mock of Encore's marquee.
+- (void)runTitleChecks {
+    __block NSUInteger right = 0, checks = 0;
+    void (^check)(NSString *, BOOL, NSString *) = ^(NSString *step, BOOL ok, NSString *detail) {
+        checks++;
+        if (ok) right++;
+        NSLog(@"[harness] title %@: %@ -- %@", step, detail, ok ? @"ok" : @"WRONG");
     };
-    after(2, next);
+    typedef _TtCE14Encore_TextKitO16EncoreFoundation6Encore12MarqueeLabel Marquee;
+    Marquee *title = (Marquee *)withIdentifier(self.window, @"now-playing-title-label"), *artist = (Marquee *)withIdentifier(self.window, @"now-playing-subtitle-label");
+    UIView *badges = withIdentifier(self.window, @"harness-badges");
+    UIFont *semibold = [UIFont systemFontOfSize:20 weight:UIFontWeightSemibold], *regular = [UIFont systemFontOfSize:20];
+    CGRect (^onScreen)(UIView *) = ^CGRect(UIView *view) { return [view convertRect:view.bounds toView:nil]; };
+    BOOL (^typed)(Marquee *, UIFont *) = ^BOOL(Marquee *marquee, UIFont *font) {
+        NSDictionary *has = [marquee.label.attributedText attributesAtIndex:0 effectiveRange:NULL];
+        CGFloat wide = ceil([marquee.text sizeWithAttributes:@{NSFontAttributeName: font}].width);
+        return [[has[NSFontAttributeName] fontName] isEqualToString:font.fontName] && [has[NSFontAttributeName] pointSize] == font.pointSize && !has[NSKernAttributeName]
+            && fabs(marquee.label.bounds.size.width - wide) < 1.5 && fabs(marquee.bounds.size.height - 24) < 0.5;
+    };
+    NSString *(^told)(Marquee *) = ^NSString *(Marquee *marquee) {
+        return [NSString stringWithFormat:@"%@ %.0f, its label %.0f wide, %.1f high", marquee.label.font.fontName, marquee.label.font.pointSize, marquee.label.bounds.size.width, marquee.bounds.size.height];
+    };
+    __block CGFloat middle = 0;
+    after(2, ^{
+        check(@"type", typed(title, semibold), told(title));
+        check(@"type", typed(artist, regular), told(artist));
+        title.text = @"Ein anderes Lied";
+        artist.text = @"Two Names, One Line";
+        badges.hidden = NO;
+        [title.superview setNeedsLayout];
+        [title.superview layoutIfNeeded];
+        check(@"new song", typed(title, semibold) && typed(artist, regular), [NSString stringWithFormat:@"%@; %@", told(title), told(artist)]);
+        check(@"new song", fabs(CGRectGetMinY(onScreen(artist)) - CGRectGetMaxY(onScreen(title))) < 0.5, @"the artist stands right under the title");
+
+        title.text = @"ที่นี่ ผู้หญิง ปู่";
+        [title.superview setNeedsLayout];
+        [title.superview layoutIfNeeded];
+        check(@"tall script", title.bounds.size.height > 26 && title.bounds.size.height < 34 && [[title.label.attributedText attribute:NSBaselineOffsetAttributeName atIndex:0 effectiveRange:NULL] doubleValue] >= 1, [NSString stringWithFormat:@"Thai marks get a line %.1f high", title.bounds.size.height]);
+        title.text = @"Ein anderes Lied";
+        [title.superview setNeedsLayout];
+        [title.superview layoutIfNeeded];
+
+        [self runBadgeChecks:check];
+        SGRPlayerField().solidBlack = YES;
+        CGFloat r = 0, g = 0, b = 0, a = 0;
+        [[artist.label.attributedText attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL] getRed:&r green:&g blue:&b alpha:&a];
+        check(@"color", r == g && g == b && fabs(r * a - 0.65) < 0.01, [NSString stringWithFormat:@"over black the artist is white at %.2f", r * a]);
+        SGRArtworkField *field = [[SGRArtworkField alloc] initWithFrame:CGRectMake(0, 0, 10, 10)];
+        [field setProvisionalColor:[UIColor colorWithRed:0.35 green:0.17 blue:0.16 alpha:1]];
+        [SGRPlayerArtistColor(field) getRed:&r green:&g blue:&b alpha:&a];
+        check(@"color", r > g + 0.05 && g > 0.8 && a == 0.7, [NSString stringWithFormat:@"over a red cover %.2f %.2f %.2f at %.2f", r, g, b, a]);
+        middle = CGRectGetMidY(CGRectUnion(onScreen(title), onScreen(artist)));
+        SGRPlayerToggleLyrics();
+    });
+    after(4, ^{
+        CGRect t = onScreen(title), l = onScreen(artist), b = onScreen(badges), row = onScreen(title.superview);
+        check(@"small", SGRPlayerLyricsOpen() && fabs(t.size.height - 24 * 0.85) < 0.5 && fabs(l.size.height - 24 * 0.75) < 0.5,
+              [NSString stringWithFormat:@"beside the lyrics' cover the title is %.1f high and the artist %.1f, for 17 and 15 pt", t.size.height, l.size.height]);
+        check(@"small", fabs(CGRectGetMinX(t) - CGRectGetMinX(row)) < 0.5 && fabs(CGRectGetMinX(b) - CGRectGetMinX(row)) < 0.5 && fabs(CGRectGetMinX(l) - CGRectGetMinX(row) - 18 * 0.78) < 0.5 && t.size.width > title.bounds.size.width * 0.86,
+              [NSString stringWithFormat:@"title and badge start at the row's %.1f, the artist %.1f after it", CGRectGetMinX(row), CGRectGetMinX(l) - CGRectGetMinX(row)]);
+        check(@"small", fabs(CGRectGetMinY(l) - CGRectGetMaxY(t)) < 0.5 && fabs(CGRectGetMidY(CGRectUnion(t, l)) - CGRectGetMidY(row)) < 0.5 && fabs(CGRectGetMidY(b) - CGRectGetMidY(l)) < 0.5,
+              @"one under the other, in the middle of the row, the badge level with the artist");
+        title.semanticContentAttribute = UISemanticContentAttributeForceRightToLeft;
+        SGRPlayerPlaceTitle(title, YES);
+        check(@"right to left", fabs(CGRectGetMaxX(onScreen(title)) - CGRectGetMaxX(row)) < 0.5, [NSString stringWithFormat:@"the title ends at the row's end, %.1f", CGRectGetMaxX(row)]);
+        title.semanticContentAttribute = UISemanticContentAttributeUnspecified;
+        SGRPlayerToggleLyrics();
+    });
+    after(6, ^{
+        check(@"back", CGAffineTransformIsIdentity(title.transform) && CGAffineTransformIsIdentity(artist.transform) && CGAffineTransformIsIdentity(badges.transform)
+              && fabs(CGRectGetMidY(CGRectUnion(onScreen(title), onScreen(artist))) - middle) < 0.5, @"full size again, where it was");
+        NSLog(@"[harness] title checks: %lu of %lu right -- %@", (unsigned long)right, (unsigned long)checks, right == checks && checks == 18 ? @"PASS" : @"FAIL");
+    });
+}
+
+// The rows under the cover (PlayerRows.m), in a stack like Spotify's, and the cover's pause (PlayerArtwork.x).
+- (void)runRowsChecks {
+    __block NSUInteger checks = 0, right = 0;
+    void (^check)(NSString *, BOOL, NSString *) = ^(NSString *step, BOOL ok, NSString *detail) {
+        checks++;
+        if (ok) right++;
+        NSLog(@"[harness] rows %@: %@ -- %@", step, detail, ok ? @"ok" : @"WRONG");
+    };
+    after(1, ^{
+        for (NSValue *screen in @[@(CGSizeMake(440, 956)), @(CGSizeMake(375, 667))]) {
+            CGSize size = screen.CGSizeValue;
+            CGFloat in = size.width == 440 ? 4 : 0;   // as Spotify has it
+            UIView *player = [[UIView alloc] initWithFrame:(CGRect){CGPointZero, size}];
+            player.hidden = YES;
+            [self.window addSubview:player];
+            UIStackView *stack = [UIStackView new];
+            stack.accessibilityIdentifier = @"npv.bottomStackView";
+            stack.axis = UILayoutConstraintAxisVertical;
+            stack.translatesAutoresizingMaskIntoConstraints = NO;
+            [player addSubview:stack];
+            NSMutableArray<UIView *> *rows = [NSMutableArray array];
+            for (NSNumber *height in @[@67, @41, @88, @44]) {
+                UIView *row = [UIView new];
+                [row.heightAnchor constraintEqualToConstant:height.doubleValue].active = YES;
+                [stack addArrangedSubview:row];
+                [rows addObject:row];
+            }
+            UIView *bar = [UIView new];
+            bar.accessibilityIdentifier = @"Components.UI.ProgressBarUnitNowPlaying";
+            bar.translatesAutoresizingMaskIntoConstraints = NO;
+            [rows[1] addSubview:bar];
+            [NSLayoutConstraint activateConstraints:@[
+                [stack.leadingAnchor constraintEqualToAnchor:player.leadingAnchor constant:in], [stack.trailingAnchor constraintEqualToAnchor:player.trailingAnchor constant:-in],
+                [stack.bottomAnchor constraintEqualToAnchor:player.bottomAnchor constant:-74],
+                [bar.leadingAnchor constraintEqualToAnchor:rows[1].leadingAnchor constant:24], [bar.trailingAnchor constraintEqualToAnchor:rows[1].trailingAnchor constant:-24],
+                [bar.topAnchor constraintEqualToAnchor:rows[1].topAnchor], [bar.bottomAnchor constraintEqualToAnchor:rows[1].bottomAnchor],
+            ]];
+            [player layoutIfNeeded];
+            CGFloat before = CGRectGetMinY(stack.frame);
+            SGRPlayerSpaceRows(stack, rows[2]);
+            [player layoutIfNeeded];
+            CGFloat up = before - CGRectGetMinY(stack.frame);
+            CGRect drawn = [bar convertRect:bar.bounds toView:player];
+            check(@"margin", CGRectGetMinX(drawn) == 32 && CGRectGetMaxX(drawn) == size.width - 32, [NSString stringWithFormat:@"at %.0f wide the bar goes from %.0f to %.0f", size.width, CGRectGetMinX(drawn), CGRectGetMaxX(drawn)]);
+            check(@"higher", (size.width == 440 ? up >= 70 && up <= 74 : up == 0), [NSString stringWithFormat:@"at %.0f x %.0f the title goes %.0f up", size.width, size.height, up]);
+            SGRPlayerSpaceRows(stack, rows[2]);
+            [player layoutIfNeeded];
+            check(@"still", before - CGRectGetMinY(stack.frame) == up, @"a second pass changes nothing");
+            [player removeFromSuperview];
+        }
+    });
+    __block CGFloat full = 0;
+    CGFloat (^width)(void) = ^CGFloat {
+        // The scale drawn now, from the plate, whose transform is the cover's.
+        UIView *plate = SGFirstView(self->_host, ^BOOL(UIView *v) { return [v isKindOfClass:NSClassFromString(@"SGRShadowPlate")] && v.bounds.size.width > 200 && v.window; });
+        CALayer *seen = plate.layer.presentationLayer ?: plate.layer;
+        return [[seen valueForKeyPath:@"transform.scale.x"] doubleValue];
+    };
+    void (^sample)(void (^)(CGFloat, CGFloat, CGFloat)) = ^(void (^done)(CGFloat, CGFloat, CGFloat)) {
+        __block CGFloat least = 9, most = 0;
+        __block int left = 75;
+        [NSTimer scheduledTimerWithTimeInterval:0.02 repeats:YES block:^(NSTimer *t) {
+            CGFloat now = width();
+            least = MIN(least, now);
+            most = MAX(most, now);
+            if (--left) return;
+            [t invalidate];
+            done(least, most, now);
+        }];
+    };
+    after(3, ^{
+        full = width();
+        SGRHarnessSetTrack(@"spotify:track:harness", nil, YES);
+        sample(^(CGFloat least, CGFloat most, CGFloat end) {
+            check(@"pause", fabs(end / full - 0.73) < 0.005 && least / full > 0.725, [NSString stringWithFormat:@"down to %.3f of %.2f, %.3f at the least", end / full, full, least / full]);
+        });
+    });
+    after(6, ^{
+        SGRHarnessSetTrack(@"spotify:track:harness", nil, NO);
+        sample(^(CGFloat least, CGFloat most, CGFloat end) {
+            check(@"play", fabs(end / full - 1) < 0.005 && most / full > 1.01 && most / full < 1.05, [NSString stringWithFormat:@"back to %.3f, %.3f at the most", end / full, most / full]);
+        });
+    });
+    after(9, ^{
+        NSLog(@"[harness] rows checks: %lu of %lu right -- %@", (unsigned long)right, (unsigned long)checks, right == checks && checks == 8 ? @"PASS" : @"FAIL");
+    });
+}
+
+// Spotify's badges as it lays them out (NowPlaying_ElementsKit's TrackInfoContainerView, constraints read on 9.2.10): an
+// explicit song's, then one beside a Jam.
+- (void)runBadgeChecks:(void (^)(NSString *step, BOOL ok, NSString *detail))check {
+    UIView *info = [[UIView alloc] initWithFrame:CGRectMake(0, 100, 243, 48)];
+    [self.window addSubview:info];
+    marquee(info, @"Short", 24, UIColor.whiteColor, @"now-playing-title-label");
+    UIStackView *badges = [UIStackView new];
+    [info addSubview:badges];
+    marquee(info, @"Name", 16, UIColor.whiteColor, @"now-playing-subtitle-label");
+    _TtCE14Encore_TextKitO16EncoreFoundation6Encore12MarqueeLabel *title = (id)info.subviews[0], *artist = (id)info.subviews[2];
+    badges.spacing = 4;
+    UIView *jam = [UIView new], *holder = [UIView new], *icon = [UIView new];
+    icon.accessibilityIdentifier = @"Components.UI.ExplicitIcon";
+    [holder addSubview:icon];
+    for (UIView *badge in @[jam, holder]) {
+        [badge.widthAnchor constraintEqualToConstant:12].active = [badge.heightAnchor constraintEqualToConstant:12].active = YES;
+        [badges addArrangedSubview:badge];
+    }
+    jam.hidden = YES;
+    for (UIView *view in @[title, badges, artist]) view.translatesAutoresizingMaskIntoConstraints = NO;
+    [NSLayoutConstraint activateConstraints:@[
+        [title.topAnchor constraintEqualToAnchor:info.topAnchor], [title.leadingAnchor constraintEqualToAnchor:info.leadingAnchor], [title.trailingAnchor constraintEqualToAnchor:info.trailingAnchor],
+        [badges.leadingAnchor constraintEqualToAnchor:info.leadingAnchor], [badges.centerYAnchor constraintEqualToAnchor:artist.centerYAnchor],
+        [artist.topAnchor constraintEqualToAnchor:title.bottomAnchor], [artist.leadingAnchor constraintEqualToAnchor:badges.trailingAnchor constant:8], [artist.trailingAnchor constraintEqualToAnchor:info.trailingAnchor],
+    ]];
+    void (^layOut)(void) = ^{
+        for (int i = 0; i < 3; i++) {
+            [title setNeedsLayout];
+            [info setNeedsLayout];
+            [info layoutIfNeeded];
+        }
+    };
+    UIImageView *(^ours)(void) = ^UIImageView *{
+        for (UIView *view in info.subviews) if ([view isKindOfClass:UIImageView.class] && !view.hidden) return (UIImageView *)view;
+        return nil;
+    };
+    CGFloat (^at)(UIView *) = ^CGFloat(UIView *view) { return CGRectGetMinX(view.frame); };
+    layOut();
+    check(@"badge", ours() && fabs(at(ours()) - ceil(title.label.intrinsicContentSize.width) - 6) < 0.5 && fabs(ours().center.y - title.center.y) < 0.5 && holder.alpha == 0 && at(artist) == 0,
+          [NSString stringWithFormat:@"it starts at %.1f, the title ends at %.1f, the artist starts at %.1f", at(ours()), title.label.intrinsicContentSize.width, at(artist)]);
+    title.text = @"A Name That Is Much Too Long For The Room It Has";
+    layOut();
+    check(@"badge", CGRectGetMaxX(title.frame) < at(ours()) && CGRectGetMaxX(ours().frame) <= 243.5, [NSString stringWithFormat:@"a long title ends at %.1f and the badge goes from %.1f to %.1f", CGRectGetMaxX(title.frame), at(ours()), CGRectGetMaxX(ours().frame)]);
+    jam.hidden = NO;
+    layOut();
+    check(@"badge", !ours() && holder.alpha == 1 && at(artist) == 36 && CGRectGetMaxX(title.frame) == 243, [NSString stringWithFormat:@"beside a Jam's both are Spotify's, the artist at %.1f", at(artist)]);
+    jam.hidden = holder.hidden = YES;
+    layOut();
+    check(@"badge", !ours() && CGRectGetMaxX(title.frame) == 243, @"a song without one has none");
+    // A song change with the lyrics open: the badge follows the new title, drawn as small as it.
+    holder.hidden = NO;
+    layOut();
+    SGRPlayerPlaceTitle(title, YES);
+    title.text = @"Short";
+    layOut();
+    CGFloat ends = title.frame.origin.x + title.label.intrinsicContentSize.width * title.transform.a;
+    check(@"badge", at(ours()) > ends + 3 && at(ours()) < ends + 7 && ours().transform.d == title.transform.d, [NSString stringWithFormat:@"beside the lyrics' cover a new title ends at %.1f and the badge starts at %.1f", ends, at(ours())]);
+    holder.hidden = YES;
+    layOut();
+    check(@"badge", fabs(at(title)) < 0.1, [NSString stringWithFormat:@"beside the lyrics' cover a song without one has its title at %.1f, at the row's edge", at(title)]);
+    [info removeFromSuperview];
 }
 
 - (void)runAgentBarChecks {
@@ -2058,6 +2601,12 @@ __attribute__((constructor(101))) static void sgr_harnessDefaults(void) {
     }
     // Animated artwork, its clip served by the picture server to the shared session too.
     if ([scenario() isEqualToString:@"visualiser"]) [NSUserDefaults.standardUserDefaults setInteger:4 forKey:@"spotifyglass.redesign.player.background"];
+    if ([scenario() isEqualToString:@"customize"]) {
+        for (NSString *key in @[@"player.coverShape", @"player.coverSize", @"player.style"]) {
+            [NSUserDefaults.standardUserDefaults removeObjectForKey:[@"spotifyglass.redesign." stringByAppendingString:key]];
+        }
+        [NSUserDefaults.standardUserDefaults setInteger:2 forKey:@"spotifyglass.redesign.player.background"];
+    }
     // Still at launch, so the player looks up no clip; an address of this run's own, so the store has none of it yet.
     if ([scenario() isEqualToString:@"preview"]) {
         [NSUserDefaults.standardUserDefaults setInteger:0 forKey:@"spotifyglass.redesign.player.background"];

@@ -61,12 +61,17 @@ typedef NS_ENUM(NSInteger, SGMotionShape) {
 };
 
 // Apple Music's animated cover for an album, as a local file, or nil. `done` runs on the main queue.
-// `pixels` is the width it is shown at; the closest stream at or above it is downloaded.
-void SGMotionAlbumCover(NSString *artist, NSString *album, SGMotionShape shape, CGFloat pixels,
+// `pixels` is the width it is shown at; the closest stream at or above it is downloaded. ahead: as SGMotionFile's.
+void SGMotionAlbumCover(NSString *artist, NSString *album, SGMotionShape shape, CGFloat pixels, BOOL ahead,
                         void (^done)(NSURL *file));
 
+// The same small, for a cover the size of a card's or less: square, in the catalog's smallest stream (360 pixels wide,
+// 0.3 to 1 MB for the 10 looked at on 2026-12-24). `answered` is NO when the catalog could not be asked, so whether the
+// album has one is not known. Main queue.
+void SGMotionSmallCover(NSString *artist, NSString *album, void (^done)(NSURL *file, BOOL answered));
+
 // The album's genre and Apple Music's note about it (SGAlbumAbout.h), or nil. Asked in one
-// pass with SGMotionAlbumCover, the two share one search. Kept for the launch. `done` runs on the main queue.
+// pass with SGMotionAlbumCover, the two share one search. Kept for a week. `done` runs on the main queue.
 @class SGAlbumAbout;
 void SGMotionAlbumAbout(NSString *artist, NSString *album, void (^done)(SGAlbumAbout *about));
 
@@ -78,7 +83,8 @@ void SGMotionAlbumEditions(NSString *artist, NSString *album, void (^done)(NSArr
 // album, so the next SGMotionAlbumCover asks again. Main queue.
 void SGMotionSetAlbumEdition(NSString *artist, NSString *album, NSString *edition);
 
-// The artist's logo from Apple Music, a transparent PNG `pixels` wide, or nil. Main queue.
+// The artist's logo from Apple Music, a transparent PNG `pixels` wide, or nil. Kept for 30 days, and that there is none
+// for a week. Main queue.
 void SGMotionArtistLogo(NSString *artist, CGFloat pixels, void (^done)(UIImage *logo));
 
 // The width a full-screen clip is downloaded at: three quarters of the screen's pixels. A tall cover at the
@@ -86,7 +92,7 @@ void SGMotionArtistLogo(NSString *artist, CGFloat pixels, void (^done)(UIImage *
 CGFloat SGMotionPixels(void);
 
 // Apple Music's catalog songs with this ISRC, each with its isrc, durationInMillis and hasHaptics, or nil
-// when the catalog could not be asked. Kept for the launch. Main queue.
+// when the catalog could not be asked. The answers asked for last are kept in memory. Main queue.
 void SGMotionSongsWithISRC(NSString *isrc, void (^done)(NSArray *songs));
 
 // Where moving artwork comes from (MotionSources.m): the keys that are on, in the order they are asked,
@@ -104,8 +110,8 @@ NSURL *SGMotionCanvasIn(NSDictionary *metadata);
 void SGMotionServiceCanvas(NSString *uri, void (^done)(NSURL *canvas));
 // The first clip the order finds for the track `uri`, as a local file, or nil, and the key of the source it
 // came from. `canvas` is the track's Canvas video, nil when its metadata names none, and then Spotify's
-// Canvas service is asked for it. Main queue.
-void SGMotionClipFor(NSString *uri, NSURL *canvas, NSString *artist, NSString *album, SGMotionShape shape, CGFloat pixels,
+// Canvas service is asked for it. ahead: as SGMotionFile's. Main queue.
+void SGMotionClipFor(NSString *uri, NSURL *canvas, NSString *artist, NSString *album, SGMotionShape shape, CGFloat pixels, BOOL ahead,
                      void (^done)(NSURL *file, NSString *source));
 
 // Follows the player for one user of moving artwork, the lock screen or the redesign's player
@@ -126,11 +132,15 @@ void SGMotionClipFor(NSString *uri, NSURL *canvas, NSString *artist, NSString *a
 @class SGModRow;
 SGModRow *SGMotionSourcesRow(void);
 
-// Any remote video (a Canvas) as a local file, or nil. Main queue.
-void SGMotionFile(NSURL *remote, void (^done)(NSURL *file));
-// Where a video the mod makes itself is kept under `key`, among the downloads, which are kept to the
-// newest few. Whether it is there yet is the caller's to check. Any thread.
+// Any remote video (a Canvas) as a local file, or nil. ahead: for a song that does not play yet, so it is not downloaded
+// over cellular or a personal hotspot; asked for again without it, it is. Main queue.
+void SGMotionFile(NSURL *remote, BOOL ahead, void (^done)(NSURL *file));
+// Where a video the mod makes itself is kept under `key`, among the downloads. Whether it is there yet is the caller's to
+// check. The key names the version of what draws it, so that a change there is not hidden by old clips. Any thread.
 NSURL *SGMotionMadeFile(NSString *key);
+// The store lets go of the clips used longest ago, but not of one that an `owner` holds: the view that plays it, or what
+// hands it to the system. An owner holds one, until it holds another, or nil, or is gone. Any thread.
+void SGMotionHold(id owner, NSURL *file);
 
 // The first frame of a local video. Main queue.
 void SGMotionPoster(NSURL *file, void (^done)(UIImage *poster));

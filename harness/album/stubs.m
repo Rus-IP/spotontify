@@ -1,6 +1,7 @@
 // What the harness does not compile: the accent hook (SGRAccent.x) and the repaint hook (SGRRepaint.x).
 #import <UIKit/UIKit.h>
 UIColor *SGRAccentColor(void) { return nil; }
+BOOL SGRAccentSwap(CGFloat *r, CGFloat *g, CGFloat *b) { return NO; }
 __weak UIView *sgr_nowPlayingRoot = nil;
 NSHashTable<UIView *> *sgr_nowPlayingPainted = nil;
 __weak UIView *sgr_lyricsCardRoot = nil;
@@ -20,7 +21,9 @@ BOOL SGRPlayerIsTransitioning(void) { return NO; }
 void SGRObservePlayerTransition(id owner, void (^began)(id owner), void (^ended)(id owner)) {}
 
 // Shared/Fonts/FontImport.m: no font of the user's own in the harness.
-NSString *SGRegisterCustomFont(void) { return nil; }
+NSArray<UIFontDescriptor *> *SGCustomFontFaces(void) { return @[]; }
+UIFontDescriptor *SGFontFaceNearest(NSArray<UIFontDescriptor *> *faces, UIFontWeight weight) { return nil; }
+void SGRegisterCustomFont(NSSet<NSString *> *taken) {}
 
 // MotionSources.m: Apple Music is on, as it is by default.
 BOOL SGMotionAppleMusicOn(void) { return YES; }
@@ -50,21 +53,31 @@ void SGRAlbumPickClip(NSString *albumID, void (^done)(UIImage *, NSURL *)) { }
 void SGRAlbumRemoveCover(NSString *albumID) { }
 UIViewController *SGTopController(void) { return nil; }
 
+#import "Redesigned/Kit/SGRHeaderInfo.h"
 #import "Redesigned/Kit/SGRLogo.h"
 #import "Redesigned/Kit/SGRDrawnCover.h"
 #import "Shared/Player/PlayerEvents.h"
 #import "Shared/SpotifyMetadata/SpotifyMetadata.h"
 BOOL SGPlayerIsOpen(void) { return NO; }
+// Only its picture: what draws one (SGRLogoPicture.m) and moves it is not in the mock.
+@implementation SGRLogo
++ (instancetype)logoWithImage:(UIImage *)image {
+    SGRLogo *logo = [self new];
+    logo->_still = image;
+    return logo;
+}
+@end
+void SGRShowLogo(SGRHeaderInfo *info, SGRLogo *logo) { [info showTitleImage:logo.still]; }
 // `logo`: the user has put a picture in the title's place, drawn at its tallest (64pt). It is read off the main thread, as theirs is.
 BOOL SGRHasLogo(NSString *itemID) { return argument(@"logo"); }
-void SGRLoadLogo(NSString *itemID, void (^done)(UIImage *)) {
+void SGRLoadLogo(NSString *itemID, void (^done)(SGRLogo *)) {
     UIImage *logo = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(240, 120)] imageWithActions:^(UIGraphicsImageRendererContext *c) {
         [UIColor.systemYellowColor setFill];
         [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, 240, 120) cornerRadius:24] fill];
     }];
-    dispatch_async(dispatch_get_main_queue(), ^{ done(logo); });
+    dispatch_async(dispatch_get_main_queue(), ^{ done([SGRLogo logoWithImage:logo]); });
 }
-UIMenu *SGRLogoMenu(NSString *itemID, void (^changed)(void)) { return nil; }
+UIMenu *SGRLogoMenu(NSString *itemID, SGRHeaderInfo *info, void (^changed)(void)) { return nil; }
 UIImage *SGRLocalFilesCover(void) { return nil; }
 void SGSpotifyShowCover(NSString *showURI, void (^done)(UIImage *)) { if (done) done(nil); }
 
@@ -92,3 +105,16 @@ void SGRHarnessAlbumAbout(NSString *artist, NSString *album, void (^done)(SGAlbu
     if (!argument(@"past")) { done(about); return; }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ done(about); });
 }
+
+// The place kept of an album left part way, for `continue`. A tap on the line answers in the log.
+#import "Shared/Player/SGAlbumPlaces.h"
+#import "Shared/Player/PlayerState.h"
+SGPlace *SGAlbumPlace(NSString *album) {
+    return argument(@"continue") ? [SGPlace placeInContext:album track:@"spotify:track:1" title:@"I Can't Help It" seconds:134] : nil;
+}
+NSString *SGPlaceLine(SGPlace *place) { return [place.title stringByAppendingString:@", 2:14"]; }
+NSString *SGPlaceSpoken(SGPlace *place) { return [place.title stringByAppendingString:@", 2 minutes, 14 seconds"]; }
+void SGContinueAlbum(SGPlace *place) { NSLog(@"[harness] continue tapped"); }
+void SGAddPlayerStateObserver(id<SGPlayerStateObserver> observer) {}
+id SGPlayer(void) { return nil; }
+NSString *SGURIString(id uri) { return [uri description]; }

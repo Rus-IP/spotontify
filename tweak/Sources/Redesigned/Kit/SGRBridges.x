@@ -183,7 +183,7 @@ static void fetchPicture(NSString *key, NSURL *url, NSUInteger gen, NSUInteger a
                 return;
             }
             if (!image) {
-                artworkLog(@"%@ not fetched (%ld, %@), attempt %lu", key, (long)status, error.localizedDescription, (unsigned long)attempt + 1);
+                artworkLog(@"%@ not fetched (%ld, %@), attempt %lu", key, (long)status, SGErrorCode(error), (unsigned long)attempt + 1);
                 if (isOfflineError(error) || attempt + 1 >= kFetchAttempts) {
                     sg_wantedFailed = YES;
                     postArtworkState();

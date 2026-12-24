@@ -65,8 +65,6 @@ static const CGFloat kRowAboveSafeArea = 20, kRowMinBottom = 34, kFooterMinBotto
 static const CGFloat kFooterGlyphsHalf = 14;
 // Fallback controls follow ratio when no DurationElementUnit sits above the controls (e.g. AI DJ).
 static const CGFloat kControlsShare = 0.3;
-// The volume row's sides, the player's own margin.
-static const CGFloat kVolumeMargin = 24;
 // And the controls go up this much over it, so the gaps above and below the volume row match.
 static const CGFloat kVolumeLift = 10;
 
@@ -165,17 +163,20 @@ static NSString *playingEpisode(void) {
     return [uri hasPrefix:prefix] && uri.length > prefix.length ? [uri substringFromIndex:prefix.length] : nil;
 }
 
-static void lyricsTapped(void) {
+BOOL SGRPlayerOpenTranscript(void) {
     NSString *episode = playingEpisode();
-    if (episode && !SGRPlayerLyricsOpen())
-        SGOpenSpotifyURI([NSURL URLWithString:[@"spotify:readalong:" stringByAppendingString:episode]]);
-    else SGRPlayerToggleLyrics();
+    return episode && SGOpenSpotifyURI([NSURL URLWithString:[@"spotify:readalong:" stringByAppendingString:episode]]);
+}
+
+static void lyricsTapped(void) {
+    if (SGRPlayerLyricsOpen() || !SGRPlayerOpenTranscript()) SGRPlayerToggleLyrics();
 }
 
 void SGRPlayerLyricsChanged(void) {
     SGRPlayerMotionLyricsChanged();
     SGRPlayerVisualiserUpdate();
     SGRPlayerSkinUpdate();
+    SGRPlayerLyricLineUpdate();
     SGRPlayerLandscapeLyricsChanged();
     SGRPlayerLyricsButtonFollow(sg_lyricsGlyph);
 }
@@ -800,6 +801,18 @@ static CGFloat controlsFollowOffset(UIView *stack, UIView *above, UIView *row, C
     return MAX(0, round((topEdge + bottomEdge) / 2 - above.center.y));
 }
 
+// The stack moves its arranged views around with no pass of the footer.
+static void followStack(UIView *stack, UIView *row) {
+    static NSMapTable<UIView *, UIView *> *rows;
+    if (!rows) rows = [NSMapTable weakToWeakObjectsMapTable];
+    [rows setObject:row forKey:stack];
+    if (SGRObservesLayout(stack)) return;
+    SGRObserveLayout(stack, ^(UIView *laidOut) {
+        UIView *footer = [rows objectForKey:laidOut];
+        if (footer.superview == laidOut) SGRPlayerLowerRow(footer);
+    });
+}
+
 void SGRPlayerLowerRow(UIView *row) {
     UIView *stack = row.superview, *player = stack.superview;
     UIWindow *window = row.window;
@@ -826,13 +839,16 @@ void SGRPlayerLowerRow(UIView *row) {
     CGFloat controlsOffset = volume ? -kVolumeLift : (controls ? controlsFollowOffset(stack, above, row, move) : 0);
     CGAffineTransform follow = CGAffineTransformMakeTranslation(0, controls ? controlsOffset : 0);
     if (above && controls && !CGAffineTransformEqualToTransform(above.transform, follow)) above.transform = follow;
+    if (controls) SGRPlayerSpaceRows((UIStackView *)stack, above);
+    followStack(stack, row);
     SGRPlayerPaintCover(stack);
-    if (volume && !SGRPlayerPlaceVolume(stack, above, row, kVolumeMargin)) {
+    CGFloat side = SGRPlayerSide((UIStackView *)stack);
+    if (volume && !SGRPlayerPlaceVolume(stack, above, row, side)) {
         controlsOffset = controlsFollowOffset(stack, above, row, move);
         follow = CGAffineTransformMakeTranslation(0, controlsOffset);
         if (!CGAffineTransformEqualToTransform(above.transform, follow)) above.transform = follow;
     } else if (!volume) {
-        SGRPlayerPlaceVolume(stack, nil, row, kVolumeMargin);
+        SGRPlayerPlaceVolume(stack, nil, row, side);
     }
 
     SGRFooterReach *reach = objc_getAssociatedObject(row, &kReachKey);
@@ -894,7 +910,7 @@ static UIImage *cutDisc(NSString *symbol) {
     }];
 }
 
-// Shuffle and repeat hidden under Hide on the player leave nothing to say they are on: the queue button says it
+// Shuffle and repeat switched off under On the player leave nothing to say they are on: the queue button says it
 // for the hidden one, with a disc over its glyph's top right and a VoiceOver value.
 static void keepQueueBadge(SPTPlayerState *state) {
     static char kBadgeViewKey, kShownKey, kContrastKey;

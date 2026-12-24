@@ -91,7 +91,7 @@ static CAKeyframeAnimation *keyframes(NSString *path, NSArray *values, NSArray<N
     _dots = [NSMutableArray array];
     _crests = [NSMutableArray array];
     CGPoint centre = CGPointMake(kField / 2, kField / 2);
-    UIColor *accent = SGGreen();
+    UIColor *accent = SGAccentMark();
     for (NSInteger ring = 0; ring < kRings; ring++) {
         CGFloat radius = kFirstRadius + ring * kRingGap;
         NSInteger count = MAX(6, lround(2 * M_PI * radius / kDotGap));
@@ -155,17 +155,17 @@ static CAKeyframeAnimation *keyframes(NSString *path, NSArray *values, NSArray<N
 }
 
 - (CGSize)sizeThatFits:(CGSize)size {
-    return CGSizeMake(size.width, kField + kCaptionGap + [self captionHeightForWidth:size.width - 2 * self.layoutMargins.left] + kBottom);
+    return CGSizeMake(size.width, kField + kCaptionGap + [self captionHeightForWidth:size.width - self.layoutMargins.left - self.layoutMargins.right] + kBottom);
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGFloat width = self.bounds.size.width, inset = self.layoutMargins.left;
+    CGFloat inset = self.layoutMargins.left, inner = self.bounds.size.width - inset - self.layoutMargins.right;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    _field.position = CGPointMake(width / 2, kField / 2);
+    _field.position = CGPointMake(inset + inner / 2, kField / 2);
     [CATransaction commit];
-    _caption.frame = CGRectMake(inset, kField + kCaptionGap, width - 2 * inset, [self captionHeightForWidth:width - 2 * inset]);
+    _caption.frame = CGRectMake(inset, kField + kCaptionGap, inner, [self captionHeightForWidth:inner]);
 }
 
 - (BOOL)accessibilityActivate {

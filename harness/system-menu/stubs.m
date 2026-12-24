@@ -1,5 +1,5 @@
 // What the menu's real sources call that this harness does not exercise: the playlist's Sort, the player's
-// background photo, Pixie downloads, lyrics refetch and the glass repaint hooks all do nothing.
+// Pixie downloads, lyrics refetch and the glass repaint hooks all do nothing.
 #import <UIKit/UIKit.h>
 #import "Redesigned/Kit/SGRAccent.h"
 #import "Redesigned/Kit/SGRRepaint.h"
@@ -18,11 +18,22 @@ UIView *SGRPlaylistMoreSortSource(UIView *more, NSString **title, BOOL *visible)
 NSArray<NSString *> *SGRPlayerBackgroundNames(void) { return @[@"Still", @"Colors", @"Fluid", @"Animated", @"Visualizer", @"Black", @"Photo"]; }
 BOOL SGRPlayerHasPhoto(void) { return NO; }
 void SGRPlayerPickPhoto(void (^done)(void)) {}
+void SGRPlayerShowLandscape(BOOL show) {}
 void SGAddPlayerStateObserver(id<SGPlayerStateObserver> observer) {}
 void SGLyricsFetchAgain(NSString *trackID) {}
 BOOL SGPixieCanDownloadTrack(NSString *uri) { return NO; }
 void SGPixieDownloadTrack(NSString *uri, NSString *title) {}
 void SGPixieReadTrackState(NSString *uri, NSTimeInterval timeout, void (^done)(SGPixieTrackState state)) {}
 UIViewController *SGPlayerSpeedPitchPanelController(void) { return nil; }
+// Shared/LyricsPiP: the lyrics offer no Picture in Picture here.
+UIAction *SGLyricsPiPAction(void) { return nil; }
+// SponsorBlock: submitting and voting are off, so the menu has no row for them.
+BOOL SGSponsorBlockContributeAvailable(void) { return NO; }
+void SGSponsorBlockShowContribute(void) {}
 // Theme/PlayerSkin.x: the Standard player style adds no row.
 UIAction *SGRPlayerSkinDeviceItem(void) { return nil; }
+
+// Redesigned/Player/PlayerCustomize.m: the item alone.
+UIAction *SGRPlayerCustomizeItem(UIView *more) {
+    return [UIAction actionWithTitle:@"Customize Player" image:nil identifier:nil handler:^(__unused UIAction *action) { NSLog(@"[harness] customize"); }];
+}

@@ -25,6 +25,7 @@
 #import "Shared/Player/SpeedPitch.h"
 #import "Shared/SponsorBlock/SGSponsorBlockOverlay.h"
 #import "Player.h"
+#import "PlayerChorus.h"
 
 static const CGFloat kSkipGlyphSize = 32, kPlayGlyphSize = 44;
 // A spinner that is still up this long after a state change is buffering, not a track starting.
@@ -100,7 +101,7 @@ static void skipGlyph(UIView *host, NSString *identifier, const void *findKey, N
 
 #pragma mark - shuffle and repeat
 
-// Each switched on under Hide on the player (SGRKeyPlayerHideShuffle, SGRKeyPlayerHideRepeat), read at launch. By
+// Each switched off under On the player (SGRKeyPlayerHideShuffle, SGRKeyPlayerHideRepeat), read at launch. By
 // alpha in their slots (with both gone, previous and next spread over them: spreadControls): the row is Spotify's
 // stack of five, and setting `hidden` in an Encore stack crashes. Kept by SGRSuppress, since Spotify's state render
 // sets a button's alpha back to 1 when shuffle or repeat changes.
@@ -141,7 +142,7 @@ static void suppressButton(UIView *button) {
 }
 
 // Issue #162: with both gone, previous and next spread out over the room the two left, the way the Music app sets
-// its three controls: a quarter of the row's span either side of play, which stays in the middle. The row is
+// its three controls: 106 points either side of play, which stays in the middle, or as near as a narrow row allows. It is
 // Spotify's stack of five, so they move by a translation of the arranged view that holds each, as the footer's
 // glyphs do (SGRPlayerTranslateArranged): a transform survives the stack laying them out again, and the holder
 // takes its touches along. With only one of the two gone they stay in their slots, so play stays centered between
@@ -149,6 +150,7 @@ static void suppressButton(UIView *button) {
 // repeat for a new one after the controls lay out (SGRPlayerButtonArrival), and a pass that missed the button would
 // put previous and next back with no later pass to spread them again. A row of another shape (a podcast's) gets
 // its holders back where the stack puts them.
+static const CGFloat kReach = 106;
 static char kQuietKey, kMovedKey;
 // The ends of the row shuffle and repeat were last found in.
 static __weak UIView *sg_shuffleSlot;
@@ -207,7 +209,7 @@ static void spreadControls(UIView *host, UIStackView *row, NSArray<UIView *> *ar
     UIView *first = arranged[0], *last = arranged[4];
     // Centers and bounds are where the stack put the holders, untouched by their transforms.
     CGFloat start = first.center.x - CGRectGetWidth(first.bounds) / 2, end = last.center.x + CGRectGetWidth(last.bounds) / 2;
-    CGFloat middle = arranged[2].center.x, reach = (end - start) / 4;
+    CGFloat middle = arranged[2].center.x, reach = MAX((end - start) / 4, MIN(kReach, (end - start) / 3));
     // The side previous is on (the right in a right-to-left layout); next goes to the other.
     CGFloat side = before.center.x < middle ? -1 : 1;
     moveHolder(before, row, middle + side * reach);
@@ -406,6 +408,7 @@ BOOL SGRSeekTapLands(UIView *unit, UISlider *slider, CGPoint point) {
     if (!slider.window || !slider.enabled || ![slider isDescendantOfView:unit] || !SGShownUnder(slider, unit) || !CGRectContainsPoint(unit.bounds, point)) return NO;
     CGRect bar = [unit convertRect:slider.bounds fromView:slider];
     if (point.x < CGRectGetMinX(bar) - kSeekReach || point.x > CGRectGetMaxX(bar) + kSeekReach) return NO;
+    if (SGRChorusTakes(unit, point)) return NO;
     CGRect bounds = slider.bounds;
     CGRect thumb = [slider thumbRectForBounds:bounds trackRect:[slider trackRectForBounds:bounds] value:slider.value];
     if (CGRectContainsPoint(CGRectInset([unit convertRect:thumb fromView:slider], -kThumbSlop, -kThumbSlop), point)) return NO;
@@ -414,6 +417,11 @@ BOOL SGRSeekTapLands(UIView *unit, UISlider *slider, CGPoint point) {
         if ([time isKindOfClass:UIView.class] && !time.hidden && CGRectContainsPoint([unit convertRect:time.bounds fromView:time], point)) return NO;
     }
     return YES;
+}
+
+void SGRSeekTapForget(void) {
+    sg_seekTarget = -1;
+    sg_seekHeldUntil = 0;
 }
 
 static BOOL seekHeld(void) {
@@ -544,10 +552,7 @@ static void watchSlider(UIView *host) {
 
 // A finger on the bar after a tap: its own seek has the say, so the tap's check lets go.
 - (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
-    if ((UISlider *)self == sg_seekSlider) {
-        sg_seekTarget = -1;
-        sg_seekHeldUntil = 0;
-    }
+    if ((UISlider *)self == sg_seekSlider) SGRSeekTapForget();
     return %orig;
 }
 

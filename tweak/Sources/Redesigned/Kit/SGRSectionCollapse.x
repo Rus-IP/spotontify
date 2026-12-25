@@ -100,7 +100,7 @@ static void scheduleCollapseInvalidate(UICollectionView *list, UICollectionViewL
         objc_setAssociatedObject(strongLayout, &kPendingInvalidateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         CGPoint offset = strongList ? strongList.contentOffset : CGPointZero;
         [strongLayout invalidateLayout];
-        if (strongList && !CGPointEqualToPoint(strongList.contentOffset, offset)) {
+        if (strongList && !strongList.isDecelerating && !CGPointEqualToPoint(strongList.contentOffset, offset)) {
             strongList.contentOffset = offset;
         }
     };

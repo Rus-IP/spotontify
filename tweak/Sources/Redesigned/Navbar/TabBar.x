@@ -1005,6 +1005,11 @@ static BOOL canShowSearchRow(UIView *stockBar, NSUInteger count) {
         stockBar.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassCompact;
 }
 
+static BOOL sg_deferSearchPillUpdate;
+static __weak SGRBrowseSearchPill *sg_pendingSearchPill;
+static __weak UIView *sg_pendingSearchBrowse;
+static CGRect sg_pendingSearchFrame, sg_pendingSearchCollapsed;
+
 static void syncBarCore(UIView *stockBar, NSArray<UIView *> *sources, UIView *active, BOOL search) {
     sg_stockBar = stockBar;
 
@@ -1127,7 +1132,16 @@ static void syncBarCore(UIView *stockBar, NSArray<UIView *> *sources, UIView *ac
     CGRect searchSlot = systemSearchSlot(host);
     CGRect collapsed = CGRectMake(width - kPlatterInset - kSearchHeight, CGRectGetMinY(searchSlot), kSearchHeight, kSearchHeight);
     UIView *browse = search && !input ? browseForTab(stockBar, active) : nil;
-    [pill updateSource:browse frame:minimized ? collapsed : searchSlot from:input ? CGRectZero : collapsed];
+    CGRect pillFrame = minimized ? collapsed : searchSlot;
+    CGRect pillFrom = input ? CGRectZero : collapsed;
+    if (sg_deferSearchPillUpdate) {
+        sg_pendingSearchPill = pill;
+        sg_pendingSearchBrowse = browse;
+        sg_pendingSearchFrame = pillFrame;
+        sg_pendingSearchCollapsed = pillFrom;
+    } else {
+        [pill updateSource:browse frame:pillFrame from:pillFrom];
+    }
     if (browse && pill.superview == host) SGRLegacySetBrowseSearchHosted(browse);
     else if (!input) SGRLegacySetBrowseSearchHosted(nil);
 
@@ -1238,7 +1252,13 @@ static void syncBar(UIView *stockBar) {
     CGPoint oldCenter = bar.center;
     CGRect oldBounds = bar.bounds;
     BOOL oldApartVisible = apartBar && !apartBar.hidden && apartBar.alpha > 0.01;
+    sg_transitioning = YES;
     sg_searchMode = search;
+    sg_deferSearchPillUpdate = YES;
+    sg_pendingSearchPill = nil;
+    sg_pendingSearchBrowse = nil;
+    sg_pendingSearchFrame = CGRectZero;
+    sg_pendingSearchCollapsed = CGRectZero;
     // Lay out destinations without animation so setItems: never runs inside an animation block.
     [UIView performWithoutAnimation:^{
         syncBarCore(stockBar, sources, active, search);
@@ -1250,19 +1270,28 @@ static void syncBar(UIView *stockBar) {
             [host layoutIfNeeded];
         }
     }];
+    sg_deferSearchPillUpdate = NO;
+    SGRBrowseSearchPill *pendingPill = sg_pendingSearchPill;
+    UIView *pendingBrowse = sg_pendingSearchBrowse;
+    CGRect pendingSearchFrame = sg_pendingSearchFrame;
+    CGRect pendingSearchCollapsed = sg_pendingSearchCollapsed;
+    sg_pendingSearchPill = nil;
+    sg_pendingSearchBrowse = nil;
     CGAffineTransform targetTransform = bar.transform;
     CGPoint targetCenter = bar.center;
     CGRect targetBounds = bar.bounds;
     BOOL scaleChanged = !CGAffineTransformEqualToTransform(oldTransform, targetTransform);
-    if (scaleChanged) {
-        // Scaled bars animate via bounds/center/transform rather than moveFrom's frame assignment.
-        [before.frames removeObjectForKey:bar];
-    }
+    CGFloat oldScale = oldTransform.a;
+    CGPoint oldOrigin = CGPointMake(oldCenter.x - oldScale * oldBounds.size.width / 2.0,
+                                    oldCenter.y - oldScale * oldBounds.size.height / 2.0);
+    CGPoint startCenter = CGPointMake(oldOrigin.x + oldScale * targetBounds.size.width / 2.0,
+                                      oldOrigin.y + oldScale * targetBounds.size.height / 2.0);
     BOOL targetApartHidden = apartBar ? apartBar.hidden : YES;
     [UIView performWithoutAnimation:^{
         if (scaleChanged) {
-            bar.bounds = oldBounds;
-            bar.center = oldCenter;
+            // Keep bar.bounds at targetBounds to avoid autoresizesSubviews corrupting moveFrom targets
+            // or triggering mid-spring -[UITabBar layoutSubviews] overwrites.
+            bar.center = startCenter;
             bar.transform = oldTransform;
         }
         if (apartBar && !targetApartHidden && !oldApartVisible) apartBar.alpha = 0;
@@ -1270,17 +1299,19 @@ static void syncBar(UIView *stockBar) {
     SGRNowPlayingBarMoving(YES);
     moveFrom(host, before, bar, nil, NO, ^{
         if (scaleChanged) {
-            bar.bounds = targetBounds;
             bar.center = targetCenter;
             bar.transform = targetTransform;
         }
         if (apartBar && !targetApartHidden) apartBar.alpha = 1;
+        // Run pill update inside moveFrom's live animation block so enter/exit animate smoothly.
+        [pendingPill updateSource:pendingBrowse frame:pendingSearchFrame from:pendingSearchCollapsed];
         SGRNowPlayingBarFollowTabBar();
     }, ^(BOOL finished) {
         (void)finished;
         SGRNowPlayingBarMoving(NO);
         if (apartBar && sg_searchMode == search) apartBar.hidden = targetApartHidden;
     });
+    sg_transitioning = NO;
     syncing = NO;
 }
 
@@ -1348,12 +1379,9 @@ void SGRSetPlayerMorphActive(BOOL active) {
 static void setMinimized(BOOL minimized, BOOL animated);
 
 // The scroll asks from inside -[UIScrollView setContentOffset:], which Spotify can call inside an animation of
-// its own: a block, whose length the spring then took, or a property animator held part way, which kept the bar's
-// and the card's moves at its fraction for good, the circle stopped half way along the row and the card half way
-// down to it (harness/tabbar, `nested`). So an animated change asked for inside an animation is made on the main
-// queue's next turn, outside it, and only if nothing was asked for since; one asked for outside any is made at
-// once. A change with no animation stays at once too: the player's transition takes its pictures of the bars
-// right after asking. The same for the capsule bar below iOS 26 (TabBarLegacy.x), which makes the change itself.
+// its own (or during active layout/scrolling). Animated changes are therefore always deferred to the next turn of
+// the main queue, coalesced so only the latest request runs. Non-animated changes stay synchronous because the
+// player's transition snapshots the bars immediately after asking. The same applies to TabBarLegacy.x below iOS 26.
 static NSUInteger sg_request;
 
 static void applyMinimized(BOOL minimized, BOOL animated) {

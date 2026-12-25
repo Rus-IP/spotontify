@@ -415,9 +415,15 @@ static char kSearchPillGlassKey, kSearchPillDimKey, kSearchPillFilmKey;
         }
         return;
     }
-    NSString *title = labelIn(source).text ?: source.accessibilityLabel;
+    UILabel *srcLabel = labelIn(source);
+    NSString *title = srcLabel.text ?: source.accessibilityLabel;
     _prompt.text = title.length ? title : NSLocalizedString(@"Search", nil);
     self.accessibilityLabel = _prompt.text;
+    UIFont *srcFont = srcLabel.font;
+    if (srcFont && srcFont.pointSize >= 13 && srcFont.pointSize <= 18) {
+        UIFont *matched = [UIFont systemFontOfSize:srcFont.pointSize weight:UIFontWeightRegular];
+        if (![_prompt.font isEqual:matched]) _prompt.font = matched;
+    }
     if (!_presented) {
         _presented = YES;
         ++_presentationEpoch;

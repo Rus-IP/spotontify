@@ -278,6 +278,7 @@ static CGFloat keyboardOverlap(UIWindow *window) {
 // The borrowed pill stays in window coordinates throughout the transition.
 // A layout pass on the native header must never move its visible geometry.
 static CGRect presentationFrameInWindow(UIView *view);
+static void alignSearchText(SGRLegacySearchDock *dock, UIView *fill);
 static void finishFloatingEntry(SGRLegacySearchDock *dock) {
     if (!dock.floatingEntry || sg_dock != dock) return;
     dock.floatingEntry = NO;
@@ -292,6 +293,7 @@ static void finishFloatingEntry(SGRLegacySearchDock *dock) {
         dock.closeButton.frame = dock.cancelTarget;
         dock.fieldBacking.frame = dock.fieldTarget;
         [dock.fieldBacking layoutIfNeeded];
+        alignSearchText(dock, fieldFill(dock.nativeRow));
         SGRLegacySearchPillShowsPrompt(dock.fieldBacking, NO);
         dock.nativeRow.alpha = dock.originalAlpha;
         dock.cancelBacking.alpha = dock.closeButton.alpha = dock.clearButton.alpha = 1;
@@ -737,8 +739,27 @@ static void alignSearchText(SGRLegacySearchDock *dock, UIView *fill) {
         [dock.appliedTextFrames setObject:[NSValue valueWithCGRect:target] forKey:text];
         if (!CGRectEqualToRect(text.frame, target)) text.frame = target;
         if ([identifier isEqualToString:@"SearchBarSearch.Placeholder"]) {
-            CGFloat start = leadingIn(dock, text)+leadingInset(dock, text.textContainerInset)+text.textContainer.lineFragmentPadding;
-            if (start >= 36 && start <= 52) textStart = start;
+            // Reset horizontal scroll offset and align the actual rendered first glyph to textStart (dock x=42).
+            if (fabs(text.contentOffset.x) > 0.5) [text setContentOffset:CGPointMake(0, text.contentOffset.y) animated:NO];
+            UITextPosition *begin = text.beginningOfDocument;
+            CGRect caret = begin ? [text caretRectForPosition:begin] : CGRectNull;
+            if (!CGRectIsNull(caret) && !CGRectIsEmpty(caret) && isfinite(caret.origin.x)) {
+                CGRect caretInDock = [text convertRect:caret toView:dock];
+                CGFloat glyphLeading = mirrored(dock)
+                    ? (CGRectGetMaxX(dock.fieldTarget) - CGRectGetMaxX(caretInDock))
+                    : (CGRectGetMinX(caretInDock) - CGRectGetMinX(dock.fieldTarget));
+                CGFloat delta = textStart - glyphLeading;
+                if (isfinite(delta) && fabs(delta) > 0.5 && fabs(delta) < 30) {
+                    CGRect adjusted = target;
+                    adjusted.origin.x += mirrored(dock) ? -delta : delta;
+                    target = adjusted;
+                    [dock.appliedTextFrames setObject:[NSValue valueWithCGRect:target] forKey:text];
+                    text.frame = target;
+                }
+            } else {
+                CGFloat start = leadingIn(dock, text)+leadingInset(dock, text.textContainerInset)+text.textContainer.lineFragmentPadding;
+                if (start >= 36 && start <= 52) textStart = start;
+            }
         }
         if (input) {
             // Some native layout paths restore the frame to x=8 after the

@@ -21,6 +21,12 @@ CGFloat SGRSkeletonSafeTop(UIView *view);
 // Fill color for bars, circles and thumbnails. Defaults to opaque white 0.17 (strictly above 0.10 so SGRAmoled.x
 // never repaints it black). Glass surfaces (such as the friends popover) may set a translucent white instead.
 @property (nonatomic, strong) UIColor *shapeColor;
+// Optional layout hints for SGRSkeletonHeaderMedia, reset on -clear.
+@property (nonatomic) CGFloat actionRowY;
+@property (nonatomic) NSUInteger actionCount;
+@property (nonatomic) BOOL hasEditorialNote;
+@property (nonatomic) BOOL hasCurationChips;
+@property (nonatomic) CGFloat rowsTopOverride;
 // The picture's place at the top of the page, from y 0 down to `bottom`, its last stretch fading into the field
 // as the cover dissolves into it.
 - (void)addPictureTo:(CGFloat)bottom;

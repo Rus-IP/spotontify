@@ -9,3 +9,7 @@ BOOL SGRBrightBehind(UIView *view, void (^changed)(UIView *view));
 void SGRMeasureBehind(UIView *view, CGRect part);
 // For a pane that is taken off or switched off: nothing is measured until SGRBrightBehind asks again.
 void SGRStopBehind(UIView *view);
+// Seeds the tracker behind `view` with `bright` immediately before it appears, avoiding a frame-0 wait.
+void SGRSeedBehind(UIView *view, BOOL bright);
+// Last reported brightness behind a visible pane in the lower quarter of its window.
+BOOL SGRLastBottomBright(void);

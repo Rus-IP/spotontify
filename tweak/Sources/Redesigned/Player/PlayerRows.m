@@ -31,7 +31,7 @@ BOOL SGRPlayerSpacesRows(UIStackView *stack) {
 }
 
 CGFloat SGRPlayerSide(UIStackView *stack) {
-    return SGRPlayerSpacesRows(stack) ? 32 - CGRectGetMinX(stack.frame) : 24;
+    return SGRPlayerSpacesRows(stack) ? 24 - CGRectGetMinX(stack.frame) : 24;
 }
 
 static UIView *arrangedOf(UIStackView *stack, UIView *view) {

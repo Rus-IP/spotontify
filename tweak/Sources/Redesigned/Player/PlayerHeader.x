@@ -30,8 +30,8 @@
 static char kHeadingKey, kHeadingTouchKey, kCloseKey, kMoreKey, kNameKey, kGrabberKey, kTouchKey, kRowMoreKey, kPressKey, kRefuseKey;
 
 static const CGFloat kBarWidth = 60, kBarHeight = 4;
-static const CGFloat kBarMiddle = 9;      // below the header row's top
-static const CGFloat kNameDrop = 6;       // the name moved down, clear of the bar
+static const CGFloat kBarMiddle = 0;      // below the header row's top
+static const CGFloat kNameDrop = 3;       // the name moved down, clear of the bar
 static const CGFloat kTouchWidth = 160, kTouchHeight = 44;
 static const CGFloat kTouchFoot = 18;     // how far into the header row the touch reaches: to the name's text
 static const CGFloat kHeadingDrop = 14;   // the DJ's button moved down, so that 44 pt of it are clear of the bar's touch,
@@ -173,6 +173,14 @@ static void placeHeading(UIView *header, UIView *branch, BOOL closes) {
         objc_setAssociatedObject(header, &kHeadingTouchKey, touch, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         touch.heading = heading;
     }
+    for (UIView *sub in [player.subviews copy]) {
+        if ([sub isKindOfClass:SGRPlayerGrabberTouch.class]) {
+            SGRPlayerGrabberTouch *other = (SGRPlayerGrabberTouch *)sub;
+            if (!other.bar || !other.bar.superview || (other.bar.superview == header && other != touch)) {
+                [other removeFromSuperview];
+            }
+        }
+    }
     putOver(branch, touch);
     CGRect row = [header convertRect:header.bounds toView:branch.superview];
     CGFloat width = heading.bounds.size.width;
@@ -219,6 +227,14 @@ static void placeGrabber(UIView *header) {
         touch.accessibilityIdentifier = @"vitrine-player-grabber-touch";
         touch.bar = bar;
         bar.touch = touch;
+    }
+    for (UIView *sub in [player.subviews copy]) {
+        if ([sub isKindOfClass:SGRPlayerGrabberTouch.class]) {
+            SGRPlayerGrabberTouch *other = (SGRPlayerGrabberTouch *)sub;
+            if (!other.bar || !other.bar.superview || (other.bar.superview == header && other != touch)) {
+                [other removeFromSuperview];
+            }
+        }
     }
     putOver(branch, touch);
     CGRect row = [header convertRect:header.bounds toView:player];

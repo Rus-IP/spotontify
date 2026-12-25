@@ -231,6 +231,19 @@ static void dressPin(UICollectionViewCell *cell) {
     %orig;
     dressPin((UICollectionViewCell *)self);
 }
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = %orig;
+    UICollectionViewCell *cell = (UICollectionViewCell *)self;
+    if (!objc_getAssociatedObject(cell, &kCardKey) || !CGRectContainsPoint(cell.bounds, point)) return hit;
+    UIView *content = cell.contentView;
+    if (point.y >= CGRectGetMaxY(content.frame) && content.bounds.size.width > 1 && content.bounds.size.height > 1) {
+        CGPoint mapped = CGPointMake(MIN(MAX(point.x, 1), content.bounds.size.width - 1),
+                                     content.bounds.size.height - 1);
+        UIView *forwarded = [content hitTest:mapped withEvent:event];
+        if (forwarded) return forwarded;
+    }
+    return hit;
+}
 %end
 
 static void readAgain(UIView *view) {

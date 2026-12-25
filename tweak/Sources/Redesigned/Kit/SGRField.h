@@ -84,6 +84,10 @@
 // Optional callback run on each settle tick while held (e.g. to catch KVO-swizzled headers whose layoutSubviews
 // cannot be observed directly). Automatically cleared when the page is shown or deallocated.
 @property (nonatomic, copy) void (^onHoldTick)(void);
+// Clean page URI adopted from the frame-0 push skeleton, if any.
+@property (nonatomic, readonly, copy) NSString *pageURI;
+// Optional callback invoked just before a held page with content is revealed on screen, to record its settled geometry.
+@property (nonatomic, copy) void (^onBeforeReveal)(UIView *page, NSString *pageURI);
 // Draws the skeleton while the page is held, again only when `key` (where the page lays out what it draws) has
 // changed since the last drawing; `draw` gets it at the veil's size, in the page's coordinates. Called from the
 // page's own pass.
@@ -110,6 +114,20 @@ typedef BOOL (^SGRPushSkeletonHandler)(UIViewController *page, NSString *uri, CG
 void SGRRegisterPushSkeleton(SGRPushSkeletonHandler handler);
 BOOL SGRFieldRunPushSkeleton(UIViewController *page, NSString *uri, CGRect fallbackBounds);
 void SGRFieldRecordTappedCover(UIImage *image);
+@interface SGRSkeletonLayout : NSObject
+@property (nonatomic) CGFloat width;
+@property (nonatomic) CGFloat headerBottom;
+@property (nonatomic) CGFloat actionRowY;
+@property (nonatomic) CGFloat rowsTop;
+@property (nonatomic) CGFloat rowHeight;
+@property (nonatomic) NSUInteger actionCount;
+@property (nonatomic) BOOL hasNote;
+@property (nonatomic) BOOL hasCuration;
+@end
+
+void SGRFieldCachePageLayout(NSString *uri, SGRSkeletonLayout *layout);
+SGRSkeletonLayout *SGRFieldCachedPageLayout(NSString *uri, CGFloat width);
+
 void SGRFieldCachePageColor(NSString *uri, UIColor *color);
 void SGRFieldMountHostSkeleton(UIView *hostView,
                                NSString *uri,

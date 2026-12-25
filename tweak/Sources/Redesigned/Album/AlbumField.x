@@ -136,28 +136,86 @@ static UICollectionView *listIn(UIView *page) {
     return found;
 }
 
+static void captureAlbumLayout(UIView *page, NSString *uri) {
+    if (!page || !uri.length || SGRAlbumIsShow(page)) return;
+    static Class infoClass, playClass, mirrorClass, cellClass;
+    if (!infoClass) infoClass = NSClassFromString(@"SGRHeaderInfo");
+    if (!playClass) playClass = NSClassFromString(@"SGRPlayCapsule");
+    if (!mirrorClass) mirrorClass = NSClassFromString(@"SGRMirrorButton");
+    if (!cellClass) cellClass = NSClassFromString(@"_TtC12Element_List18CollectionViewCell");
+    if (!infoClass || !playClass) return;
+    UIView *headerInfo = SGFirstView(page, ^BOOL(UIView *v) { return [v isKindOfClass:infoClass]; });
+    if (!headerInfo) return;
+    UIView *play = SGFirstView(headerInfo, ^BOOL(UIView *v) { return [v isKindOfClass:playClass]; });
+    if (!play) return;
+    CGRect infoFrame = [headerInfo convertRect:headerInfo.bounds toView:page];
+    CGRect playFrame = [play convertRect:play.bounds toView:page];
+    CGRect playInHeader = [play convertRect:play.bounds toView:headerInfo];
+    __block NSUInteger buttonCount = 0;
+    __block BOOL hasNote = NO;
+    SGForEachView(headerInfo, ^(UIView *v) {
+        if (!v.hidden && v.bounds.size.width > 1 && ([v isKindOfClass:playClass] || (mirrorClass && [v isKindOfClass:mirrorClass]))) {
+            buttonCount++;
+        }
+        if (!hasNote && [v isKindOfClass:UILabel.class] && !v.hidden && ((UILabel *)v).text.length > 0) {
+            CGRect lf = [v convertRect:v.bounds toView:headerInfo];
+            if (CGRectGetMinY(lf) >= CGRectGetMaxY(playInHeader) - 1) hasNote = YES;
+        }
+    });
+    CGFloat minY = CGFLOAT_MAX, rowH = 0;
+    UICollectionView *list = listIn(page);
+    if (list && cellClass) {
+        for (UIView *sub in list.visibleCells) {
+            if (![sub isKindOfClass:cellClass] || sub.hidden) continue;
+            CGRect f = [sub convertRect:sub.bounds toView:page];
+            if (f.size.height < 36 || f.size.height > 120) continue;
+            if (f.origin.y < minY) { minY = f.origin.y; rowH = f.size.height; }
+        }
+    }
+    CGFloat headerBottom = round(CGRectGetMaxY(infoFrame));
+    CGFloat actionRowY = round(CGRectGetMinY(playFrame));
+    if (headerBottom > 120 && actionRowY > 80) {
+        SGRSkeletonLayout *layout = [SGRSkeletonLayout new];
+        layout.width = page.bounds.size.width;
+        layout.headerBottom = headerBottom;
+        layout.actionRowY = actionRowY;
+        layout.rowsTop = (minY < CGFLOAT_MAX) ? round(minY) : 0;
+        layout.rowHeight = round(rowH);
+        layout.actionCount = buttonCount;
+        layout.hasNote = hasNote;
+        SGRFieldCachePageLayout(uri, layout);
+    }
+}
+
 void SGRAlbumHoldPage(UIView *page, UIView *header, void (^tick)(void)) {
     (void)header;
     SGRArtworkField *field = fieldOn(page);
     if (!field) return;
     [field holdPage:page list:listIn(page)];
     if (field.holding && tick && !field.onHoldTick) field.onHoldTick = tick;
+    if (field.holding && !SGRAlbumIsShow(page) && !field.onBeforeReveal) {
+        field.onBeforeReveal = ^(UIView *p, NSString *u) { captureAlbumLayout(p, u); };
+    }
     SGRAlbumDrawSkeleton(page);
 }
 
 // The skeleton of an album page, drawn once from the page's size and active mod settings (full-bleed vs square
 // cover, track numbers, hidden repeated track artists) so it stands still from frame 0 until the 1-frame swap.
-static NSString *albumSkeletonKey(UIView *view, CGSize size, BOOL isShow) {
+static NSString *albumSkeletonKey(UIView *view, CGSize size, BOOL isShow, NSString *uri) {
     CGFloat safeTop = SGRSkeletonSafeTop(view);
     BOOL fullBleed = SGRFullBleedCovers();
     BOOL numbers = !isShow && SGEnabled(SGRKeyAlbumTrackNumbers);
     BOOL hideArtists = !isShow && SGEnabled(SGRKeyAlbumHideTrackArtists);
     BOOL playCounts = !isShow && SGFlag(SGRKeyAlbumPlayCounts, NO);
-    return [NSString stringWithFormat:@"album %.0fx%.0f s%.0f sh%d fb%d n%d h%d pc%d",
-            size.width, size.height, safeTop, isShow, fullBleed, numbers, hideArtists, playCounts];
+    SGRSkeletonLayout *cached = !isShow ? SGRFieldCachedPageLayout(uri, size.width) : nil;
+    return [NSString stringWithFormat:@"album %.0fx%.0f s%.0f sh%d fb%d n%d h%d pc%d hb%.0f ay%.0f rt%.0f rh%.0f ac%lu nt%d",
+            size.width, size.height, safeTop, isShow, fullBleed, numbers, hideArtists, playCounts,
+            cached ? cached.headerBottom : 0, cached ? cached.actionRowY : 0,
+            cached ? cached.rowsTop : 0, cached ? cached.rowHeight : 0,
+            (unsigned long)(cached ? cached.actionCount : 0), cached ? cached.hasNote : 0];
 }
 
-static void drawAlbumSkeletonInto(SGRSkeleton *skeleton, UIView *view, BOOL isShow) {
+static void drawAlbumSkeletonInto(SGRSkeleton *skeleton, UIView *view, BOOL isShow, NSString *uri) {
     CGFloat safeTop = SGRSkeletonSafeTop(view);
     BOOL fullBleed = SGRFullBleedCovers();
     BOOL numbers = !isShow && SGEnabled(SGRKeyAlbumTrackNumbers);
@@ -165,10 +223,18 @@ static void drawAlbumSkeletonInto(SGRSkeleton *skeleton, UIView *view, BOOL isSh
     BOOL playCounts = !isShow && SGFlag(SGRKeyAlbumPlayCounts, NO);
     BOOL twoLines = isShow || !hideArtists || playCounts;
     CGFloat rowHeight = isShow ? 64 : (twoLines ? 61 : 52);
+    SGRSkeletonLayout *cached = !isShow ? SGRFieldCachedPageLayout(uri, skeleton.bounds.size.width) : nil;
+    if (cached) {
+        skeleton.actionRowY = cached.actionRowY;
+        skeleton.actionCount = cached.actionCount;
+        skeleton.hasEditorialNote = cached.hasNote;
+        skeleton.rowsTopOverride = cached.rowsTop;
+        if (cached.rowHeight > 0) rowHeight = cached.rowHeight;
+    }
     CGFloat rowsTop = 0;
     [skeleton drawHeader:isShow ? SGRSkeletonHeaderShow : SGRSkeletonHeaderMedia
                  safeTop:safeTop
-            headerHeight:0
+            headerHeight:cached ? cached.headerBottom : 0
                fullBleed:fullBleed
               artistLogo:NO
                showsTabs:NO
@@ -196,9 +262,10 @@ void SGRAlbumDrawSkeleton(UIView *page) {
     SGRArtworkField *field = fieldOn(page);
     if (!field.holding || page.bounds.size.width < 1 || page.bounds.size.height < 1) return;
     BOOL isShow = SGRAlbumIsShow(page);
-    NSString *key = albumSkeletonKey(page, page.bounds.size, isShow);
+    NSString *uri = field.pageURI;
+    NSString *key = albumSkeletonKey(page, page.bounds.size, isShow, uri);
     [field drawSkeletonFor:key draw:^(SGRSkeleton *skeleton) {
-        drawAlbumSkeletonInto(skeleton, page, isShow);
+        drawAlbumSkeletonInto(skeleton, page, isShow, uri);
     }];
 }
 
@@ -229,6 +296,9 @@ static SGRArtworkField *fieldIn(UIView *page) {
     // before CreativeWorkHeader lays out, while keeping Podcast Episode pages (no push skeleton) unheld.
     if (!field.holding && SGRFieldHasPendingHostSkeleton(page)) {
         [field holdPage:page list:listIn(page)];
+        if (field.holding && !SGRAlbumIsShow(page) && !field.onBeforeReveal) {
+            field.onBeforeReveal = ^(UIView *p, NSString *u) { captureAlbumLayout(p, u); };
+        }
     }
     SGRAlbumClearNavigationBar(page);
 }
@@ -463,8 +533,8 @@ void SGRAlbumClearNavigationBar(UIView *page) {
         UIView *hostView = page.view;
         if (!hostView) return NO;
         SGRFieldMountHostSkeleton(hostView, uri, fallbackBounds,
-                                  ^NSString *(UIView *host, CGSize size) { return albumSkeletonKey(host, size, isShow); },
-                                  ^(SGRSkeleton *skeleton, UIView *host) { drawAlbumSkeletonInto(skeleton, host, isShow); });
+                                  ^NSString *(UIView *host, CGSize size) { return albumSkeletonKey(host, size, isShow, uri); },
+                                  ^(SGRSkeleton *skeleton, UIView *host) { drawAlbumSkeletonInto(skeleton, host, isShow, uri); });
         return YES;
     });
     sg_filterHeaders = [NSHashTable weakObjectsHashTable];

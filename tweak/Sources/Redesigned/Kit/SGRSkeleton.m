@@ -125,6 +125,11 @@ static NSDictionary *stillActions(void) {
     for (CALayer *layer in [self.layer.sublayers copy]) {
         if (layer != _shimmer) [layer removeFromSuperlayer];
     }
+    _actionRowY = 0;
+    _actionCount = 0;
+    _hasEditorialNote = NO;
+    _hasCurationChips = NO;
+    _rowsTopOverride = 0;
     _drawn = NO;
 }
 
@@ -227,16 +232,16 @@ static NSDictionary *stillActions(void) {
         return;
     }
 
-    // SGRSkeletonHeaderMedia (Album / Playlist: 4-button centered row [48][160][48][48])
+    // SGRSkeletonHeaderMedia (Album / Playlist: 3 or 4 button centered row)
     // and SGRSkeletonHeaderShow (Show / Podcast: Info + round Play + Trailing).
     BOOL isShow = (style == SGRSkeletonHeaderShow);
     if (bottom <= 0) bottom = round(top + width * 0.90 + 44);
     CGFloat rowHeight = isShow ? kRoundPlay : side;
-    CGFloat rowY = bottom - SGRHeaderInfoBottom - rowHeight;
+    CGFloat rowY = (!isShow && _actionRowY > 0) ? _actionRowY : (bottom - SGRHeaderInfoBottom - rowHeight);
 
-    CGFloat metaY = rowY - kRowAbove - 10;
-    CGFloat creatorY = metaY - 12 - 14;
-    CGFloat titleY = creatorY - 10 - 18;
+    CGFloat metaY = rowY - kRowAbove - 13;
+    CGFloat creatorY = metaY - 6 - 18;
+    CGFloat titleY = creatorY - 6 - 22;
 
     if (fullBleed) {
         [self addPictureTo:MAX(120, titleY + SGRHeaderInfoTitleRise)];
@@ -248,13 +253,13 @@ static NSDictionary *stillActions(void) {
         [self addShape:CGRectMake(squareX, squareTop, squareSide, squareSide) radius:kSquareRadius];
     }
 
-    [self addCenteredBarAtY:titleY width:round(width * 0.56) height:18];
-    // Creator avatar dot + creator name centered together.
-    CGFloat face = 18, faceGap = 8, creatorW = round(width * 0.24);
+    [self addCenteredBarAtY:titleY width:round(width * 0.56) height:22];
+    // Creator avatar dot (22x22) + creator name (height 14) centered together.
+    CGFloat face = 22, faceGap = 8, creatorW = round(width * 0.24);
     CGFloat creatorX = round((width - (face + faceGap + creatorW)) / 2);
     [self addShape:CGRectMake(creatorX, creatorY - 2, face, face) radius:face / 2];
-    [self addShape:CGRectMake(creatorX + face + faceGap, creatorY, creatorW, 13) radius:6.5];
-    [self addCenteredBarAtY:metaY width:round(width * 0.40) height:10];
+    [self addShape:CGRectMake(creatorX + face + faceGap, creatorY + 2, creatorW, 14) radius:7];
+    [self addCenteredBarAtY:metaY width:round(width * 0.40) height:12];
 
     if (isShow) {
         CGFloat discX = round((width - kRoundPlay) / 2);
@@ -263,20 +268,54 @@ static NSDictionary *stillActions(void) {
         [self addShape:CGRectMake(discX, rowY, kRoundPlay, kRoundPlay) radius:kRoundPlay / 2];
         [self addShape:CGRectMake(discX + kRoundPlay + gap, rowY + inset, side, side) radius:side / 2];
     } else {
-        // Centered 4-button row matching SGRHeaderInfo: [shuffle 48] [play 160] [trailing 48] [download 48].
-        CGFloat playW = MIN(kPlayWidth, MAX(80, width - 40 - 3 * (side + gap)));
-        CGFloat totalW = 3 * side + playW + 3 * gap;
-        CGFloat x = round((width - totalW) / 2);
-        [self addShape:CGRectMake(x, rowY, side, side) radius:side / 2];
-        x += side + gap;
-        [self addShape:CGRectMake(x, rowY, playW, side) radius:side / 2];
-        x += playW + gap;
-        [self addShape:CGRectMake(x, rowY, side, side) radius:side / 2];
-        x += side + gap;
-        [self addShape:CGRectMake(x, rowY, side, side) radius:side / 2];
+        NSUInteger count = (_actionCount == 3) ? 3 : 4;
+        if (count == 3) {
+            // Centered 3-button row for own playlists: [shuffle 48] [play 160] [trailing 48].
+            CGFloat playW = MIN(kPlayWidth, MAX(80, width - 40 - 2 * (side + gap)));
+            CGFloat totalW = 2 * side + playW + 2 * gap;
+            CGFloat x = round((width - totalW) / 2);
+            [self addShape:CGRectMake(x, rowY, side, side) radius:side / 2];
+            x += side + gap;
+            [self addShape:CGRectMake(x, rowY, playW, side) radius:side / 2];
+            x += playW + gap;
+            [self addShape:CGRectMake(x, rowY, side, side) radius:side / 2];
+        } else {
+            // Centered 4-button row matching SGRHeaderInfo: [shuffle 48] [play 160] [trailing 48] [download 48].
+            CGFloat playW = MIN(kPlayWidth, MAX(80, width - 40 - 3 * (side + gap)));
+            CGFloat totalW = 3 * side + playW + 3 * gap;
+            CGFloat x = round((width - totalW) / 2);
+            [self addShape:CGRectMake(x, rowY, side, side) radius:side / 2];
+            x += side + gap;
+            [self addShape:CGRectMake(x, rowY, playW, side) radius:side / 2];
+            x += playW + gap;
+            [self addShape:CGRectMake(x, rowY, side, side) radius:side / 2];
+            x += side + gap;
+            [self addShape:CGRectMake(x, rowY, side, side) radius:side / 2];
+        }
     }
 
-    if (outRowsTop) *outRowsTop = bottom + 8;
+    CGFloat rowsTop = bottom + 8;
+    if (!isShow && _hasEditorialNote) {
+        CGFloat noteY = rowY + side + 14;
+        [self addCenteredBarAtY:noteY width:round(width * 0.72) height:11];
+        [self addCenteredBarAtY:noteY + 16 width:round(width * 0.34) height:11];
+        rowsTop = MAX(rowsTop, noteY + 16 + 11 + 14);
+    }
+    if (!isShow && _hasCurationChips) {
+        static const CGFloat kChipWidths[4] = {77, 68, 72, 118};
+        CGFloat chipY = bottom + 16;
+        BOOL rtl = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+        CGFloat x = rtl ? width - SGRSideMargin : SGRSideMargin;
+        for (int i = 0; i < 4; i++) {
+            CGFloat w = kChipWidths[i];
+            CGFloat chipX = rtl ? x - w : x;
+            [self addShape:CGRectMake(chipX, chipY, w, 32) radius:16];
+            x += rtl ? -(w + 8) : (w + 8);
+        }
+        rowsTop += 52;
+    }
+
+    if (outRowsTop) *outRowsTop = _rowsTopOverride > 0 ? _rowsTopOverride : rowsTop;
     [self startShimmerIfNeeded];
 }
 

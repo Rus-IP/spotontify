@@ -20,12 +20,21 @@ static const SGRLumaBounds kBounds = {0.08, 0.12};
 // long line they are wider, up to 90 pt, and no more than eight.
 static const CGFloat kReach = 14, kTrackerWidth = 50;
 static const NSUInteger kMostTrackers = 8;
+static BOOL sg_lastBottomBright;
+
+static BOOL isInBottomQuarter(UIView *target) {
+    UIWindow *window = target.window;
+    if (!window || window.bounds.size.height < 1) return NO;
+    CGRect frame = [target convertRect:target.bounds toView:window];
+    return CGRectGetMidY(frame) >= window.bounds.size.height * 0.75;
+}
 
 @interface SGRLumaWatch : UIView
 @property (nonatomic, weak) UIView *target;
 @property (nonatomic) CGRect part;   // in the target's coordinates, null for all of it
 @property (nonatomic, copy) void (^changed)(UIView *view);
 @property (nonatomic) BOOL bright;
+- (void)seedBright:(BOOL)bright;
 @end
 
 @implementation SGRLumaWatch {
@@ -70,6 +79,7 @@ static const NSUInteger kMostTrackers = 8;
         UIView *tracker = (UIView *)[[NSClassFromString(@"_UILumaTrackingBackdropView") alloc] initWithTransitionBoundaries:kBounds delegate:self frame:CGRectZero];
         tracker.userInteractionEnabled = NO;
         [_trackers addObject:tracker];
+        if (_bright) [_lit addObject:tracker];
         [self addSubview:tracker];
         if (self.window) [self start:tracker];
     }
@@ -86,7 +96,22 @@ static const NSUInteger kMostTrackers = 8;
     [self report];
 }
 
+- (void)seedBright:(BOOL)bright {
+    _bright = bright;
+    for (UIView *tracker in _trackers) {
+        if (bright) [_lit addObject:tracker];
+        else [_lit removeObject:tracker];
+        if (self.window) [self start:tracker];
+    }
+    UIView *target = _target;
+    if (target && !target.hidden && target.alpha >= 0.01 && isInBottomQuarter(target)) {
+        sg_lastBottomBright = bright;
+    }
+}
+
 - (void)backgroundLumaView:(id)view didTransitionToLevel:(NSUInteger)level {
+    UIView *target = _target;
+    if (!target || target.hidden || target.alpha < 0.01) return;
     if (level == kLight) [_lit addObject:view];
     else [_lit removeObject:view];
     [self report];
@@ -95,7 +120,11 @@ static const NSUInteger kMostTrackers = 8;
 - (void)report {
     BOOL bright = _lit.anyObject != nil;
     UIView *target = _target;
-    if (bright == _bright || !target) return;
+    if (!target) return;
+    if (!target.hidden && target.alpha >= 0.01 && isInBottomQuarter(target)) {
+        sg_lastBottomBright = bright;
+    }
+    if (bright == _bright) return;
     _bright = bright;
     SGLog(@"bar glass: %@ behind %@", bright ? @"bright" : @"dark", target.superview.class);
     if (_changed) _changed(target);
@@ -152,8 +181,12 @@ static SGRLumaWatch *watchOf(UIView *view) {
 
 BOOL SGRBrightBehind(UIView *view, void (^changed)(UIView *view)) {
     if (!trackerAvailable()) return YES;
+    BOOL isNew = (objc_getAssociatedObject(view, &kWatchKey) == nil);
     SGRLumaWatch *watch = watchOf(view);
     watch.changed = changed;
+    if (isNew && view.window && isInBottomQuarter(view) && sg_lastBottomBright) {
+        [watch seedBright:YES];
+    }
     // Outside any effect view around the pane: a visual effect view takes no subviews of its own, and its glass would be
     // what is measured.
     UIView *under = view;
@@ -189,4 +222,14 @@ void SGRStopBehind(UIView *view) {
     // A report on its way would ask for the brightness again, and put the watch back.
     watch.changed = nil;
     [watch removeFromSuperview];
+}
+
+void SGRSeedBehind(UIView *view, BOOL bright) {
+    if (!trackerAvailable() || !view) return;
+    SGRLumaWatch *watch = watchOf(view);
+    [watch seedBright:bright];
+}
+
+BOOL SGRLastBottomBright(void) {
+    return sg_lastBottomBright;
 }

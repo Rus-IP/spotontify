@@ -374,6 +374,10 @@ static void layoutHeader(UIStackView *row) {
 
 %group SGRBottomSearchBrowseLifecycle
 %hook _TtC21Browse_BrowsePageImpl24BrowsePageViewController
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    SGRRefreshSearchPresentation();
+}
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     SGRRefreshSearchPresentation();
@@ -420,8 +424,13 @@ static void liftField(UIStackView *row) {
     } else layoutHeader(sg_row);
     // The proxy releases the native Browse button's reserved slot.
     UIView *field = SGHidden(SGRKeyBottomSearch) ? findOutsideList(view, @"SearchHeaderFind.SearchBar") : nil;
+    BOOL bottomHosted = SGRLegacyBrowseSearchIsHosted(field)
+        || (field && SGHidden(SGRKeyBottomSearch) && view.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassCompact);
+    if (bottomHosted && field.alpha != 0) {
+        [UIView performWithoutAnimation:^{ field.alpha = 0; }];
+    }
     CGFloat hostedGap = 0;
-    if (SGRLegacyBrowseSearchIsHosted(field)) {
+    if (bottomHosted) {
         UIView *slot = field.superview;
         UIView *toolbar = sg_row;
         while (toolbar.superview && toolbar.superview != slot.superview) toolbar = toolbar.superview;

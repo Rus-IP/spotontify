@@ -37,6 +37,7 @@ const NSTimeInterval SGRFieldHoldLimit = 1.0;
 const NSTimeInterval SGRFieldListSettle = 0.25;
 const NSTimeInterval SGRFieldListLimit = 2.0;
 static const NSTimeInterval kListLook = 0.05;   // how often a held list is looked at
+static const NSTimeInterval kRevisitSettle = 0.12;   // shorter settle for pages whose color or layout is cached
 
 // The veil over a held page: black, the redesign's field before a color arrives (SGRAmoled.x), painted on a
 // sublayer for the reason the field is, so the repaint hook does not take it for Spotify's base surface.
@@ -44,8 +45,13 @@ static char kHostVeilKey, kHostShownKey;
 static const CFTimeInterval kTappedCoverAge = 0.45;
 static NSCache<NSString *, UIColor *> *sg_pageColorCache;
 static BOOL sg_pageColorCacheContrast;
+static NSCache<NSString *, SGRSkeletonLayout *> *sg_layoutCache;
+static UIContentSizeCategory sg_layoutCacheCategory;
 static UIImage *sg_tappedCover;
 static CFTimeInterval sg_tappedCoverAt;
+
+@implementation SGRSkeletonLayout
+@end
 
 static NSString *cleanPageURI(NSString *uri) {
     if (!uri.length) return nil;
@@ -82,6 +88,33 @@ void SGRFieldCachePageColor(NSString *uri, UIColor *color) {
     NSString *clean = cleanPageURI(uri);
     if (!clean.length || !color || isCoverlessPageURI(clean)) return;
     [pageColorCache() setObject:color forKey:clean];
+}
+
+static NSCache<NSString *, SGRSkeletonLayout *> *layoutCache(void) {
+    UIContentSizeCategory category = UIApplication.sharedApplication.preferredContentSizeCategory;
+    if (!sg_layoutCache) {
+        sg_layoutCache = [NSCache new];
+        sg_layoutCache.countLimit = 256;
+        sg_layoutCacheCategory = category;
+    } else if (sg_layoutCacheCategory != category && ![sg_layoutCacheCategory isEqualToString:category]) {
+        [sg_layoutCache removeAllObjects];
+        sg_layoutCacheCategory = category;
+    }
+    return sg_layoutCache;
+}
+
+void SGRFieldCachePageLayout(NSString *uri, SGRSkeletonLayout *layout) {
+    NSString *clean = cleanPageURI(uri);
+    if (!clean.length || !layout || isCoverlessPageURI(clean)) return;
+    [layoutCache() setObject:layout forKey:clean];
+}
+
+SGRSkeletonLayout *SGRFieldCachedPageLayout(NSString *uri, CGFloat width) {
+    NSString *clean = cleanPageURI(uri);
+    if (!clean.length || isCoverlessPageURI(clean)) return nil;
+    SGRSkeletonLayout *cached = [layoutCache() objectForKey:clean];
+    if (!cached || fabs(cached.width - width) >= 1) return nil;
+    return cached;
 }
 
 void SGRFieldRecordTappedCover(UIImage *image) {
@@ -319,7 +352,7 @@ static BOOL ancestorFading(UIView *page, UIView *host) {
     CFTimeInterval _listSince;
     SGRSkeleton *_skeleton;
     NSString *_skeletonKey;
-    NSString *_pageURI;
+    BOOL _revisit;
     CALayer *_solid;
     CAGradientLayer *_black;
     CALayer *_backdrop;
@@ -545,6 +578,7 @@ static BOOL ancestorFading(UIView *page, UIView *host) {
 
 - (void)dealloc {
     _onHoldTick = nil;
+    _onBeforeReveal = nil;
     _heldPage = nil;
     _heldList = nil;
     if (_veil.hostOwned && _veil.superview && objc_getAssociatedObject(_veil.superview, &kHostVeilKey) == _veil) {
@@ -715,6 +749,8 @@ static BOOL listState(UIScrollView *list, NSString **outPrint) {
             _skeleton = hostVeil.skeleton;
             _skeletonKey = [hostVeil.skeletonKey copy];
             if (hostVeil.pageURI.length) _pageURI = [hostVeil.pageURI copy];
+            NSString *clean = cleanPageURI(_pageURI);
+            _revisit = clean.length && ([pageColorCache() objectForKey:clean] != nil || [layoutCache() objectForKey:clean] != nil);
             _heldSince = hostVeil.createdAt > 0 ? hostVeil.createdAt : CACurrentMediaTime();
             _listSince = CACurrentMediaTime();
             _waitsForList = waits;
@@ -728,6 +764,8 @@ static BOOL listState(UIScrollView *list, NSString **outPrint) {
             if (waits) [self sgr_lookAtList];
         } else {
             _veil = [[SGRFieldVeil alloc] initWithFrame:page.bounds];
+            NSString *clean = cleanPageURI(_pageURI);
+            _revisit = clean.length && ([pageColorCache() objectForKey:clean] != nil || [layoutCache() objectForKey:clean] != nil);
             _heldSince = CACurrentMediaTime();
             _listSince = _heldSince;
             _waitsForList = waits;
@@ -808,7 +846,8 @@ static BOOL listState(UIScrollView *list, NSString **outPrint) {
         _listPrint = print;
         _listSince = now;
     }
-    if ((_read || _artless) && hasContent && now - _listSince >= SGRFieldListSettle) {
+    NSTimeInterval settle = _revisit ? kRevisitSettle : SGRFieldListSettle;
+    if ((_read || _artless) && hasContent && now - _listSince >= settle) {
         // Wait for LoadableTemplateViewController's child crossfade to finish before removing a host-level veil,
         // so the 1-frame reveal always lands on a fully opaque page.
         if (!(_veil.hostOwned && _heldPage && ancestorFading(_heldPage, _veil.superview))) {
@@ -847,9 +886,17 @@ static BOOL listState(UIScrollView *list, NSString **outPrint) {
 - (void)sgr_showPage:(NSString *)why {
     if (_shown) return;
     _shown = YES;
+    UIView *heldPage = _heldPage;
+    UIScrollView *heldList = _heldList;
+    NSString *pageURI = _pageURI;
+    void (^beforeReveal)(UIView *, NSString *) = _onBeforeReveal;
     _onHoldTick = nil;
+    _onBeforeReveal = nil;
     _heldPage = nil;
     _heldList = nil;
+    if (beforeReveal && heldPage && pageURI.length && self.window && heldPage.window && heldList && listState(heldList, NULL)) {
+        beforeReveal(heldPage, pageURI);
+    }
     SGRFieldVeil *veil = _veil;
     _veil = nil;
     BOOL skeleton = _skeleton.drawn;

@@ -60,17 +60,27 @@ UIColor *SGRBarTint(void) {
 }
 
 void SGRTintBarGlass(UIView *pane) {
-    static char kTintedKey;
+    static char kTintedKey, kTintedEffectKey;
     // A pane switched off (SGRShowGlass) has no effect to change, and is looked at again once it shows.
     if (!SGRBarTint() || ![pane isKindOfClass:UIVisualEffectView.class]) return;
     BOOL bright = SGRBrightBehind(pane, ^(UIView *view) { SGRTintBarGlass(view); });
     UIVisualEffectView *glass = (UIVisualEffectView *)pane;
+    if (!glass.effect) {
+        objc_setAssociatedObject(pane, &kTintedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(pane, &kTintedEffectKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
     NSNumber *was = objc_getAssociatedObject(pane, &kTintedKey);
-    if (!glass.effect || (was ? was.boolValue == bright : !bright)) return;
+    UIVisualEffect *tintedEffect = objc_getAssociatedObject(pane, &kTintedEffectKey);
+    if (was && was.boolValue == bright && (!bright || glass.effect == tintedEffect)) return;
+    if (!was && !bright) return;
     objc_setAssociatedObject(pane, &kTintedKey, @(bright), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     UIVisualEffect *effect = SGGlassEffect();
     if (bright) [effect setValue:SGRBarTint() forKey:@"tintColor"];
-    [UIView animateWithDuration:pane.window ? 0.25 : 0 animations:^{ glass.effect = effect; }];
+    objc_setAssociatedObject(pane, &kTintedEffectKey, bright ? effect : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSTimeInterval duration = (was && was.boolValue != bright && pane.window) ? 0.15 : 0;
+    if (duration > 0) [UIView animateWithDuration:duration animations:^{ glass.effect = effect; }];
+    else glass.effect = effect;
 }
 
 void (^SGRPlatterTinted)(void);

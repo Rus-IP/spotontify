@@ -60,6 +60,7 @@ static __weak UIView *sg_tappedTab;
 static __weak UIView *sg_pageTab;
 static CFTimeInterval sg_tappedAt;
 static __weak UIViewController *sg_tabPage;
+static __weak UIViewController *sg_tabLibraryPage;
 
 static BOOL tabPageShowing(void) {
     UIViewController *page = sg_tabPage;
@@ -110,8 +111,18 @@ static void adoptLibraryPage(UIView *tab, NSString *uri) {
         SGLog(@"navbar: %@ pushed no page and no library page is up, the light stays Spotify's", uri);
         return;
     }
+    UINavigationController *nav = page.navigationController;
+    UIViewController *stackPage = page;
+    while (stackPage.parentViewController && stackPage.parentViewController != nav) {
+        stackPage = stackPage.parentViewController;
+    }
+    if (!nav || !stackPage || ![nav.viewControllers containsObject:stackPage]) {
+        SGLog(@"navbar: %@ found %@ outside its navigation stack, the light stays Spotify's", uri, name);
+        return;
+    }
     sg_pageTab = tab;
-    sg_tabPage = page;
+    sg_tabPage = stackPage;
+    sg_tabLibraryPage = page;
     sg_tappedTab = nil;
     SGLog(@"navbar: %@ is the tab's page (Spotify's own Library tab, no push)", name);
 }
@@ -198,7 +209,7 @@ static UIView *iconView(NSDictionary *entry) {
     sg_tappedAt = CACurrentMediaTime();
     // A link that pushes no page leaves the light where Spotify has it, unless it landed on Your Library.
     __weak SGRTabItemView *weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((kTabPush + 0.05) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kTabPush * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         SGRTabItemView *tab = weakSelf;
         if (tab && sg_tappedTab == tab) adoptLibraryPage(tab, SGRNavbarTabURL(tab.uri).absoluteString);
         SGRRefreshTabBar();
@@ -492,7 +503,7 @@ static CGFloat slotCentreX(UIView *view) {
 UIView *SGRNavbarLitTab(void) {
     if (tabPageShowing()) return sg_pageTab;
     // From the tap until its page comes, so the bar does not go back to Spotify's tab in between.
-    return CACurrentMediaTime() - sg_tappedAt < kTabPush ? sg_tappedTab : nil;
+    return CACurrentMediaTime() - sg_tappedAt < kTabPush + 0.15 ? sg_tappedTab : nil;
 }
 
 void SGRNavbarForgetTap(void) {
@@ -502,6 +513,7 @@ void SGRNavbarForgetTap(void) {
 void SGRNavbarForgetTab(void) {
     sg_tappedTab = sg_pageTab = nil;
     sg_tabPage = nil;
+    sg_tabLibraryPage = nil;
 }
 
 %hook SPNavigationController
@@ -510,6 +522,7 @@ void SGRNavbarForgetTab(void) {
     if (tab && CACurrentMediaTime() - sg_tappedAt < kTabPush) {
         sg_pageTab = tab;
         sg_tabPage = page;
+        sg_tabLibraryPage = nil;
         sg_tappedTab = nil;
         SGLog(@"navbar: %@ is the tab's page", NSStringFromClass(page.class));
     }
@@ -528,7 +541,7 @@ void SGRNavbarForgetTab(void) {
 // on it; both paths a control fires by (a target's action, a UIAction) come here. Spotify's own setting of the
 // filter, before the page is adopted, comes with no page lit.
 static BOOL isLitLibraryChip(UIControl *control) {
-    UIViewController *page = sg_tabPage;
+    UIViewController *page = sg_tabLibraryPage ?: sg_tabPage;
     if (!sg_pageTab || ![NSStringFromClass(page.class) containsString:@"YourLibrary"]) return NO;
     UIView *root = page.viewIfLoaded;
     if (!root || ![control isDescendantOfView:root]) return NO;

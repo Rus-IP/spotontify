@@ -13,6 +13,7 @@
 // so later. So the two setters are refused for as long as the field is a capsule.
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
+#import "Redesigned/Kit/SGRBackdropLuma.h"
 #import "Diagnostics/Diagnostics.h"
 #import "Navbar.h"
 #import "TabBarColor.h"
@@ -423,7 +424,9 @@ static char kSearchPillGlassKey, kSearchPillDimKey, kSearchPillFilmKey;
             if (wasHidden) self.frame = CGRectIsEmpty(collapsed) ? frame : collapsed;
             self->_prompt.alpha = 0;
             [self layoutIfNeeded];
+            SGRSeedBehind(self->_glass, SGRLastBottomBright());
             SGRShowGlass(self->_glass, YES);
+            SGRTintBarGlass(self->_glass);
         }];
     }
     self.userInteractionEnabled = YES;

@@ -129,6 +129,10 @@ void SGRFieldCachePageLayout(NSString *uri, SGRSkeletonLayout *layout);
 SGRSkeletonLayout *SGRFieldCachedPageLayout(NSString *uri, CGFloat width);
 
 void SGRFieldCachePageColor(NSString *uri, UIColor *color);
+void SGRFieldMountHostVeil(UIView *hostView,
+                           NSString *uri,
+                           CGRect fallbackBounds,
+                           UIColor *fallbackColor);
 void SGRFieldMountHostSkeleton(UIView *hostView,
                                NSString *uri,
                                CGRect fallbackBounds,

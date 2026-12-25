@@ -61,14 +61,7 @@ static NSString *cleanPageURI(NSString *uri) {
 
 static BOOL isCoverlessPageURI(NSString *clean) {
     if (!clean.length) return YES;
-    if ([clean isEqualToString:@"spotify:collection:tracks"] ||
-        [clean isEqualToString:@"spotify:collection:your-episodes"] ||
-        [clean hasPrefix:@"spotify:collection:artist:"]) {
-        return YES;
-    }
-    NSArray<NSString *> *parts = [clean componentsSeparatedByString:@":"];
-    return parts.count == 4 && [parts[0] isEqualToString:@"spotify"] &&
-           [parts[1] isEqualToString:@"user"] && [parts[3] isEqualToString:@"collection"];
+    return [clean isEqualToString:@"spotify:collection:your-episodes"];
 }
 
 static NSCache<NSString *, UIColor *> *pageColorCache(void) {
@@ -122,7 +115,7 @@ void SGRFieldRecordTappedCover(UIImage *image) {
     sg_tappedCoverAt = image ? CACurrentMediaTime() : 0;
 }
 
-static UIColor *resolveVeilColor(NSString *uri) {
+static UIColor *resolveVeilColor(NSString *uri, UIColor *fallbackColor) {
     NSString *clean = cleanPageURI(uri);
     UIImage *cover = sg_tappedCover;
     CFTimeInterval age = CACurrentMediaTime() - sg_tappedCoverAt;
@@ -131,9 +124,11 @@ static UIColor *resolveVeilColor(NSString *uri) {
     if (isCoverlessPageURI(clean)) return nil;
     UIColor *cached = [pageColorCache() objectForKey:clean];
     if (cached) return cached;
-    if (!cover || age < 0 || age > kTappedCoverAge) return nil;
-    return SGRPageColorForImage(cover);
+    if (cover && age >= 0 && age <= kTappedCoverAge) return SGRPageColorForImage(cover);
+    return fallbackColor;
 }
+
+static const NSTimeInterval kSpinnerDelay = 0.10;
 
 @interface SGRFieldVeil : UIView
 @property (nonatomic, strong) SGRSkeleton *skeleton;
@@ -144,13 +139,22 @@ static UIColor *resolveVeilColor(NSString *uri) {
 @property (nonatomic) BOOL adopted;
 @property (nonatomic) BOOL seenInWindow;
 @property (nonatomic) BOOL hostOwned;
+@property (nonatomic, readonly) BOOL colored;
 - (void)applyBackdropColor:(UIColor *)color;
+- (void)scheduleSpinnerAfter:(NSTimeInterval)delay;
+- (void)stopSpinner;
 @end
 
 @implementation SGRFieldVeil {
     CALayer *_paint;
     CAGradientLayer *_shade;
+    UIActivityIndicatorView *_spinner;
+    NSUInteger _spinnerEpoch;
     BOOL _colored;
+}
+
+- (BOOL)colored {
+    return _colored;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -162,6 +166,35 @@ static UIColor *resolveVeilColor(NSString *uri) {
     _paint.backgroundColor = UIColor.blackColor.CGColor;
     [self.layer addSublayer:_paint];
     return self;
+}
+
+- (void)scheduleSpinnerAfter:(NSTimeInterval)delay {
+    if (_skeleton.drawn) return;
+    NSUInteger epoch = ++_spinnerEpoch;
+    __weak SGRFieldVeil *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        SGRFieldVeil *v = weakSelf;
+        if (!v || v->_spinnerEpoch != epoch || v->_skeleton.drawn || !v.superview) return;
+        if (!v->_spinner) {
+            UIActivityIndicatorView *indicator = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+            indicator.color = [UIColor colorWithWhite:1 alpha:0.65];
+            indicator.alpha = 0;
+            indicator.userInteractionEnabled = NO;
+            indicator.hidesWhenStopped = YES;
+            v->_spinner = indicator;
+            [v addSubview:indicator];
+            indicator.center = CGPointMake(CGRectGetMidX(v.bounds), CGRectGetMidY(v.bounds));
+        }
+        [v->_spinner startAnimating];
+        [UIView animateWithDuration:0.15 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut animations:^{
+            v->_spinner.alpha = 1;
+        } completion:nil];
+    });
+}
+
+- (void)stopSpinner {
+    _spinnerEpoch++;
+    [_spinner stopAnimating];
 }
 
 - (void)applyBackdropColor:(UIColor *)color {
@@ -198,6 +231,7 @@ static UIColor *resolveVeilColor(NSString *uri) {
         if (host && objc_getAssociatedObject(host, &kHostVeilKey) == self) {
             objc_setAssociatedObject(host, &kHostVeilKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        [self stopSpinner];
         _onLayout = nil;
         [self removeFromSuperview];
     }
@@ -220,6 +254,7 @@ static UIColor *resolveVeilColor(NSString *uri) {
         _shade.locations = @[@(MIN(1, from / total)), @(MIN(1, to / total))];
     }
     if (_skeleton && !CGRectEqualToRect(_skeleton.frame, self.bounds)) _skeleton.frame = self.bounds;
+    if (_spinner) _spinner.center = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
     if (_onLayout && !_adopted && self.bounds.size.width >= 1 && self.bounds.size.height >= 1) _onLayout(self);
 }
 
@@ -245,12 +280,13 @@ BOOL SGRFieldRunPushSkeleton(UIViewController *page, NSString *uri, CGRect fallb
     return NO;
 }
 
-void SGRFieldMountHostSkeleton(UIView *hostView,
-                               NSString *uri,
-                               CGRect fallbackBounds,
-                               NSString *(^keyForBounds)(UIView *host, CGSize size),
-                               void (^draw)(SGRSkeleton *skeleton, UIView *host)) {
-    if (!hostView || !keyForBounds || !draw) return;
+static void mountHostVeilInternal(UIView *hostView,
+                                  NSString *uri,
+                                  CGRect fallbackBounds,
+                                  UIColor *fallbackColor,
+                                  NSString *(^keyForBounds)(UIView *host, CGSize size),
+                                  void (^draw)(SGRSkeleton *skeleton, UIView *host)) {
+    if (!hostView) return;
     if (objc_getAssociatedObject(hostView, &kHostVeilKey) || objc_getAssociatedObject(hostView, &kHostShownKey)) return;
     BOOL hostSized = hostView.bounds.size.width >= 1 && hostView.bounds.size.height >= 1;
     CGRect frame = hostSized ? hostView.bounds
@@ -265,33 +301,39 @@ void SGRFieldMountHostSkeleton(UIView *hostView,
     veil.createdAt = CACurrentMediaTime();
     if (hostView.window) veil.seenInWindow = YES;
 
-    SGRSkeleton *skeleton = [[SGRSkeleton alloc] initWithFrame:veil.bounds];
-    skeleton.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [veil addSubview:skeleton];
-    veil.skeleton = skeleton;
-    [veil applyBackdropColor:resolveVeilColor(veil.pageURI)];
+    if (keyForBounds && draw) {
+        SGRSkeleton *skeleton = [[SGRSkeleton alloc] initWithFrame:veil.bounds];
+        skeleton.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [veil addSubview:skeleton];
+        veil.skeleton = skeleton;
+        [veil applyBackdropColor:resolveVeilColor(veil.pageURI, fallbackColor)];
 
-    NSString *initialKey = keyForBounds(hostView, frame.size);
-    veil.skeletonKey = initialKey;
-    draw(skeleton, hostView);
+        NSString *initialKey = keyForBounds(hostView, frame.size);
+        veil.skeletonKey = initialKey;
+        draw(skeleton, hostView);
 
-    __weak UIView *weakHost = hostView;
-    NSString *(^keyCopy)(UIView *, CGSize) = [keyForBounds copy];
-    void (^drawCopy)(SGRSkeleton *, UIView *) = [draw copy];
-    veil.onLayout = ^(SGRFieldVeil *v) {
-        UIView *h = weakHost;
-        if (!h || v.adopted || !v.skeleton) return;
-        NSString *nextKey = keyCopy(h, v.bounds.size);
-        if (v.skeleton.drawn && [nextKey isEqualToString:v.skeletonKey]) return;
-        v.skeleton.frame = v.bounds;
-        [v.skeleton clear];
-        v.skeletonKey = nextKey;
-        drawCopy(v.skeleton, h);
-    };
+        __weak UIView *weakHost = hostView;
+        NSString *(^keyCopy)(UIView *, CGSize) = [keyForBounds copy];
+        void (^drawCopy)(SGRSkeleton *, UIView *) = [draw copy];
+        veil.onLayout = ^(SGRFieldVeil *v) {
+            UIView *h = weakHost;
+            if (!h || v.adopted || !v.skeleton) return;
+            NSString *nextKey = keyCopy(h, v.bounds.size);
+            if (v.skeleton.drawn && [nextKey isEqualToString:v.skeletonKey]) return;
+            v.skeleton.frame = v.bounds;
+            [v.skeleton clear];
+            v.skeletonKey = nextKey;
+            drawCopy(v.skeleton, h);
+        };
+    } else {
+        [veil applyBackdropColor:resolveVeilColor(veil.pageURI, fallbackColor)];
+        [veil scheduleSpinnerAfter:kSpinnerDelay];
+    }
 
     [hostView addSubview:veil];
     objc_setAssociatedObject(hostView, &kHostVeilKey, veil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
+    __weak UIView *weakHost = hostView;
     __weak SGRFieldVeil *weakVeil = veil;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(SGRFieldListLimit * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         SGRFieldVeil *v = weakVeil;
@@ -300,9 +342,26 @@ void SGRFieldMountHostSkeleton(UIView *hostView,
         if (h && objc_getAssociatedObject(h, &kHostVeilKey) == v) {
             objc_setAssociatedObject(h, &kHostVeilKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        [v stopSpinner];
         v.onLayout = nil;
         [v removeFromSuperview];
     });
+}
+
+void SGRFieldMountHostVeil(UIView *hostView,
+                           NSString *uri,
+                           CGRect fallbackBounds,
+                           UIColor *fallbackColor) {
+    mountHostVeilInternal(hostView, uri, fallbackBounds, fallbackColor, nil, nil);
+}
+
+void SGRFieldMountHostSkeleton(UIView *hostView,
+                               NSString *uri,
+                               CGRect fallbackBounds,
+                               NSString *(^keyForBounds)(UIView *host, CGSize size),
+                               void (^draw)(SGRSkeleton *skeleton, UIView *host)) {
+    if (!keyForBounds || !draw) return;
+    mountHostVeilInternal(hostView, uri, fallbackBounds, nil, keyForBounds, draw);
 }
 
 static SGRFieldVeil *hostVeilAbove(UIView *view) {
@@ -521,6 +580,9 @@ static BOOL ancestorFading(UIView *page, UIView *host) {
     if (black) _backdrop.hidden = YES;
     if (_photoLayer) _photoLayer.hidden = !black || !_photo;
     [CATransaction commit];
+    if (_veil && _mainColor && !_solidBlack && !_veil.colored) {
+        [_veil applyBackdropColor:color];
+    }
     [NSNotificationCenter.defaultCenter postNotificationName:SGRFieldColorChangedNotification object:self];
     if (!black) [self reloadArtworkIfNeeded];
 }
@@ -640,6 +702,9 @@ static BOOL ancestorFading(UIView *page, UIView *host) {
         fade.duration = SGRCrossfade;
         fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
         [_solid addAnimation:fade forKey:@"backgroundColor"];
+    }
+    if (_veil && _mainColor && !_solidBlack && !_veil.colored) {
+        [_veil applyBackdropColor:color];
     }
     [NSNotificationCenter.defaultCenter postNotificationName:SGRFieldColorChangedNotification object:self];
 }
@@ -764,6 +829,10 @@ static BOOL listState(UIScrollView *list, NSString **outPrint) {
             if (waits) [self sgr_lookAtList];
         } else {
             _veil = [[SGRFieldVeil alloc] initWithFrame:page.bounds];
+            if (_mainColor && !_solidBlack && !CGColorEqualToColor(_color.CGColor, SGRPageColorFor(nil).CGColor)) {
+                [_veil applyBackdropColor:_color];
+            }
+            if (waits) [_veil scheduleSpinnerAfter:kSpinnerDelay];
             NSString *clean = cleanPageURI(_pageURI);
             _revisit = clean.length && ([pageColorCache() objectForKey:clean] != nil || [layoutCache() objectForKey:clean] != nil);
             _heldSince = CACurrentMediaTime();
@@ -910,12 +979,16 @@ static BOOL listState(UIScrollView *list, NSString **outPrint) {
     }
     veil.onLayout = nil;
     veil.skeleton = nil;
+    [veil stopSpinner];
     static NSUInteger logged;
     if (logged++ < 8) SGLog(@"redesign kit: page shown whole after %.0f ms%@, %@", (CACurrentMediaTime() - _heldSince) * 1000,
                             skeleton ? @" from its skeleton" : @"", why);
-    // From a skeleton the page comes in one frame, as the sample's does; the plain veil fades as it did.
-    if (skeleton) [veil removeFromSuperview];
-    else SGRAnimate(SGRMotionFade, ^{ veil.alpha = 0; }, ^(BOOL finished) { [veil removeFromSuperview]; });
+    // Smooth short crossfade so the loaded page settles seamlessly over the ambient veil.
+    [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut animations:^{
+        veil.alpha = 0;
+    } completion:^(BOOL finished) {
+        [veil removeFromSuperview];
+    }];
 }
 
 - (void)applyPalette:(SGRPalette *)palette animated:(BOOL)animated {

@@ -350,7 +350,9 @@ static char kSearchPillGlassKey, kSearchPillDimKey, kSearchPillFilmKey;
     [super layoutSubviews];
     // Match the card's material rather than the generic prominent button film.
     _glass = SGGlassFor(self, &kSearchPillGlassKey);
-    SGRTintBarGlass(_glass);
+    if (!self.hidden && self.alpha >= 0.01 && self.bounds.size.width >= 40 && self.window) {
+        SGRTintBarGlass(_glass);
+    }
     _glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     _glass.frame = self.bounds;
     CGFloat radius = MIN(CGRectGetWidth(self.bounds), CGRectGetHeight(self.bounds)) / 2;
@@ -393,6 +395,7 @@ static char kSearchPillGlassKey, kSearchPillDimKey, kSearchPillFilmKey;
         self.userInteractionEnabled = NO;
         void (^finish)(void) = ^{
             if (self->_presentationEpoch != epoch) return;
+            SGRStopBehind(self->_glass);
             SGRShowGlass(self->_glass, NO);
             self.hidden = YES;
         };
@@ -424,8 +427,8 @@ static char kSearchPillGlassKey, kSearchPillDimKey, kSearchPillFilmKey;
             if (wasHidden) self.frame = CGRectIsEmpty(collapsed) ? frame : collapsed;
             self->_prompt.alpha = 0;
             [self layoutIfNeeded];
-            SGRSeedBehind(self->_glass, SGRLastBottomBright());
             SGRShowGlass(self->_glass, YES);
+            SGRSeedBehind(self->_glass, SGRLastBottomBright());
             SGRTintBarGlass(self->_glass);
         }];
     }

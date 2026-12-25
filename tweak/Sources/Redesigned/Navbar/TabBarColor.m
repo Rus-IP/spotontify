@@ -78,7 +78,7 @@ void SGRTintBarGlass(UIView *pane) {
     UIVisualEffect *effect = SGGlassEffect();
     if (bright) [effect setValue:SGRBarTint() forKey:@"tintColor"];
     objc_setAssociatedObject(pane, &kTintedEffectKey, bright ? effect : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    NSTimeInterval duration = (was && was.boolValue != bright && pane.window) ? 0.15 : 0;
+    NSTimeInterval duration = (was && was.boolValue != bright && pane.window) ? 0.18 : 0;
     if (duration > 0) [UIView animateWithDuration:duration animations:^{ glass.effect = effect; }];
     else glass.effect = effect;
 }
@@ -106,10 +106,11 @@ UIView *SGRTabBarPlatter(UIView *bar) {
 }
 
 void SGRTintTabBarPlatter(UIView *platter) {
-    static char kTintKey;
+    static char kTintKey, kHadTintKey;
     if (!platter) return;
     UIColor *color = SGRTabBarGlassTint(platter);
-    if ((!color && !objc_getAssociatedObject(platter, &kTintKey))) return;
+    BOOL hadTint = [objc_getAssociatedObject(platter, &kHadTintKey) boolValue];
+    if (!color && !objc_getAssociatedObject(platter, &kTintKey)) return;
     // -[UIView _background] is the _UIViewGlass UIKit draws the platter with (UIKitCore, iOS 27.0).
     SEL get = NSSelectorFromString(@"_background"), set = NSSelectorFromString(@"_setBackground:");
     id glass = [platter respondsToSelector:get] ? ((id (*)(id, SEL))objc_msgSend)(platter, get) : nil;
@@ -120,7 +121,15 @@ void SGRTintTabBarPlatter(UIView *platter) {
     }
     UIColor *now = ((UIColor *(*)(id, SEL))objc_msgSend)(glass, @selector(tintColor));
     if (now == color || [now isEqual:color]) return;
-    ((void (*)(id, SEL, id))objc_msgSend)(glass, @selector(setTintColor:), color);
-    ((void (*)(id, SEL, id))objc_msgSend)(platter, set, glass);
     objc_setAssociatedObject(platter, &kTintKey, color, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(platter, &kHadTintKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    void (^apply)(void) = ^{
+        ((void (*)(id, SEL, id))objc_msgSend)(glass, @selector(setTintColor:), color);
+        ((void (*)(id, SEL, id))objc_msgSend)(platter, set, glass);
+    };
+    if (hadTint && platter.window && !SGRReduceMotion()) {
+        [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:apply completion:nil];
+    } else {
+        apply();
+    }
 }

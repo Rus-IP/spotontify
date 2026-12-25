@@ -11,5 +11,7 @@ void SGRMeasureBehind(UIView *view, CGRect part);
 void SGRStopBehind(UIView *view);
 // Seeds the tracker behind `view` with `bright` immediately before it appears, avoiding a frame-0 wait.
 void SGRSeedBehind(UIView *view, BOOL bright);
-// Last reported brightness behind a visible pane in the lower quarter of its window.
+// Last reported brightness behind a visible wide pane (>= 100pt) in the lower quarter of its window.
 BOOL SGRLastBottomBright(void);
+// Freezes or unfreezes luminance transition reports for `view` (e.g. during bar expand/collapse animations).
+void SGRFreezeBehind(UIView *view, BOOL frozen);

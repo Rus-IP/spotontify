@@ -12,15 +12,16 @@ typedef struct { double minimum, maximum; } SGRLumaBounds;
 @end
 
 static const NSUInteger kLight = 1, kDark = 2;
-// Of the mean over one tracker's area. The white text of a list on black stays under both; a white cover that reaches the
-// text does not.
-static const SGRLumaBounds kBounds = {0.08, 0.12};
+// Of the mean over one tracker's area. Wider hysteresis keeps bright covers from chattering across gutters.
+static const SGRLumaBounds kBounds = {0.06, 0.14};
+// Asymmetric debounce: light turns on quickly so text stays legible, dark waits past black card gutters.
+static const NSTimeInterval kBrightDebounce = 0.05, kDarkDebounce = 0.30;
 // Text takes light from this far around it, as glass blurs what is behind. A tracker tells a mean, in which one cover under
-// a long line would be lost, so a part of a pane has a row of trackers, each about half a small cover wide. On an iPad's
-// long line they are wider, up to 90 pt, and no more than eight.
-static const CGFloat kReach = 14, kTrackerWidth = 50;
+// a long line would be lost, so a wide pane has a row of trackers, each about half a small cover wide (up to eight).
+static const CGFloat kReach = 14, kTrackerWidth = 50, kBottomCoordMinWidth = 100;
 static const NSUInteger kMostTrackers = 8;
 static BOOL sg_lastBottomBright;
+static NSHashTable<id> *sg_bottomWatches;
 
 static BOOL isInBottomQuarter(UIView *target) {
     UIWindow *window = target.window;
@@ -29,18 +30,29 @@ static BOOL isInBottomQuarter(UIView *target) {
     return CGRectGetMidY(frame) >= window.bounds.size.height * 0.75;
 }
 
+static BOOL canDriveBottomBright(UIView *target) {
+    return target && !target.hidden && target.alpha >= 0.01 && target.bounds.size.width >= kBottomCoordMinWidth && isInBottomQuarter(target);
+}
+
 @interface SGRLumaWatch : UIView
 @property (nonatomic, weak) UIView *target;
 @property (nonatomic) CGRect part;   // in the target's coordinates, null for all of it
 @property (nonatomic, copy) void (^changed)(UIView *view);
 @property (nonatomic) BOOL bright;
+@property (nonatomic) BOOL frozen;
 - (void)seedBright:(BOOL)bright;
+- (void)cancelPending;
+- (void)applySyncedBright:(BOOL)bright;
 @end
 
 @implementation SGRLumaWatch {
     NSMutableArray<UIView *> *_trackers;
     NSHashTable<UIView *> *_lit;   // the trackers that have something bright behind them
     NSArray<NSLayoutConstraint *> *_edges;
+    NSMutableArray<id> *_observers;
+    NSUInteger _pendingEpoch;
+    BOOL _hasPending;
+    BOOL _pendingBright;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -51,7 +63,36 @@ static BOOL isInBottomQuarter(UIView *target) {
     _part = CGRectNull;
     _trackers = [NSMutableArray array];
     _lit = [NSHashTable weakObjectsHashTable];
+    _observers = [NSMutableArray array];
+    __weak SGRLumaWatch *weakSelf = self;
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    for (NSNotificationName name in @[UIApplicationWillEnterForegroundNotification, UIApplicationDidBecomeActiveNotification]) {
+        id token = [center addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
+            (void)note;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [weakSelf resumeAndReevaluate];
+            });
+        }];
+        [_observers addObject:token];
+    }
     return self;
+}
+
+- (void)dealloc {
+    for (id token in _observers) [NSNotificationCenter.defaultCenter removeObserver:token];
+}
+
+- (void)cancelPending {
+    _pendingEpoch++;
+    _hasPending = NO;
+}
+
+- (void)resumeAndReevaluate {
+    if (!self.window || _frozen) return;
+    UIView *target = _target;
+    if (!target || target.hidden || target.alpha < 0.01) return;
+    for (UIView *tracker in _trackers) [self start:tracker];
+    [self report];
 }
 
 - (void)start:(UIView *)tracker {
@@ -67,7 +108,9 @@ static BOOL isInBottomQuarter(UIView *target) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGSize size = self.bounds.size;
-    NSUInteger count = CGRectIsNull(_part) ? 1 : MIN(kMostTrackers, MAX(1, (NSUInteger)ceil(size.width / kTrackerWidth)));
+    // Wide bars segment into multiple trackers even when _part is CGRectNull so a bright cover under
+    // any section of the bar isn't averaged away into black.
+    NSUInteger count = size.width > kTrackerWidth ? MIN(kMostTrackers, MAX(1, (NSUInteger)ceil(size.width / kTrackerWidth))) : 1;
     BOOL lost = NO;
     while (_trackers.count > count) {
         lost = lost || [_lit containsObject:_trackers.lastObject];
@@ -97,6 +140,7 @@ static BOOL isInBottomQuarter(UIView *target) {
 }
 
 - (void)seedBright:(BOOL)bright {
+    [self cancelPending];
     _bright = bright;
     for (UIView *tracker in _trackers) {
         if (bright) [_lit addObject:tracker];
@@ -104,8 +148,39 @@ static BOOL isInBottomQuarter(UIView *target) {
         if (self.window) [self start:tracker];
     }
     UIView *target = _target;
-    if (target && !target.hidden && target.alpha >= 0.01 && isInBottomQuarter(target)) {
+    if (canDriveBottomBright(target)) {
         sg_lastBottomBright = bright;
+    }
+}
+
+- (void)applySyncedBright:(BOOL)bright {
+    if (_frozen || bright == _bright) return;
+    UIView *target = _target;
+    if (!target || target.hidden || target.alpha < 0.01) return;
+    [self cancelPending];
+    _bright = bright;
+    if (_changed) _changed(target);
+}
+
+- (void)commitBright:(BOOL)bright {
+    _hasPending = NO;
+    UIView *target = _target;
+    if (!target || _frozen || target.hidden || target.alpha < 0.01) return;
+    BOOL drivesBottom = canDriveBottomBright(target);
+    if (drivesBottom) sg_lastBottomBright = bright;
+    if (bright == _bright) return;
+    _bright = bright;
+    SGLog(@"bar glass: %@ behind %@", bright ? @"bright" : @"dark", target.superview.class);
+    if (_changed) _changed(target);
+    if (drivesBottom && sg_bottomWatches) {
+        UIWindow *window = target.window;
+        for (SGRLumaWatch *other in sg_bottomWatches.allObjects) {
+            if (other == self || other.frozen || other.target.window != window) continue;
+            // Sync collapsed/narrow bottom-row siblings with the wide bar's committed brightness.
+            if (other.target && other.target.bounds.size.width < kBottomCoordMinWidth && isInBottomQuarter(other.target)) {
+                [other applySyncedBright:bright];
+            }
+        }
     }
 }
 
@@ -118,16 +193,25 @@ static BOOL isInBottomQuarter(UIView *target) {
 }
 
 - (void)report {
-    BOOL bright = _lit.anyObject != nil;
     UIView *target = _target;
-    if (!target) return;
-    if (!target.hidden && target.alpha >= 0.01 && isInBottomQuarter(target)) {
-        sg_lastBottomBright = bright;
+    if (!target || _frozen || target.hidden || target.alpha < 0.01) return;
+    BOOL rawBright = _lit.anyObject != nil;
+    if (rawBright == _bright) {
+        [self cancelPending];
+        if (canDriveBottomBright(target)) sg_lastBottomBright = rawBright;
+        return;
     }
-    if (bright == _bright) return;
-    _bright = bright;
-    SGLog(@"bar glass: %@ behind %@", bright ? @"bright" : @"dark", target.superview.class);
-    if (_changed) _changed(target);
+    if (_hasPending && _pendingBright == rawBright) return;
+    NSUInteger epoch = ++_pendingEpoch;
+    _hasPending = YES;
+    _pendingBright = rawBright;
+    NSTimeInterval delay = rawBright ? kBrightDebounce : kDarkDebounce;
+    __weak SGRLumaWatch *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        SGRLumaWatch *strong = weakSelf;
+        if (!strong || strong->_pendingEpoch != epoch) return;
+        [strong commitBright:rawBright];
+    });
 }
 
 // By constraints, so it moves with the target inside an animation of the target's.
@@ -184,8 +268,10 @@ BOOL SGRBrightBehind(UIView *view, void (^changed)(UIView *view)) {
     BOOL isNew = (objc_getAssociatedObject(view, &kWatchKey) == nil);
     SGRLumaWatch *watch = watchOf(view);
     watch.changed = changed;
-    if (isNew && view.window && isInBottomQuarter(view) && sg_lastBottomBright) {
-        [watch seedBright:YES];
+    if (view.window && isInBottomQuarter(view)) {
+        if (!sg_bottomWatches) sg_bottomWatches = [NSHashTable weakObjectsHashTable];
+        [sg_bottomWatches addObject:watch];
+        if (isNew && sg_lastBottomBright) [watch seedBright:YES];
     }
     // Outside any effect view around the pane: a visual effect view takes no subviews of its own, and its glass would be
     // what is measured.
@@ -220,6 +306,7 @@ void SGRMeasureBehind(UIView *view, CGRect part) {
 void SGRStopBehind(UIView *view) {
     SGRLumaWatch *watch = objc_getAssociatedObject(view, &kWatchKey);
     // A report on its way would ask for the brightness again, and put the watch back.
+    [watch cancelPending];
     watch.changed = nil;
     [watch removeFromSuperview];
 }
@@ -232,4 +319,13 @@ void SGRSeedBehind(UIView *view, BOOL bright) {
 
 BOOL SGRLastBottomBright(void) {
     return sg_lastBottomBright;
+}
+
+void SGRFreezeBehind(UIView *view, BOOL frozen) {
+    if (!view) return;
+    SGRLumaWatch *watch = objc_getAssociatedObject(view, &kWatchKey);
+    if (!watch) return;
+    watch.frozen = frozen;
+    if (frozen) [watch cancelPending];
+    else [watch resumeAndReevaluate];
 }

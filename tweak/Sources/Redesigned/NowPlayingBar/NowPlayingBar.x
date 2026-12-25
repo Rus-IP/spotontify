@@ -566,6 +566,12 @@ static CGRect progressLineIn(UIView *card) {
     return CGRectMake(SGRIsRTL(card) ? card.bounds.size.width - 52 - width : 52, card.bounds.size.height - 6, width, 2);
 }
 
+static void clearPillMask(CALayer *layer) {
+    if ([layer.mask isKindOfClass:CAShapeLayer.class] && [layer.mask.name isEqualToString:@"sgr.pill.mask"]) {
+        layer.mask = nil;
+    }
+}
+
 static void restyleSystemCardContent(UIView *card, CGRect pillRect, BOOL nativeDuration) {
     if (!card) return;
     BOOL compact = SGRIsEffectiveCompact();
@@ -598,6 +604,8 @@ static void restyleSystemCardContent(UIView *card, CGRect pillRect, BOOL nativeD
     BOOL showProgress = SGRIsBarProgressEnabled();
     syncProgressVisibility(progress, showProgress);
     if (!showProgress || !compact) {
+        clearPillMask(progress.layer);
+        clearPillMask(progress.superview.layer);
         if (!CGAffineTransformIsIdentity(progress.transform)) {
             progress.transform = CGAffineTransformIdentity;
         }
@@ -613,7 +621,10 @@ static void restyleSystemCardContent(UIView *card, CGRect pillRect, BOOL nativeD
         return;
     }
 
-    if (progress.superview && !CGRectIsNull(pillRect) && pillRect.size.width > 40) {
+    if (progress.superview && !CGRectIsNull(pillRect)
+        && isfinite(CGRectGetMinX(pillRect)) && isfinite(CGRectGetMinY(pillRect))
+        && isfinite(CGRectGetWidth(pillRect)) && isfinite(CGRectGetHeight(pillRect))
+        && pillRect.size.width > 40 && pillRect.size.height > 0) {
         CGSize pBounds = progress.bounds.size;
         CGRect rawInSuper = CGRectMake(progress.center.x - pBounds.width / 2.0,
                                        progress.center.y - pBounds.height / 2.0,
@@ -633,8 +644,10 @@ static void restyleSystemCardContent(UIView *card, CGRect pillRect, BOOL nativeD
             if (!CGAffineTransformEqualToTransform(progress.transform, target)) {
                 progress.transform = target;
             }
-            CGFloat radius = MIN(kCardRadius, pillRect.size.height / 2);
-            CALayer *maskHost = progress.superview.subviews.count == 1 ? progress.superview.layer : progress.layer;
+            CGFloat radius = MAX(0.0, MIN(kCardRadius, pillRect.size.height / 2.0));
+            BOOL useSuper = progress.superview.subviews.count == 1;
+            CALayer *maskHost = useSuper ? progress.superview.layer : progress.layer;
+            clearPillMask(useSuper ? progress.layer : progress.superview.layer);
             CAShapeLayer *mask = [maskHost.mask isKindOfClass:CAShapeLayer.class] && [maskHost.mask.name isEqualToString:@"sgr.pill.mask"]
                 ? (CAShapeLayer *)maskHost.mask : nil;
             if (!mask) {

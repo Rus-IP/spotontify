@@ -646,6 +646,7 @@ static BOOL ancestorFading(UIView *page, UIView *host) {
     if (_veil.hostOwned && _veil.superview && objc_getAssociatedObject(_veil.superview, &kHostVeilKey) == _veil) {
         objc_setAssociatedObject(_veil.superview, &kHostVeilKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    [_veil stopSpinner];
     _veil.onLayout = nil;
     [_veil removeFromSuperview];
     _veil = nil;

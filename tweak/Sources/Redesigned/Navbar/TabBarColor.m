@@ -78,8 +78,8 @@ void SGRTintBarGlass(UIView *pane) {
     UIVisualEffect *effect = SGGlassEffect();
     if (bright) [effect setValue:SGRBarTint() forKey:@"tintColor"];
     objc_setAssociatedObject(pane, &kTintedEffectKey, bright ? effect : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    NSTimeInterval duration = (was && was.boolValue != bright && pane.window) ? 0.18 : 0;
-    if (duration > 0) [UIView animateWithDuration:duration animations:^{ glass.effect = effect; }];
+    NSTimeInterval duration = (was && was.boolValue != bright && pane.window && !SGRReduceMotion()) ? 0.18 : 0;
+    if (duration > 0) [UIView animateWithDuration:duration delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{ glass.effect = effect; } completion:nil];
     else glass.effect = effect;
 }
 

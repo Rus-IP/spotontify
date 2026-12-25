@@ -1013,6 +1013,9 @@ void SGRHomeFriendsLayout(UIView *host, CGRect face, UIView *faceView) {
     }
     if (target.superview != host) [host addSubview:target];
     if (badge.superview != host) [host addSubview:badge];
+    // Keep badge and target above the revolving comet ring (zPosition = 101) when sharing a host capsule.
+    if (badge.layer.zPosition != 102) badge.layer.zPosition = 102;
+    if (target.layer.zPosition != 103) target.layer.zPosition = 103;
 
     NSHashTable<UIView *> *faceHolder = objc_getAssociatedObject(host, &kHostFaceViewKey);
     if (!faceHolder) {
@@ -1035,7 +1038,13 @@ void SGRHomeFriendsLayout(UIView *host, CGRect face, UIView *faceView) {
     target.frame = CGRectInset(face, -6, -5);
     NSArray *live = settingState(@selector(isViewOthersListeningActivityEnabled)) == 0 ? @[] : liveFriends();
     CGFloat wide = [badge showFriends:live];
-    BOOL onLeft = host.bounds.size.width > 0 && CGRectGetMidX(face) < CGRectGetMidX(host.bounds);
+    BOOL onLeft = NO;
+    if (host.bounds.size.width > 0) {
+        CGFloat dx = CGRectGetMidX(face) - CGRectGetMidX(host.bounds);
+        onLeft = fabs(dx) < 1
+            ? (host.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft)
+            : (dx < 0);
+    }
     CGFloat badgeX = onLeft ? CGRectGetMinX(face) - 9 : CGRectGetMaxX(face) + 9 - wide;
     badge.frame = CGRectMake(badgeX, CGRectGetMaxY(face) + 6 - kBadgeFace, MAX(wide, 1), kBadgeFace);
     badge.hidden = wide <= 0;

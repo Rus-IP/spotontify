@@ -64,6 +64,9 @@ static UIImage *coverFromTouchView(UIView *view) {
             bestArea = foundArea;
             break;
         }
+        if ([ancestor isKindOfClass:UICollectionViewCell.class] ||
+            [ancestor isKindOfClass:UITableViewCell.class] ||
+            [ancestor isKindOfClass:UIControl.class]) break;
     }
     return best;
 }
@@ -72,9 +75,9 @@ static UIImage *coverFromTouchView(UIView *view) {
 - (void)sendEvent:(UIEvent *)event {
     if (event.type == UIEventTypeTouches) {
         for (UITouch *touch in event.allTouches) {
-            if (touch.phase == UITouchPhaseEnded && touch.view) {
+            if (touch.phase == UITouchPhaseEnded && touch.tapCount > 0 && touch.view) {
                 UIImage *cover = coverFromTouchView(touch.view);
-                if (cover) SGRFieldRecordTappedCover(cover);
+                SGRFieldRecordTappedCover(cover);
                 break;
             }
         }

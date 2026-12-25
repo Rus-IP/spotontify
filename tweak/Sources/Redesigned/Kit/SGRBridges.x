@@ -322,7 +322,8 @@ static NSString *const kVoice = @"voice";
 // Brings the playing track's picture up to date with the player's state, and fetches a picture newly
 // wanted. Called on every state report and before any view read is believed, whichever comes first.
 static void followPlayer(void) {
-    SPTPlayerTrack *track = SGPlayerVoiceShown(SGPlayerState()).track;
+    SPTPlayerState *state = SGPlayerState();
+    SPTPlayerTrack *track = SGPlayerVoiceShown(state).track;
     NSString *uri = SGPlayerVoice() ? kVoice : SGURIString(track.URI);
     if (!uri) return;
     // The same track is looked at again only while its metadata has named no picture yet;

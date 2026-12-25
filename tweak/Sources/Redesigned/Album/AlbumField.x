@@ -152,7 +152,7 @@ static NSString *albumSkeletonKey(UIView *view, CGSize size, BOOL isShow) {
     BOOL fullBleed = SGRFullBleedCovers();
     BOOL numbers = !isShow && SGEnabled(SGRKeyAlbumTrackNumbers);
     BOOL hideArtists = !isShow && SGEnabled(SGRKeyAlbumHideTrackArtists);
-    BOOL playCounts = !isShow && SGEnabled(SGRKeyAlbumPlayCounts);
+    BOOL playCounts = !isShow && SGFlag(SGRKeyAlbumPlayCounts, NO);
     return [NSString stringWithFormat:@"album %.0fx%.0f s%.0f sh%d fb%d n%d h%d pc%d",
             size.width, size.height, safeTop, isShow, fullBleed, numbers, hideArtists, playCounts];
 }
@@ -162,7 +162,7 @@ static void drawAlbumSkeletonInto(SGRSkeleton *skeleton, UIView *view, BOOL isSh
     BOOL fullBleed = SGRFullBleedCovers();
     BOOL numbers = !isShow && SGEnabled(SGRKeyAlbumTrackNumbers);
     BOOL hideArtists = !isShow && SGEnabled(SGRKeyAlbumHideTrackArtists);
-    BOOL playCounts = !isShow && SGEnabled(SGRKeyAlbumPlayCounts);
+    BOOL playCounts = !isShow && SGFlag(SGRKeyAlbumPlayCounts, NO);
     BOOL twoLines = isShow || !hideArtists || playCounts;
     CGFloat rowHeight = isShow ? 64 : (twoLines ? 61 : 52);
     CGFloat rowsTop = 0;

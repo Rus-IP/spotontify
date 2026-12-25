@@ -49,6 +49,7 @@ static BOOL readsRightToLeft(NSString *text) {
     _fade.startPoint = CGPointMake(0, 0.5);
     _fade.endPoint = CGPointMake(1, 0.5);
     _measuredWidth = -1;
+    _scrolled = NAN;
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(setNeedsLayout)
                                                name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
     // The app going to the background drops layer animations; a layout pass starts them again.
@@ -69,7 +70,7 @@ static BOOL readsRightToLeft(NSString *text) {
 // Measures again, and starts over from its start.
 - (void)startOver {
     _measuredWidth = -1;
-    _scrolled = -1;
+    _scrolled = NAN;
     [self setNeedsLayout];
 }
 
@@ -104,12 +105,12 @@ static BOOL readsRightToLeft(NSString *text) {
 - (void)didMoveToWindow {
     [super didMoveToWindow];
     // A view out of its window loses its animations; back in one, it scrolls again.
-    _scrolled = -1;
+    _scrolled = NAN;
     [self setNeedsLayout];
 }
 
 - (void)resetScroll {
-    _scrolled = -1;
+    _scrolled = NAN;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     [_strip.layer removeAnimationForKey:kScroll];
@@ -161,15 +162,11 @@ static BOOL readsRightToLeft(NSString *text) {
     if (self.layer.mask != wantMask) self.layer.mask = wantMask;
     if (scrolls) {
         if (!CGRectEqualToRect(_fade.frame, self.bounds)) _fade.frame = self.bounds;
-        CGFloat edge = MIN(kFade / size.width, 0.2);
-        // The trailing edge fades, where the text runs on; its start stays crisp at rest.
-        _fade.colors = @[(id)UIColor.blackColor.CGColor, (id)UIColor.blackColor.CGColor, (id)UIColor.clearColor.CGColor];
-        _fade.locations = @[@0, @(1 - edge), @1];
     }
     [CATransaction commit];
 
     CGFloat travel = scrolls ? (_rightToLeft ? -turn : turn) : 0;
-    if (_scrolled >= 0 && fabs(travel - _scrolled) <= 0.5 && (!scrolls || [_strip.layer animationForKey:kScroll])) return;
+    if (!isnan(_scrolled) && fabs(travel - _scrolled) <= 0.5 && (!scrolls || [_strip.layer animationForKey:kScroll])) return;
     _scrolled = travel;
     [_strip.layer removeAnimationForKey:kScroll];
     [_fade removeAnimationForKey:kScroll];

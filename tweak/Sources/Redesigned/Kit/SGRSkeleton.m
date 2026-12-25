@@ -82,6 +82,7 @@ static NSDictionary *stillActions(void) {
     if (!_shimmer) {
         _shimmer = [CAGradientLayer layer];
         _shimmer.actions = stillActions();
+        _shimmer.zPosition = 10;
         _shimmer.startPoint = CGPointMake(0, 0.5);
         _shimmer.endPoint = CGPointMake(1, 0.5);
         CGColorRef clear = [UIColor colorWithWhite:1 alpha:0].CGColor;
@@ -132,8 +133,8 @@ static NSDictionary *stillActions(void) {
     CAGradientLayer *picture = [CAGradientLayer layer];
     picture.actions = stillActions();
     picture.frame = CGRectMake(0, 0, self.bounds.size.width, bottom);
-    CGColorRef on = [UIColor colorWithWhite:kPictureWhite alpha:1].CGColor;
-    CGColorRef off = [UIColor colorWithWhite:kPictureWhite alpha:0].CGColor;
+    CGColorRef on = _shapeColor ? [UIColor colorWithWhite:1 alpha:0.08].CGColor : [UIColor colorWithWhite:kPictureWhite alpha:1].CGColor;
+    CGColorRef off = _shapeColor ? [UIColor colorWithWhite:1 alpha:0].CGColor : [UIColor colorWithWhite:kPictureWhite alpha:0].CGColor;
     picture.colors = @[(__bridge id)on, (__bridge id)on, (__bridge id)off];
     picture.locations = @[@0, @(MAX(0, (bottom - kPictureFade) / bottom)), @1];
     [self.layer insertSublayer:picture atIndex:0];
@@ -313,6 +314,7 @@ static NSDictionary *stillActions(void) {
             [self addShape:CGRectMake(textX, round(middle - 6.5), titleW, 13) radius:6.5];
         }
     }
+    [self startShimmerIfNeeded];
 }
 
 - (void)addGridFromY:(CGFloat)top columns:(NSUInteger)columns {
@@ -333,6 +335,7 @@ static NSDictionary *stillActions(void) {
             [self addShape:CGRectMake(x, y + cardW + 26, subW, 9) radius:4.5];
         }
     }
+    [self startShimmerIfNeeded];
 }
 
 - (void)addFriendSlotsFromX:(CGFloat)startX
@@ -354,6 +357,7 @@ static NSDictionary *stillActions(void) {
         [self addShape:CGRectMake(x + round((itemWidth - detailW) / 2), detailY, detailW, 9) radius:4.5];
         x += itemWidth + gap;
     }
+    [self startShimmerIfNeeded];
 }
 
 @end

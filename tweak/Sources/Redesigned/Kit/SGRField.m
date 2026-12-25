@@ -43,6 +43,7 @@ static const NSTimeInterval kListLook = 0.05;   // how often a held list is look
 static char kHostVeilKey, kHostShownKey;
 static const CFTimeInterval kTappedCoverAge = 0.45;
 static NSCache<NSString *, UIColor *> *sg_pageColorCache;
+static BOOL sg_pageColorCacheContrast;
 static UIImage *sg_tappedCover;
 static CFTimeInterval sg_tappedCoverAt;
 
@@ -52,14 +53,35 @@ static NSString *cleanPageURI(NSString *uri) {
     return cut.location == NSNotFound ? uri : [uri substringToIndex:cut.location];
 }
 
-void SGRFieldCachePageColor(NSString *uri, UIColor *color) {
-    NSString *clean = cleanPageURI(uri);
-    if (!clean.length || !color) return;
+static BOOL isCoverlessPageURI(NSString *clean) {
+    if (!clean.length) return YES;
+    if ([clean isEqualToString:@"spotify:collection:tracks"] ||
+        [clean isEqualToString:@"spotify:collection:your-episodes"] ||
+        [clean hasPrefix:@"spotify:collection:artist:"]) {
+        return YES;
+    }
+    NSArray<NSString *> *parts = [clean componentsSeparatedByString:@":"];
+    return parts.count == 4 && [parts[0] isEqualToString:@"spotify"] &&
+           [parts[1] isEqualToString:@"user"] && [parts[3] isEqualToString:@"collection"];
+}
+
+static NSCache<NSString *, UIColor *> *pageColorCache(void) {
+    BOOL contrast = SGRIncreaseContrast();
     if (!sg_pageColorCache) {
         sg_pageColorCache = [NSCache new];
         sg_pageColorCache.countLimit = 256;
+        sg_pageColorCacheContrast = contrast;
+    } else if (sg_pageColorCacheContrast != contrast) {
+        [sg_pageColorCache removeAllObjects];
+        sg_pageColorCacheContrast = contrast;
     }
-    [sg_pageColorCache setObject:color forKey:clean];
+    return sg_pageColorCache;
+}
+
+void SGRFieldCachePageColor(NSString *uri, UIColor *color) {
+    NSString *clean = cleanPageURI(uri);
+    if (!clean.length || !color || isCoverlessPageURI(clean)) return;
+    [pageColorCache() setObject:color forKey:clean];
 }
 
 void SGRFieldRecordTappedCover(UIImage *image) {
@@ -69,22 +91,15 @@ void SGRFieldRecordTappedCover(UIImage *image) {
 
 static UIColor *resolveVeilColor(NSString *uri) {
     NSString *clean = cleanPageURI(uri);
-    if (clean.length) {
-        UIColor *cached = [sg_pageColorCache objectForKey:clean];
-        if (cached) {
-            sg_tappedCover = nil;
-            sg_tappedCoverAt = 0;
-            return cached;
-        }
-    }
     UIImage *cover = sg_tappedCover;
     CFTimeInterval age = CACurrentMediaTime() - sg_tappedCoverAt;
     sg_tappedCover = nil;
     sg_tappedCoverAt = 0;
+    if (isCoverlessPageURI(clean)) return nil;
+    UIColor *cached = [pageColorCache() objectForKey:clean];
+    if (cached) return cached;
     if (!cover || age < 0 || age > kTappedCoverAge) return nil;
-    UIColor *computed = SGRPageColorForImage(cover);
-    if (computed && clean.length) SGRFieldCachePageColor(clean, computed);
-    return computed;
+    return SGRPageColorForImage(cover);
 }
 
 @interface SGRFieldVeil : UIView

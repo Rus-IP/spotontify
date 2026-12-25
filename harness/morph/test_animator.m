@@ -1171,7 +1171,7 @@ static void test_interactive_drag_up_linear_and_handoff(void) {
         CHECK(springs.count == 1, "handoff launches remaining open spring");
         UISpringTimingParameters *tp = (UISpringTimingParameters *)springs[0].timingParameters;
         CHECK_NEAR(tp.stiffness, SGRMorphOpenSpring().stiffness, 0.1, "handoff uses open spring");
-        CHECK(glass.effect != nil, "glass stays enabled on open handoff");
+        CHECK(glass.effect == nil, "glass disabled on open handoff past backdrop end (p=0.46)");
 
         spinUntil(1.0, ^BOOL { return morph.finalized; });
         CHECK(morph.finalized == YES, "open handoff finalizes");

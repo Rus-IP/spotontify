@@ -669,13 +669,33 @@ static BOOL SGRMorphHasActiveGesture(SGRMorphStage *stage) {
             }
         }
     } else {
-        [self _launchOpenLinearWindow:SGRMorphOpenBackdropWindow()
+        SGRMorphWindow bdW = SGRMorphOpenBackdropWindow();
+        [self _launchOpenLinearWindow:bdW
                                 fromP:fromP
                                spring:spring
                            animations:^{
             stage.backdropFillView.alpha = 1.0;
             [stage setRimAlpha:0.0];
         }];
+        // Disable live full-screen UIGlassEffect 1 frame after the opaque backdrop finishes fading in at p=0.46;
+        // _sheetView retains corner clipping until p=0.94, and close/cancel re-enable glass.
+        NSTimeInterval tGlassOff = 0.0;
+        if (fromP < bdW.end) {
+            SGRMorphWindow remBd = SGRMorphRemainingOpenWindow(bdW, fromP);
+            NSTimeInterval tStart = SGRMorphSpringTimeForProgress(spring, remBd.start);
+            NSTimeInterval tEnd = SGRMorphSpringTimeForProgress(spring, remBd.end);
+            tGlassOff = fmax(tEnd, tStart + 0.01) + 0.016;
+        }
+        if (tGlassOff <= 0.001) {
+            [stage setGlassEnabled:NO];
+        } else {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(tGlassOff * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                __strong typeof(self) s = weakSelf;
+                if (!s || s->_generation != gen || s->_finalized) return;
+                [s->_stage setGlassEnabled:NO];
+            });
+        }
 
         if (!stage.coldOpen) {
             [self _launchOpenLinearWindow:SGRMorphOpenPlayerWindow()
@@ -795,6 +815,7 @@ static BOOL SGRMorphHasActiveGesture(SGRMorphStage *stage) {
 
     [UIView performWithoutAnimation:^{
         [_stage prepareTopAnchoredClose];
+        [_stage setGlassEnabled:YES];
     }];
 
     CGFloat currentSheetTopY = _stage.sheetPositionHost.frame.origin.y + _stage.sheetView.frame.origin.y;

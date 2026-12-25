@@ -104,6 +104,10 @@ static NSUInteger shownSections(void) {
     return shown;
 }
 
+static BOOL anyHidden(void) {
+    return shownSections() != ((1u << (kOther + 1)) - 1);
+}
+
 static NSInteger sectionTitled(NSString *title) {
     for (NSInteger i = 0; i < kOther; i++) {
         NSString *wanted = kSections[i].title;
@@ -189,6 +193,12 @@ static void logOnce(NSString *what) {
     // Cells are reused across kinds, and one settled before can hold a track row now.
     if (!isFooterContent(content) || !SGRAlbumPageOf(cell)) {
         if (settled) unsettle(cell);
+        return %orig;
+    }
+    // When no footer sections are hidden, skip collapsing, spacer removal, and layout invalidation completely.
+    if (!anyHidden()) {
+        if (settled) unsettle(cell);
+        keptIn(content);
         return %orig;
     }
     // Every dropped cell near the screen is asked for its size on every pass. While it holds the same content at the

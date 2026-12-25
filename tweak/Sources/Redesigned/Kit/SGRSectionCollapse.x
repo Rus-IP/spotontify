@@ -84,6 +84,30 @@ void SGRSectionCollapseConfigureList(UICollectionView *list, BOOL collapseMixedS
     tracker.collapseMixedSpacing = collapseMixedSpacing;
 }
 
+static void scheduleCollapseInvalidate(UICollectionView *list, UICollectionViewLayout *layout) {
+    __weak UICollectionView *weakList = list;
+    __weak UICollectionViewLayout *weakLayout = layout;
+    NSTimeInterval delay = list.isDragging ? 0.15 : 0.0;
+    void (^run)(void) = ^{
+        UICollectionView *strongList = weakList;
+        UICollectionViewLayout *strongLayout = weakLayout;
+        if (!strongLayout) return;
+        // Defer mid-drag invalidations so compositional layout never jerks under the user's finger.
+        if (strongList && strongList.window && strongList.isDragging) {
+            scheduleCollapseInvalidate(strongList, strongLayout);
+            return;
+        }
+        objc_setAssociatedObject(strongLayout, &kPendingInvalidateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CGPoint offset = strongList ? strongList.contentOffset : CGPointZero;
+        [strongLayout invalidateLayout];
+        if (strongList && !CGPointEqualToPoint(strongList.contentOffset, offset)) {
+            strongList.contentOffset = offset;
+        }
+    };
+    if (delay > 0) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), run);
+    else dispatch_async(dispatch_get_main_queue(), run);
+}
+
 void SGRSectionCollapseSetItem(UICollectionView *list, NSIndexPath *path, BOOL dropped) {
     if (!list || !path) return;
     UICollectionViewLayout *layout = list.collectionViewLayout;
@@ -95,13 +119,7 @@ void SGRSectionCollapseSetItem(UICollectionView *list, NSIndexPath *path, BOOL d
     if (!changed) return;
     if (objc_getAssociatedObject(layout, &kPendingInvalidateKey)) return;
     objc_setAssociatedObject(layout, &kPendingInvalidateKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    __weak UICollectionViewLayout *weakLayout = layout;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        UICollectionViewLayout *strongLayout = weakLayout;
-        if (!strongLayout) return;
-        objc_setAssociatedObject(strongLayout, &kPendingInvalidateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [strongLayout invalidateLayout];
-    });
+    scheduleCollapseInvalidate(list, layout);
 }
 
 %ctor {

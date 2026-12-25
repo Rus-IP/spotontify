@@ -51,6 +51,7 @@
 #import "Core/SGSpotifyBuild.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Library.h"
+#import "Redesigned/Home/Home.h"
 #import "Redesigned/ContextMenu/SGRContextMenuRows.h"
 #import "Redesigned/ContextMenu/ContextMenu.h"
 #import "Redesigned/Search/Search.h"
@@ -61,7 +62,17 @@ NSString *const SGRLibraryListIdentifier = @"YourLibraryContent.collectionView";
 // From the header's trailing edge to the last control's 48pt box. The glass around the controls stops 2pt inside the box
 // (kGroupPad), so it ends at the page's margin of 16, as Home's does.
 static const CGFloat kRowInset = 14;
-static char kTitleKey, kRowWatchedKey, kGroupGlassKey, kFolderGroupKey;
+static char kTitleKey, kRowWatchedKey, kGroupGlassKey, kFolderGroupKey, kFriendsHostKey;
+
+// Passes through touches outside the avatar's friends target so sibling controls keep handling theirs.
+@interface SGRLibraryFriendsHost : UIView
+@end
+@implementation SGRLibraryFriendsHost
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    return hit == self ? nil : hit;
+}
+@end
 static char kRecentsKey, kSearchKey, kDownloadsKey, kPlusKey, kHeaderTitleKey;
 static char kRoundGlassKey;
 static char kBackKey, kMenuKey, kFolderPlusKey, kPlayKey, kPauseKey, kFolderTitleKey;
@@ -287,6 +298,33 @@ static NSArray<UIView *> *placeRoot(UIView *header) {
 
     CGRect row = SGFrameIn(trailing.firstObject, header);
     layoutTitle(header, spotifyTitle, titleStart(header), leading, CGRectGetMidY(row));
+    if (SGRHomeFriendsOn()) {
+        SGRLibraryFriendsHost *friendsHost = objc_getAssociatedObject(header, &kFriendsHostKey);
+        if (face) {
+            if (!friendsHost) {
+                friendsHost = [SGRLibraryFriendsHost new];
+                friendsHost.backgroundColor = UIColor.clearColor;
+                objc_setAssociatedObject(header, &kFriendsHostKey, friendsHost, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                __weak UIView *weakHeader = header;
+                SGRHomeFriendsRegisterRefresh(friendsHost, ^{ [weakHeader setNeedsLayout]; });
+            }
+            if (friendsHost.superview != header) [header addSubview:friendsHost];
+            UIView *glassPane = pane ?: objc_getAssociatedObject(face, &kRoundGlassKey);
+            CGRect capsule = glassPane && glassPane.bounds.size.width > 1
+                ? [glassPane convertRect:glassPane.bounds toView:header]
+                : [face convertRect:face.bounds toView:header];
+            if (!CGRectEqualToRect(friendsHost.frame, capsule)) friendsHost.frame = capsule;
+            [header bringSubviewToFront:friendsHost];
+            CGRect faceInHost = [face convertRect:face.bounds toView:friendsHost];
+            // Only the friends target receives touches; taps on sibling controls fall straight through.
+            SGRHomeFriendsLayoutRing(friendsHost, friendsHost.bounds.size, 1);
+            SGRHomeFriendsLayout(friendsHost, faceInHost, face);
+            friendsHost.hidden = NO;
+            friendsHost.userInteractionEnabled = YES;
+        } else if (friendsHost) {
+            friendsHost.hidden = YES;
+        }
+    }
     for (UIView *control in trailing) watchRow(control.superview, header, placeRoot);
     SGRLookDressHeader(header);
     return trailing;

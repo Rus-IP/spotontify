@@ -17,6 +17,7 @@
 // label's, so it follows the app's language.
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
+#import "Redesigned/Home/Home.h"
 #import "Search.h"
 #import "Redesigned/Navbar/Navbar.h"
 #import "Settings/SGModPage.h"
@@ -25,7 +26,17 @@
 // Layout passes without the header before that is logged.
 static const NSUInteger kMissesLogged = 60;
 
-static char kTitleKey, kFaceGlassKey, kFollowerKey, kHeaderGroupKey, kFieldKey;
+static char kTitleKey, kFaceGlassKey, kFollowerKey, kHeaderGroupKey, kFieldKey, kFriendsHostKey;
+
+// Passes through touches outside the avatar's friends target so sibling controls keep handling theirs.
+@interface SGRSearchFriendsHost : UIView
+@end
+@implementation SGRSearchFriendsHost
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    return hit == self ? nil : hit;
+}
+@end
 
 // Spotify's field stands 12pt under the header row, 4pt lower than the Library's chips and Home's first tile.
 static const CGFloat kFieldLift = 4;
@@ -206,6 +217,11 @@ static void followStockScroll(UIScrollView *list) {
         position.ty = up.ty;
         rise(camera, position, alpha);
     }
+    UIView *friendsHost = objc_getAssociatedObject(row, &kFriendsHostKey);
+    if (friendsHost) {
+        rise(friendsHost, up, alpha);
+        SGRHomeFriendsLayoutRing(friendsHost, friendsHost.bounds.size, alpha);
+    }
     BOOL shown = alpha > 0.5;
     UIView *glass = sg_headerPane;
     UIView *pane = glass.superview;
@@ -249,6 +265,11 @@ static void followScroll(UIScrollView *list) {
             rise(face, up, alpha);
             rise(camera, position, alpha);
             if (holder && !CGAffineTransformEqualToTransform(holder.transform, up)) holder.transform = up;
+            UIView *friendsHost = objc_getAssociatedObject(row, &kFriendsHostKey);
+            if (friendsHost) {
+                rise(friendsHost, up, alpha);
+                SGRHomeFriendsLayoutRing(friendsHost, friendsHost.bounds.size, alpha);
+            }
             CGFloat paneAlpha = solo ? 1 : alpha;
             if (glass && glass.alpha != paneAlpha) glass.alpha = paneAlpha;
         }];
@@ -260,12 +281,18 @@ static void followScroll(UIScrollView *list) {
     rise(face, up, face.alpha);
     rise(camera, position, camera.alpha);
     if (holder && !CGAffineTransformEqualToTransform(holder.transform, up)) holder.transform = up;
+    UIView *friendsHost = objc_getAssociatedObject(row, &kFriendsHostKey);
+    if (friendsHost) {
+        friendsHost.transform = up;
+        SGRHomeFriendsLayoutRing(friendsHost, friendsHost.bounds.size, alpha);
+    }
     void (^apply)(void) = ^{
         if (solo) {
             face.alpha = 1;
             fadeFaceContent(face, glass, visible);
         } else face.alpha = visible;
         if (camera) camera.alpha = visible;
+        if (friendsHost) friendsHost.alpha = visible;
         SGRShowGlass(glass, shown);
     };
     if (shown != sg_faceGlassShown) {
@@ -339,6 +366,8 @@ static void layoutHeader(UIStackView *row) {
     // scroll transform BEFORE assigning its resting frame, not afterwards.
     UIView *oldHolder = objc_getAssociatedObject(row, &kHeaderGroupKey);
     if (SGBelowiOS26() && SGHidden(SGRKeyBottomSearch)) oldHolder.transform = CGAffineTransformIdentity;
+    UIView *oldFriendsHost = objc_getAssociatedObject(row, &kFriendsHostKey);
+    if (SGBelowiOS26()) oldFriendsHost.transform = CGAffineTransformIdentity;
     UIView *pane = SGRGlassGroupPill(row, grouped ? @[camera, face] : @[], &kHeaderGroupKey, 44, 4);
     UIView *facePane = objc_getAssociatedObject(face, &kFaceGlassKey);
     if (pane) {
@@ -352,6 +381,31 @@ static void layoutHeader(UIStackView *row) {
         sg_headerPane = pane;
         sg_faceGlassShown = YES;
         SGRShowGlass(pane, YES);
+    }
+    if (SGRHomeFriendsOn()) {
+        SGRSearchFriendsHost *friendsHost = objc_getAssociatedObject(row, &kFriendsHostKey);
+        if (face) {
+            if (!friendsHost) {
+                friendsHost = [SGRSearchFriendsHost new];
+                friendsHost.backgroundColor = UIColor.clearColor;
+                objc_setAssociatedObject(row, &kFriendsHostKey, friendsHost, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                __weak UIStackView *weakRow = row;
+                SGRHomeFriendsRegisterRefresh(friendsHost, ^{ [weakRow setNeedsLayout]; });
+            }
+            friendsHost.semanticContentAttribute = rtl ? UISemanticContentAttributeForceRightToLeft : UISemanticContentAttributeForceLeftToRight;
+            if (friendsHost.superview != row) [row addSubview:friendsHost];
+            CGRect capsule = pane && pane.bounds.size.width > 1
+                ? [pane convertRect:pane.bounds toView:row]
+                : [face convertRect:face.bounds toView:row];
+            if (!CGRectEqualToRect(friendsHost.frame, capsule)) friendsHost.frame = capsule;
+            [row bringSubviewToFront:friendsHost];
+            CGRect faceInHost = [face convertRect:face.bounds toView:friendsHost];
+            SGRHomeFriendsLayoutRing(friendsHost, friendsHost.bounds.size, 1);
+            SGRHomeFriendsLayout(friendsHost, faceInHost, face);
+            friendsHost.hidden = NO;
+        } else if (friendsHost) {
+            friendsHost.hidden = YES;
+        }
     }
     CGFloat trailing = face ? CGRectGetMinX(face.frame) - SGRGrid : row.bounds.size.width;
     if (camera && codesEnabled && face) trailing = MIN(trailing, CGRectGetMinX(camera.frame) - SGRGrid);

@@ -38,6 +38,10 @@ void SGRHomeLegacyResetFilterSelection(void);
 // nothing unless Friends Activity and the Home look were on at launch (SGRHomeFriendsOn). Safe on every pass.
 BOOL SGRHomeFriendsOn(void);
 void SGRHomeFriendsLayout(UIView *host, CGRect face, UIView *faceView);
+// Optional per-host callback invoked on main when friends listening state changes (e.g. to refresh a header ring).
+void SGRHomeFriendsRegisterRefresh(UIView *host, dispatch_block_t refresh);
+// Draws Home's revolving green comet ring around a header glass capsule while friends are listening now.
+void SGRHomeFriendsLayoutRing(UIView *holder, CGSize size, CGFloat opacity);
 // How many friends are listening now, as the badge shows them (0 with others' activity hidden or the feature off).
 NSUInteger SGRHomeFriendsListening(void);
 // HomeHeader.x: asks Home's page for a header pass, for the capsule's ring to follow the friends listening now.

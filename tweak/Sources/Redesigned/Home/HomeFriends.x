@@ -17,12 +17,14 @@
 // again a minute later at most while it stays, and whenever the popover opens. On only with Friends Activity on
 // (SGKeyListeningActivity) and the Home look; read at launch.
 #import "Core/SGCore.h"
+#import "Core/SGFolderLimit.h"
 #import "Core/SGGlass.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Shared/FriendsActivity/FriendsActivityAPI.h"
 #import "Shared/FriendsActivity/FriendsActivityGating.h"
 #import "Shared/Navigation/Links.h"
 #import "Shared/Player/SGLastTrack.h"
+#import <CommonCrypto/CommonDigest.h>
 #import <objc/message.h>
 #import <substrate.h>
 #import "Home.h"
@@ -144,6 +146,10 @@ static NSString *trackAndAgo(NSString *track, NSString *ago, UIFont *font, CGFlo
 
 #pragma mark - pictures
 
+static const NSUInteger kPrefetchFriends = 8;
+static const unsigned long long kFriendsDiskBytes = 20 * 1000 * 1000;
+static char kPictureURLKey, kOwnTrackKey;
+
 static NSCache<NSString *, UIImage *> *pictureCache(void) {
     static NSCache *cache;
     static dispatch_once_t once;
@@ -154,8 +160,109 @@ static NSCache<NSString *, UIImage *> *pictureCache(void) {
     return cache;
 }
 
+static NSString *pictureCacheDir(void) {
+    static NSString *dir;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+        dir = [caches stringByAppendingPathComponent:@"Vitrine/friends-img"];
+    });
+    return dir;
+}
+
+static NSString *pictureDiskPath(NSString *url) {
+    if (!url.length) return nil;
+    NSData *utf8 = [url dataUsingEncoding:NSUTF8StringEncoding];
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(utf8.bytes, (CC_LONG)utf8.length, digest);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", digest[i]];
+    return [pictureCacheDir() stringByAppendingPathComponent:hex];
+}
+
+// Accessed on main thread only.
+static NSMutableDictionary<NSString *, NSHashTable<UIImageView *> *> *inFlightWaiters(void) {
+    static NSMutableDictionary *map;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ map = [NSMutableDictionary dictionary]; });
+    return map;
+}
+
+static void finishPicture(NSString *url, UIImage *decoded) {
+    if (decoded) [pictureCache() setObject:decoded forKey:url];
+    NSHashTable<UIImageView *> *waiters = inFlightWaiters()[url];
+    [inFlightWaiters() removeObjectForKey:url];
+    if (!decoded || !waiters) return;
+    for (UIImageView *strong in waiters.allObjects) {
+        if ([objc_getAssociatedObject(strong, &kPictureURLKey) isEqualToString:url]) strong.image = decoded;
+    }
+}
+
+static void fetchPictureURL(NSString *url, UIImageView *view) {
+    if (!url.length) return;
+    UIImage *cached = [pictureCache() objectForKey:url];
+    if (cached) {
+        if (view) view.image = cached;
+        return;
+    }
+    NSMutableDictionary<NSString *, NSHashTable<UIImageView *> *> *inFlight = inFlightWaiters();
+    NSHashTable<UIImageView *> *existing = inFlight[url];
+    if (existing) {
+        if (view) [existing addObject:view];
+        return;
+    }
+    NSHashTable<UIImageView *> *waiters = [NSHashTable weakObjectsHashTable];
+    if (view) [waiters addObject:view];
+    inFlight[url] = waiters;
+
+    NSString *path = pictureDiskPath(url);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        if (path) {
+            UIImage *diskImage = [UIImage imageWithContentsOfFile:path];
+            if (diskImage) {
+                UIImage *decoded = [diskImage imageByPreparingForDisplay] ?: diskImage;
+                SGFileUsed([NSURL fileURLWithPath:path]);
+                dispatch_async(dispatch_get_main_queue(), ^{ finishPicture(url, decoded); });
+                return;
+            }
+        }
+        NSURL *target = [NSURL URLWithString:url];
+        if (!target) {
+            dispatch_async(dispatch_get_main_queue(), ^{ finishPicture(url, nil); });
+            return;
+        }
+        [[NSURLSession.sharedSession dataTaskWithURL:target completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+            (void)response;
+            if (!data.length) {
+                if (error) SGLog(@"redesign home: friends image failed (%@)", SGErrorCode(error));
+                dispatch_async(dispatch_get_main_queue(), ^{ finishPicture(url, nil); });
+                return;
+            }
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                UIImage *raw = [UIImage imageWithData:data];
+                UIImage *decoded = raw ? ([raw imageByPreparingForDisplay] ?: raw) : nil;
+                if (decoded && path) {
+                    NSString *dir = path.stringByDeletingLastPathComponent;
+                    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+                    [data writeToFile:path atomically:YES];
+                    SGFolderTrim([NSURL fileURLWithPath:dir], kFriendsDiskBytes, nil);
+                }
+                dispatch_async(dispatch_get_main_queue(), ^{ finishPicture(url, decoded); });
+            });
+        }] resume];
+    });
+}
+
+static void prefetchFriendsPictures(NSArray<SGFriendActivityItem *> *items) {
+    NSUInteger limit = MIN(items.count, kPrefetchFriends);
+    for (NSUInteger i = 0; i < limit; i++) {
+        SGFriendActivityItem *item = items[i];
+        if (item.userImageURL.length) fetchPictureURL(item.userImageURL, nil);
+        if (item.trackImageURL.length) fetchPictureURL(item.trackImageURL, nil);
+    }
+}
+
 // The picture at `url` into `view` when it comes, if the view still wants that one (a reused face asks for another).
-static char kPictureURLKey, kOwnTrackKey;
 static void loadPicture(UIImageView *view, NSString *url) {
     objc_setAssociatedObject(view, &kPictureURLKey, url, OBJC_ASSOCIATION_COPY_NONATOMIC);
     if (!url.length) {
@@ -168,18 +275,7 @@ static void loadPicture(UIImageView *view, NSString *url) {
         return;
     }
     view.image = nil;
-    NSURL *target = [NSURL URLWithString:url];
-    if (!target) return;
-    __weak UIImageView *weakView = view;
-    [[NSURLSession.sharedSession dataTaskWithURL:target completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        UIImage *image = data.length ? [UIImage imageWithData:data] : nil;
-        if (!image) return;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [pictureCache() setObject:image forKey:url];
-            UIImageView *strong = weakView;
-            if ([objc_getAssociatedObject(strong, &kPictureURLKey) isEqualToString:url]) strong.image = image;
-        });
-    }] resume];
+    fetchPictureURL(url, view);
 }
 
 static UIImage *ownPicture(UIView *face) {
@@ -216,6 +312,7 @@ static void refreshFriends(BOOL force) {
         sg_friendsStatus = result.statusCode;
         // A failed fetch keeps the friends of the last one that worked.
         if (result.items || result.statusCode == 200) sg_friends = result.items ?: @[];
+        if (sg_friends.count) prefetchFriendsPictures(sg_friends);
         static NSUInteger logged;
         if (logged < 6) {
             logged++;
@@ -603,10 +700,21 @@ static __weak SGRHomeFriendsPopover *sg_popover;
         __weak UIImageView *cover = you.cover;
         NSString *uri = track.uri;
         objc_setAssociatedObject(cover, &kOwnTrackKey, uri, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        // Seed synchronously from the live player artwork when it matches the current track so it never pops in late.
+        NSString *npURI = nil;
+        UIImage *syncCover = SGRNowPlayingArtwork(&npURI, NULL);
+        if (syncCover && npURI.length && [npURI isEqualToString:uri]) {
+            cover.image = syncCover;
+            cover.hidden = NO;
+        }
         SGShownTrackArtwork(track, ^(UIImage *image) {
             if (![objc_getAssociatedObject(cover, &kOwnTrackKey) isEqualToString:uri]) return;
-            cover.image = image;
-            cover.hidden = !image;
+            if (image) {
+                cover.image = image;
+                cover.hidden = NO;
+            } else if (!cover.image) {
+                cover.hidden = YES;
+            }
         });
     } else {
         objc_setAssociatedObject(you.cover, &kOwnTrackKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
@@ -775,18 +883,110 @@ static void openPopover(UIView *anchor, UIView *face) {
 }
 @end
 
-static char kTargetKey, kBadgeKey;
-// Where the last pass put the avatar, so new friends move the badge without waiting for the header's next pass.
-static __weak UIView *sg_friendsHost;
-static __weak UIView *sg_friendsFace;
-static CGRect sg_friendsFaceRect;
+static char kTargetKey, kBadgeKey, kHostFaceViewKey, kHostFaceRectKey, kHostRefreshKey, kFriendsRimKey;
+static const CGFloat kFriendsRingWidth = 2, kFriendsRingGlow = 3;
+static const CFTimeInterval kFriendsRingTurn = 2.2;
+static NSHashTable<UIView *> *sg_friendsHosts;
+
+static void turnFriendsRing(CALayer *ring, BOOL turns) {
+    CALayer *colors = ring.sublayers.firstObject;
+    if (!turns) {
+        [colors removeAnimationForKey:@"turn"];
+        return;
+    }
+    if ([colors animationForKey:@"turn"]) return;
+    CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+    spin.fromValue = @0;
+    spin.toValue = @(M_PI * 2);
+    spin.duration = kFriendsRingTurn;
+    spin.repeatCount = HUGE_VALF;
+    spin.removedOnCompletion = NO;
+    [colors addAnimation:spin forKey:@"turn"];
+}
+
+void SGRHomeFriendsLayoutRing(UIView *holder, CGSize size, CGFloat opacity) {
+    if (!sg_friendsOn || !holder) return;
+    CALayer *ring = objc_getAssociatedObject(holder, &kFriendsRimKey);
+    BOOL active = SGRHomeFriendsListening() > 0 && size.width > 1 && size.height > 1;
+    if (!active) {
+        turnFriendsRing(ring, NO);
+        ring.hidden = YES;
+        return;
+    }
+    CAGradientLayer *colors;
+    if (!ring) {
+        ring = [CALayer layer];
+        colors = [CAGradientLayer layer];
+        colors.type = kCAGradientLayerConic;
+        colors.startPoint = CGPointMake(0.5, 0.5);
+        colors.endPoint = CGPointMake(0.5, 0);
+        UIColor *green = spotifyGreen();
+        UIColor *mint = [UIColor colorWithRed:0x7C / 255.0 green:1 blue:0xA8 / 255.0 alpha:1];
+        UIColor *clear = [green colorWithAlphaComponent:0];
+        colors.colors = @[(id)clear.CGColor, (id)clear.CGColor, (id)[green colorWithAlphaComponent:0.4].CGColor,
+                          (id)green.CGColor, (id)mint.CGColor, (id)UIColor.whiteColor.CGColor, (id)clear.CGColor];
+        colors.locations = @[@0, @0.45, @0.72, @0.88, @0.96, @0.98, @1];
+        [ring addSublayer:colors];
+        CAShapeLayer *outline = [CAShapeLayer layer];
+        outline.fillColor = nil;
+        outline.strokeColor = UIColor.whiteColor.CGColor;
+        outline.lineWidth = kFriendsRingWidth;
+        outline.shadowOpacity = 0.8;
+        outline.shadowRadius = kFriendsRingGlow;
+        outline.shadowOffset = CGSizeZero;
+        ring.mask = outline;
+        ring.zPosition = 101;
+        objc_setAssociatedObject(holder, &kFriendsRimKey, ring, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    colors = (CAGradientLayer *)ring.sublayers.firstObject;
+    if (ring.superlayer != holder.layer) [holder.layer addSublayer:ring];
+    CGRect bounds = (CGRect){CGPointZero, size};
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    ring.hidden = NO;
+    ring.opacity = (float)opacity;
+    if (!CGRectEqualToRect(ring.frame, bounds)) {
+        ring.frame = bounds;
+        CGFloat side = hypot(size.width, size.height);
+        colors.bounds = CGRectMake(0, 0, side, side);
+        colors.position = CGPointMake(size.width / 2, size.height / 2);
+        CAShapeLayer *outline = (CAShapeLayer *)ring.mask;
+        outline.frame = bounds;
+        CGRect line = CGRectInset(bounds, kFriendsRingWidth / 2, kFriendsRingWidth / 2);
+        outline.path = [UIBezierPath bezierPathWithRoundedRect:line cornerRadius:line.size.height / 2].CGPath;
+    }
+    [CATransaction commit];
+    turnFriendsRing(ring, opacity > 0.01f);
+}
+
+void SGRHomeFriendsRegisterRefresh(UIView *host, dispatch_block_t refresh) {
+    if (!host) return;
+    objc_setAssociatedObject(host, &kHostRefreshKey, [refresh copy], OBJC_ASSOCIATION_COPY_NONATOMIC);
+}
 
 BOOL SGRHomeFriendsOn(void) {
     return sg_friendsOn;
 }
 
+static void notifyFriendsHostsChanged(void) {
+    for (UIView *h in sg_friendsHosts.allObjects) {
+        if (!h.window) continue;
+        NSHashTable<UIView *> *weakFace = objc_getAssociatedObject(h, &kHostFaceViewKey);
+        UIView *faceView = weakFace.anyObject;
+        NSValue *faceRect = objc_getAssociatedObject(h, &kHostFaceRectKey);
+        if (faceView && faceRect) SGRHomeFriendsLayout(h, faceRect.CGRectValue, faceView);
+        dispatch_block_t refresh = objc_getAssociatedObject(h, &kHostRefreshKey);
+        if (refresh) refresh();
+    }
+    // The capsule's green ring (HomeHeader.x) comes and goes with the friends listening now.
+    SGRHomeHeaderRefresh();
+}
+
 void SGRHomeFriendsLayout(UIView *host, CGRect face, UIView *faceView) {
     if (!sg_friendsOn || !host) return;
+    if (!sg_friendsHosts) sg_friendsHosts = [NSHashTable weakObjectsHashTable];
+    [sg_friendsHosts addObject:host];
+
     SGRHomeFriendsTarget *target = objc_getAssociatedObject(host, &kTargetKey);
     SGRHomeFriendsBadge *badge = objc_getAssociatedObject(host, &kBadgeKey);
     if (!target) {
@@ -806,23 +1006,28 @@ void SGRHomeFriendsLayout(UIView *host, CGRect face, UIView *faceView) {
         static dispatch_once_t once;
         dispatch_once(&once, ^{
             [NSNotificationCenter.defaultCenter addObserverForName:SGRHomeFriendsChanged object:nil queue:nil usingBlock:^(NSNotification *n) {
-                UIView *lastHost = sg_friendsHost;
-                if (lastHost.window) SGRHomeFriendsLayout(lastHost, sg_friendsFaceRect, sg_friendsFace);
-                // The capsule's green ring (HomeHeader.x) comes and goes with the friends listening now.
-                SGRHomeHeaderRefresh();
+                (void)n;
+                notifyFriendsHostsChanged();
             }];
         });
     }
     if (target.superview != host) [host addSubview:target];
     if (badge.superview != host) [host addSubview:badge];
-    sg_friendsHost = host;
-    sg_friendsFace = faceView;
-    sg_friendsFaceRect = face;
+
+    NSHashTable<UIView *> *faceHolder = objc_getAssociatedObject(host, &kHostFaceViewKey);
+    if (!faceHolder) {
+        faceHolder = [NSHashTable weakObjectsHashTable];
+        objc_setAssociatedObject(host, &kHostFaceViewKey, faceHolder, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [faceHolder removeAllObjects];
+    if (faceView) [faceHolder addObject:faceView];
+    objc_setAssociatedObject(host, &kHostFaceRectKey, [NSValue valueWithCGRect:face], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
     target.face = faceView;
     target.hidden = !faceView;
     badge.hidden = !faceView;
     if (!faceView) return;
-    // Spotify's own green pulse round the avatar gives way to the capsule's turning segment (HomeHeader.x). By alpha:
+    // Spotify's own green pulse round the avatar gives way to the capsule's turning segment. By alpha:
     // FriendsActivityGating.x hides and shows the container itself as the feed goes.
     SGForEachView(faceView, ^(UIView *v) {
         if (v.alpha != 0 && [NSStringFromClass(v.class) containsString:@"PulseContainerView"]) v.alpha = 0;
@@ -830,7 +1035,9 @@ void SGRHomeFriendsLayout(UIView *host, CGRect face, UIView *faceView) {
     target.frame = CGRectInset(face, -6, -5);
     NSArray *live = settingState(@selector(isViewOthersListeningActivityEnabled)) == 0 ? @[] : liveFriends();
     CGFloat wide = [badge showFriends:live];
-    badge.frame = CGRectMake(CGRectGetMaxX(face) + 9 - wide, CGRectGetMaxY(face) + 6 - kBadgeFace, MAX(wide, 1), kBadgeFace);
+    BOOL onLeft = host.bounds.size.width > 0 && CGRectGetMidX(face) < CGRectGetMidX(host.bounds);
+    CGFloat badgeX = onLeft ? CGRectGetMinX(face) - 9 : CGRectGetMaxX(face) + 9 - wide;
+    badge.frame = CGRectMake(badgeX, CGRectGetMaxY(face) + 6 - kBadgeFace, MAX(wide, 1), kBadgeFace);
     badge.hidden = wide <= 0;
     target.accessibilityValue = live.count ? [NSString stringWithFormat:SGL(@"%lu listening now"), (unsigned long)live.count] : nil;
     [host bringSubviewToFront:badge];
@@ -983,5 +1190,17 @@ static void shrinkSheet(UIViewController *controller, CGFloat removed) {
     [NSNotificationCenter.defaultCenter addObserverForName:SGFriendsActivityLiveChangedNotification object:nil queue:nil
                                                 usingBlock:^(NSNotification *n) {
         dispatch_async(dispatch_get_main_queue(), ^{ refreshFriends(YES); });
+    }];
+    // Preload friends shortly after launch and refresh on foreground resume.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        refreshFriends(NO);
+    });
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:nil
+                                                usingBlock:^(NSNotification *n) {
+        (void)n;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            refreshFriends(NO);
+            if (sg_friends.count) prefetchFriendsPictures(sg_friends);
+        });
     }];
 }

@@ -556,7 +556,7 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
     CGRect stripRect = (stripHeight > 0.0) ? SGRMorphResolveStripFrameIn(container, barSource) : CGRectNull;
     BOOL hasJamStrip = (stripHeight > 0.0 && !CGRectIsNull(stripRect) && !CGRectIsEmpty(stripRect));
 
-    CGFloat targetCoverRadius = lyricsOpen ? SGRRadiusCover : (SGRPlayerCoverRadius() * coverScale);
+    CGFloat targetCoverRadius = lyricsOpen ? SGRRadiusCover : (SGRPlayerCoverCornerRadius() * coverScale);
     BOOL hidesCoverAtTop = lyricsOpen ? !SGRPlayerLyricsThumbShown() : (SGRPlayerMotionShowing() || SGRPlayerSkinShowing());
 
     _endpoints = (SGRMorphEndpoints){
@@ -833,9 +833,18 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
     _coverShadowView.clipsToBounds = NO;
     _coverShadowView.userInteractionEnabled = NO;
     _coverShadowView.layer.shadowColor = UIColor.blackColor.CGColor;
-    _coverShadowView.layer.shadowOpacity = 0.45f;
-    _coverShadowView.layer.shadowRadius = 32.0 * coverScale;
-    _coverShadowView.layer.shadowOffset = CGSizeMake(0.0, 12.0 * coverScale);
+    CGFloat shadowOpacity = 0.0, shadowRadius = 0.0, shadowDrop = 0.0;
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    BOOL coverPaused = SGPlayerState().isPaused && !SGRReduceMotion();
+    #else
+    BOOL coverPaused = (coverScale < 0.99);
+    #endif
+    if (!_lyricsOpen) {
+        SGRPlayerCoverShadowValues(coverPaused, &shadowOpacity, &shadowRadius, &shadowDrop);
+    }
+    _coverShadowView.layer.shadowOpacity = (float)shadowOpacity;
+    _coverShadowView.layer.shadowRadius = shadowRadius;
+    _coverShadowView.layer.shadowOffset = CGSizeMake(0.0, shadowDrop);
     _coverShadowView.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:shadowBounds
                                                                    cornerRadius:_endpoints.playerCoverRadius].CGPath;
 

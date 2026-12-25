@@ -709,8 +709,16 @@ void SGRPlayerSetCoverHidden(BOOL hidden) {
 CGFloat SGRPlayerCoverScale(void) {
     return gMockCoverScale;
 }
+CGFloat SGRPlayerCoverCornerRadius(void) {
+    return gMockPlayerCoverRadius;
+}
 CGFloat SGRPlayerCoverRadius(void) {
     return gMockPlayerCoverRadius;
+}
+void SGRPlayerCoverShadowValues(BOOL paused, CGFloat *opacity, CGFloat *radius, CGFloat *drop) {
+    if (opacity) *opacity = paused ? 0.12 : 0.48;
+    if (radius) *radius = paused ? 8.0 : 30.0;
+    if (drop) *drop = paused ? 4.0 : 13.0;
 }
 BOOL SGRPlayerMotionShowing(void) {
     return gMockMotionShowing;
@@ -836,10 +844,10 @@ static void test_tap_open_single_spring_and_cutoff(void) {
     CHECK(shadowIdx != NSNotFound && coverIdx != NSNotFound && shadowIdx + 1 == coverIdx,
           "coverShadowView sits directly below coverView");
     CHECK(stage.coverShadowView.clipsToBounds == NO, "coverShadowView clipsToBounds == NO");
-    CHECK_NEAR(stage.coverShadowView.layer.shadowOpacity, 0.45, 1e-5, "coverShadowView shadowOpacity == 0.45");
-    CHECK_NEAR(stage.coverShadowView.layer.shadowRadius, 32.0, 1e-5, "coverShadowView shadowRadius == 32");
+    CHECK_NEAR(stage.coverShadowView.layer.shadowOpacity, 0.48, 1e-5, "coverShadowView shadowOpacity == 0.48");
+    CHECK_NEAR(stage.coverShadowView.layer.shadowRadius, 30.0, 1e-5, "coverShadowView shadowRadius == 30");
     CHECK_NEAR(stage.coverShadowView.layer.shadowOffset.width, 0.0, 1e-5, "coverShadowView shadowOffset.x == 0");
-    CHECK_NEAR(stage.coverShadowView.layer.shadowOffset.height, 12.0, 1e-5, "coverShadowView shadowOffset.y == 12");
+    CHECK_NEAR(stage.coverShadowView.layer.shadowOffset.height, 13.0, 1e-5, "coverShadowView shadowOffset.y == 13");
     CHECK(stage.coverShadowView.layer.shadowPath != NULL, "coverShadowView shadowPath set");
 
     UIVisualEffectView *glass = findGlassViewInStage(stage);
@@ -1553,8 +1561,9 @@ static void test_cover_shadow_paused_scale_and_linear_fade_lifecycle(void) {
     CHECK(stage != nil, "paused cover stage created");
     CHECK_NEAR(stage.coverShadowView.bounds.size.width, gMockPlayerCoverRect.size.width, 1e-4, "paused shadow bounds width matches playerCoverRect");
     CHECK_NEAR(stage.coverShadowView.bounds.size.height, gMockPlayerCoverRect.size.height, 1e-4, "paused shadow bounds height matches playerCoverRect");
-    CHECK_NEAR(stage.coverShadowView.layer.shadowRadius, 32.0 * 0.84, 1e-4, "paused shadowRadius scaled by 0.84");
-    CHECK_NEAR(stage.coverShadowView.layer.shadowOffset.height, 12.0 * 0.84, 1e-4, "paused shadowOffset.y scaled by 0.84");
+    CHECK_NEAR(stage.coverShadowView.layer.shadowOpacity, 0.12, 1e-4, "paused shadowOpacity matches PlayerArtwork (0.12)");
+    CHECK_NEAR(stage.coverShadowView.layer.shadowRadius, 8.0, 1e-4, "paused shadowRadius matches PlayerArtwork (8.0)");
+    CHECK_NEAR(stage.coverShadowView.layer.shadowOffset.height, 4.0, 1e-4, "paused shadowOffset.y matches PlayerArtwork (4.0)");
 
     SGRMorphFrameState s0 = SGRMorphEvaluateOpen(stage.endpoints, 0.0);
     [stage applyState:s0];

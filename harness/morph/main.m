@@ -60,7 +60,13 @@ void SGRPlayerLyricLineUpdate(void) {}
 BOOL SGRPlayerSkinShowing(void) { return NO; }
 // A playing cover at full size, and no animated artwork over it (PlayerMotion.x).
 CGFloat SGRPlayerCoverScale(void) { return 1; }
-CGFloat SGRPlayerCoverRadius(void) { return 12; }   // SGRRadiusArtwork
+CGFloat SGRPlayerCoverCornerRadius(void) { return 12; }
+CGFloat SGRPlayerCoverRadius(void) { return SGRPlayerCoverCornerRadius(); }
+void SGRPlayerCoverShadowValues(BOOL paused, CGFloat *opacity, CGFloat *radius, CGFloat *drop) {
+    if (opacity) *opacity = paused ? 0.12 : 0.48;
+    if (radius) *radius = paused ? 8.0 : 30.0;
+    if (drop) *drop = paused ? 4.0 : 13.0;
+}
 BOOL SGRPlayerMotionShowing(void) { return NO; }
 id SGRPlayerField(void) { return nil; }
 UIImage *SGRNowPlayingArtwork(NSString **uri, NSString **identity) { return sg_art; }

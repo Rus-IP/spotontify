@@ -3,8 +3,9 @@
 # than on a phone: an observer that waits for the main queue on a notification other threads post (Spotify
 # hangs at launch), a repeating timer with no tolerance, alloc/init through objc_msgSend left to ARC
 # (over-release), a display link capped at 60 Hz (it drags the player's 120 Hz transitions down with it), one of the
-# mod's own screens presented without SGPresentDark (its glass goes light in light mode), and a log line that names
-# the user's own files or quotes an NSError (Share diagnostics hands the log on).
+# mod's own screens presented without SGPresentDark (its glass goes light in light mode), a log line that names
+# the user's own files or quotes an NSError (Share diagnostics hands the log on), and a second pointer after __weak
+# (it is strong, and kept every album page opened).
 # A legitimate exception carries a comment on the line before the statement, in the form each message gives,
 # saying why. Diagnostics/ is left out: its code runs only in builds made for debugging. Run from
 # tweak/Makefile before every build.
@@ -214,12 +215,27 @@ hits=$(files -exec awk '
             # A local file\047s address (spotify:local:artist:album:title) names it as well, whole or behind SGURIString.
             if (file ~ /^Shared\/LocalFiles\// && gjoined ~ /SGURIString\(|[,:?][ \t]*([A-Za-z_]+\.)*(uri|URI|track|key)[ \t]*[],);:]/ && !gallowed)
                 out(gstart, "a local file\047s address in the log holds its artist, album and title: leave it out, or say why it is safe in `// logged: <why>` on the line before")
+            # A song\047s names go through SGLogName, or SGTrackLogName and SGLyricsLogName, which leave a local file\047s out.
+            named_ = gjoined
+            gsub(/SGLogName\(SGURIString\([^()]*\),[^()]*\)|SGLogName\(trackKey\([^()]*\),[^()]*\)|SG(Track|Lyrics)?LogName\([^()]*(\(\)[^()]*)?\)/, "0", named_)
+            if (named_ ~ /\.trackTitle|\.artistName|(query|asked)\.(title|artist|album)|[,:?][ \t]*(title, (artist|lead)|artist, album|album, artist)[ \t]*[,)]/ && !gallowed)
+                out(gstart, "a song\047s title, artist or album in the log, which are a local file\047s tags: log SGLogName(uri, name) (Core/SGLog.h), SGTrackLogName or SGLyricsLogName, or say why it is safe in `// logged: <why>` on the line before")
             quoted = gjoined ~ /localizedDescription|localizedFailureReason|\.userInfo/
             # What a function of ours makes of the error is that function\047s to keep clean.
             while (sub(/[A-Za-z_][A-Za-z0-9_]*\([^()]*\)/, "0", gjoined)) {}
             for (name in failure) if (gjoined ~ ("[,:?][ \t]*" name "[ \t]*([,);:]|$)")) quoted = 1
             if (quoted && !gallowed) out(gstart, "an NSError in the log can name the user\047s files, servers or tokens: log SGErrorCode(error) (Core/SGLog.h), or say why it is safe in `// logged: <why>` on the line before")
         }
+    }
+
+    # 7. __weak holds for the first pointer of a declaration only: the second of `__weak UIView *a = x, *b = y;` is
+    # strong, and a block kept on a view under b then keeps b, and with it the whole page, for good. (With id or
+    # typeof, which have no star of their own, it holds for every name.)
+    code ~ /__weak/ {
+        name = code
+        while (gsub(/\([^()]*\)|\[[^][]*\]|<[^<>]*>/, "", name)) {}
+        if (name ~ /(^|[{;])[^{;(]*__weak[^;(]*,[ \t]*\*/ || name ~ /(^|[{;])[^{;(]*__weak[^;(]*\*[^;(]*,[ \t]*$/)
+            out(FNR, "__weak holds for the first pointer only and the others are strong: declare each on a line of its own")
     }
     {
         if (/^}/) { split("", dark); split("", system_); split("", failure) }
@@ -275,4 +291,4 @@ if [ -n "$hits" ]; then
     echo "$hits" >&2
     exit 1
 fi
-echo "traps: no main-queue observer of another thread's notification, untolerated repeating timer, alloc/init left to ARC, 60 Hz display link, screen presented without SGPresentDark or name of the user's in the log"
+echo "traps: no main-queue observer of another thread's notification, untolerated repeating timer, alloc/init left to ARC, 60 Hz display link, screen presented without SGPresentDark, name of the user's in the log or second pointer after __weak"

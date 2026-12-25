@@ -24,6 +24,7 @@
 #import "Shared/Lyrics/Lyrics.h"
 #import "Shared/Player/SpeedPitch.h"
 #import "Shared/SponsorBlock/SGSponsorBlockOverlay.h"
+#import "PlayerChip.h"
 #import "Player.h"
 #import "PlayerChorus.h"
 
@@ -381,7 +382,8 @@ static const NSTimeInterval kSeekLongest = 0.5;
 // The tap is played to the slider as a short drag, so Spotify's unit seeks the way it does at the end of one.
 // Meanwhile the slider says it is still tracking, until the player's position is this near the place tapped or
 // for this long at most, so the unit does not put the thumb back to the old place first. A drag that did not
-// seek by kSeekCheck is seeked directly.
+// seek by kSeekCheck is seeked directly: the song is then still where it would be without the tap, and anywhere else
+// another seek has the say.
 static const NSInteger kSeekNear = 1500;
 static const NSTimeInterval kSeekHold = 2, kSeekCheck = 1;
 
@@ -458,6 +460,8 @@ static void seekTo(UISlider *slider, CGFloat share) {
     sg_seekTarget = ms;
     sg_seekHeldUntil = CACurrentMediaTime() + kSeekHold;
     NSString *track = SGURIString(state.track.URI);
+    NSInteger before = SGKaraokePositionMs();
+    CFTimeInterval tapped = CACurrentMediaTime();
     [slider sendActionsForControlEvents:UIControlEventTouchDown];
     [slider sendActionsForControlEvents:UIControlEventValueChanged];
     [slider sendActionsForControlEvents:UIControlEventTouchUpInside];
@@ -469,8 +473,13 @@ static void seekTo(UISlider *slider, CGFloat share) {
             return;
         }
         NSInteger at = SGKaraokePositionMs();
-        // Faster than 1x, a seek that landed has moved further on by now.
-        if (at < 0 || labs(at - ms) < kSeekNear * MAX(1, SGPlayerSpeed())) return;
+        // Faster than 1x, a seek that landed has moved further on by now, and so has a song that did not move to it.
+        double faster = MAX(1, SGPlayerSpeed());
+        if (at < 0 || labs(at - ms) < kSeekNear * faster) return;
+        if (before >= 0 && (at < before - kSeekNear / 2 || at > before + ((CACurrentMediaTime() - tapped) * 1000 + kSeekNear) * faster)) {
+            sg_seekHeldUntil = 0;
+            return;
+        }
         SGLog(@"redesign player: the played drag did not seek (at %ld ms, not %ld), seeking directly", (long)at, (long)ms);
         sg_seekHeldUntil = 0;
         SGKaraokeSeek(ms);
@@ -568,6 +577,12 @@ static void durationLaidOut(UIViewController *unit) {
     watchSlider(host);
     UILabel *taken = monospaced(host, @"now-playing-time-take-label-internal", &kTakeKey);
     monospaced(host, @"now-playing-time-remaning-label-internal", &kRemainingKey);
+    // Lower, with the chips between them (PlayerChip.h): a transform survives the stack laying them out again.
+    CGAffineTransform drop = CGAffineTransformMakeTranslation(0, SGRChipRowDrop);
+    UIView *takenTime = SGRFindByIdentifier(host, @"now-playing-time-take-label", &kTakeTimeKey);
+    UIView *remainingTime = SGRFindByIdentifier(host, @"now-playing-time-remaning-label", &kRemainingTimeKey);
+    if (!CGAffineTransformEqualToTransform(takenTime.transform, drop)) takenTime.transform = drop;
+    if (!CGAffineTransformEqualToTransform(remainingTime.transform, drop)) remainingTime.transform = drop;
     if (!taken) return;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ SGLog(@"redesign player: monospaced times in %@ %.0fpt, features %@", taken.font.fontName, taken.font.pointSize, taken.font.fontDescriptor.fontAttributes[UIFontDescriptorFeatureSettingsAttribute]); });

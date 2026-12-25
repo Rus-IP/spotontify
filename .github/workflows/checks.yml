@@ -1,5 +1,5 @@
 # scripts/check.sh (`make check`) on every pull request: the checks the tweak's Makefile runs before every build, and
-# the C tests under scripts/tests. None of them needs Theos or a Mac, so a contributor learns of a layer or
+# the C tests under scripts/tests and harness/. None of them needs Theos or a Mac, so a contributor learns of a layer or
 # language-table problem before the release build does. A pull request is also built on a Mac the way release.yml builds
 # main, so a change that does not compile is caught before it is merged, and so is a harness that no longer builds.
 name: Checks
@@ -21,7 +21,10 @@ jobs:
   checks:
     runs-on: ubuntu-latest
     steps:
+      # With the commit before, which check-change.py compares with.
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
 
       # The same command as on a developer's machine, so a check cannot be in one place alone.
       - name: Checks

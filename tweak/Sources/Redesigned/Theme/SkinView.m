@@ -9,6 +9,7 @@
 #import "Shared/Navigation/TabItems.h"
 #import "Shared/Player/PlayerEvents.h"
 #import "Shared/Player/PlayerState.h"
+#import "Shared/Player/PlayerVoice.h"
 
 // The player reports a tap's play or pause a moment after it, and may report the old state once more before.
 static const CFTimeInterval kTapTrust = 1;
@@ -59,6 +60,7 @@ static UILabel *label(UIView *host) {
     _progress = [SGRSkinProgress new];
     [self addSubview:_progress];
     _chorus = [SGRChorusButton new];
+    _chorus.plain = YES;
     [self addSubview:_chorus];
     _close = button(@"chevron.down", @"Close", ^(SGRSkinView *skin) { [skin fire:@"now-playing-minimize-button"]; });
     // Its touches go to the mod's button over Spotify's ⋯ (PlayerSkin.x), which lies in the same corner; VoiceOver's
@@ -277,7 +279,7 @@ static UILabel *label(UIView *host) {
 
 - (void)refreshState {
     if (!self.window) return;   // read again as the player opens
-    SPTPlayerState *state = SGPlayerState();
+    SPTPlayerState *state = SGPlayerVoiceShown(SGPlayerState());
     [self showPlaying:self.isPlaying];
     NSString *track = SGURIString(state.track.URI);
     BOOL another = !(track == _track || [track isEqualToString:_track]);
@@ -293,11 +295,11 @@ static UILabel *label(UIView *host) {
     [self tick];
 }
 
-- (NSString *)songTitle { return SGPlayerState().track.trackTitle ?: @""; }
+- (NSString *)songTitle { return SGPlayerVoiceShown(SGPlayerState()).track.trackTitle ?: @""; }
 
 // Every credited artist, as Spotify's own subtitle names them.
 - (NSString *)artistNames {
-    SPTPlayerTrack *track = SGPlayerState().track;
+    SPTPlayerTrack *track = SGPlayerVoiceShown(SGPlayerState()).track;
     NSMutableArray<NSString *> *names = [NSMutableArray array];
     if (track.artistName.length) [names addObject:track.artistName];
     for (NSUInteger i = 1; i < 8; i++) {
@@ -337,7 +339,7 @@ static NSString *clockText(double seconds) {
 }
 
 - (void)showTimes:(double)position {
-    double duration = SGPlayerState().duration;
+    double duration = SGPlayerVoiceShown(SGPlayerState()).duration;
     NSString *elapsed = clockText(position), *remaining = [@"-" stringByAppendingString:clockText(floor(duration) - floor(position))];
     if (![_elapsed.text isEqualToString:elapsed]) _elapsed.text = elapsed;
     if (![_remaining.text isEqualToString:remaining]) _remaining.text = remaining;
@@ -362,7 +364,7 @@ static NSString *clockText(double seconds) {
     [_clock invalidate];
     _clock = nil;
     if (!self.clockRuns) return;
-    SPTPlayerState *state = SGPlayerState();
+    SPTPlayerState *state = SGPlayerVoiceShown(SGPlayerState());
     double position = state.position, duration = state.duration;
     if (!_progress.tracking) {
         _progress.share = duration > 0 ? position / duration : 0;
@@ -377,14 +379,19 @@ static NSString *clockText(double seconds) {
 
 #pragma mark - the lyrics lines
 
+// The song just reported: the player itself still names the one before as a song begins, and says where that one was.
+static NSString *songTrack(void) {
+    return SGKaraokeTrackIn(SGPlayerState());
+}
+
 - (void)linesCame:(NSNotification *)note {
-    if (!self.window || ![note.object isEqual:SGKaraokePlayingTrack()]) return;
+    if (!self.window || ![note.object isEqual:songTrack()]) return;
     [self readLines];
     [self setNeedsLayout];
 }
 
 - (void)readLines {
-    NSArray<SGKaraokeLine *> *words = SGKaraokeLinesForTrack(SGKaraokePlayingTrack());
+    NSArray<SGKaraokeLine *> *words = SGKaraokeLinesForTrack(songTrack());
     if (words && SGKaraokeLinesTiming(words) == SGKaraokeTimingNone) words = nil;
     BOOL had = _words.count > 0;
     _words = words;
@@ -399,14 +406,14 @@ static NSString *clockText(double seconds) {
     return index >= 0 && index < (NSInteger)_words.count ? SGKaraokeLineText(_words[(NSUInteger)index]) : @"";
 }
 
-// Woken when a line begins, never in between.
+// Woken when a line begins, never in between, and not for a style without lines on it, which has their labels clear.
 - (void)followLines {
     [_lineClock invalidate];
     _lineClock = nil;
-    if (!_words.count || !self.clockRuns) return;
-    NSInteger position = SGKaraokePositionMs();
-    if (position < 0) return;
-    position -= SGKaraokeDelayMs();
+    if (!_lines.firstObject.alpha || !_words.count || !self.clockRuns) return;
+    SPTPlayerState *state = SGPlayerState();
+    if (!state) return;
+    NSInteger position = (NSInteger)((state.isPaused ? state.positionAsOfTimestamp : state.position) * 1000) - SGLyricsDelayMs() - SGLyricsTrackOffsetMs(songTrack());
     NSInteger line = SGKaraokeLeadLine(_words, position);
     if (line != _line) {
         BOOL animated = _line != NSNotFound && _showing;
@@ -422,7 +429,6 @@ static NSString *clockText(double seconds) {
                             animations:label == labels.firstObject ? write : ^{} completion:nil];
         }
     }
-    SPTPlayerState *state = SGPlayerState();
     NSInteger wait = SGKaraokeMsToChange(_words, position, -1);
     if (state.isPaused || wait < 0) return;
     double speed = state.playbackSpeed > 0 ? state.playbackSpeed : 1;

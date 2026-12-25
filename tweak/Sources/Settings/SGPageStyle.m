@@ -47,7 +47,8 @@ CGFloat SGLayOutSliderText(UILabel *title, UILabel *value, UILabel *subtitle, CG
     CGFloat line = ceil(title.font.lineHeight);
     BOOL stacked = SGAccessibilityTextSize();
     title.numberOfLines = stacked ? 0 : 1;
-    value.textAlignment = stacked ? NSTextAlignmentNatural : NSTextAlignmentRight;
+    BOOL rtl = title.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+    value.textAlignment = stacked ? NSTextAlignmentNatural : rtl ? NSTextAlignmentLeft : NSTextAlignmentRight;
     if (stacked) {
         CGFloat height = SGTextHeight(title.text, title.font, width);
         title.frame = CGRectMake(x, y, width, height);
@@ -56,8 +57,9 @@ CGFloat SGLayOutSliderText(UILabel *title, UILabel *value, UILabel *subtitle, CG
     } else {
         [value sizeToFit];
         CGFloat valueWidth = MIN(width, MAX(value.bounds.size.width, 44));
-        value.frame = CGRectMake(x + width - valueWidth, y, valueWidth, line);
-        title.frame = CGRectMake(x, y, MAX(1, CGRectGetMinX(value.frame) - x - 8), line);
+        CGFloat titleWidth = MAX(1, width - valueWidth - 8);
+        value.frame = CGRectMake(rtl ? x : x + width - valueWidth, y, valueWidth, line);
+        title.frame = CGRectMake(rtl ? x + width - titleWidth : x, y, titleWidth, line);
     }
     y += line;
     if (subtitle && !subtitle.hidden && subtitle.text.length) {
@@ -255,6 +257,14 @@ UIColor *SGRed(void) { return [UIColor colorWithRed:0xFF / 255.0 green:0x45 / 25
 UIColor *SGPageBackground(void) { return UIColor.blackColor; }
 UIColor *SGCardBackground(void) { return [UIColor colorWithRed:0x1C / 255.0 green:0x1C / 255.0 blue:0x1E / 255.0 alpha:1]; }
 
+const CGFloat SGCardRadius = 26;
+
+void SGDressTable(UITableView *table) {
+    table.backgroundColor = SGPageBackground();
+    table.separatorColor = [UIColor colorWithWhite:1 alpha:0.1];
+    table.sectionHeaderTopPadding = 0;
+}
+
 // 29pt with a 7pt continuous corner and the glyph at 16pt, the size Settings draws its own; a row's title
 // starts 13pt after it, as before the tiles grew, so the pages' own separator insets still line up.
 const CGFloat SGTileRowInset = 16 + 29 + 13;
@@ -282,7 +292,7 @@ UIImage *SGTileImage(NSString *symbol) {
 }
 
 UIImageView *SGChevronView(void) {
-    UIImageView *view = SGSymbolView(@"chevron.right", 13, UIImageSymbolWeightSemibold, 16);
+    UIImageView *view = SGSymbolView(@"chevron.forward", 13, UIImageSymbolWeightSemibold, 16);
     // The dark appearance's tertiary label, whatever appearance the view inherits.
     view.tintColor = [UIColor colorWithRed:0xEB / 255.0 green:0xEB / 255.0 blue:0xF5 / 255.0 alpha:UIAccessibilityDarkerSystemColorsEnabled() ? 0.55 : 0.3];
     return view;
@@ -296,11 +306,18 @@ UIImageView *SGOutsideArrow(void) {
 
 static const CGFloat kValueMaxWidth = 170;
 
-UIView *SGValueAndChevron(NSString *text) {
+UILabel *SGValueLabel(NSString *value) {
     UILabel *label = [UILabel new];
     label.font = SGTitleFont();
     label.textColor = SGGrey();
-    label.text = text;
+    label.text = value;
+    [label sizeToFit];
+    return label;
+}
+
+UIView *SGValueAndChevron(NSString *text) { return SGLabelAndChevron(SGValueLabel(text)); }
+
+UIView *SGLabelAndChevron(UILabel *label) {
     label.lineBreakMode = NSLineBreakByTruncatingTail;
     [label sizeToFit];
     if (label.bounds.size.width > kValueMaxWidth) label.bounds = CGRectMake(0, 0, kValueMaxWidth, label.bounds.size.height);

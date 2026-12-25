@@ -15,24 +15,36 @@
 //
 // The ⋯ opens the menu Spotify's opened (PlayerMenu.m), through the same watch, and grows it from the new place. A mode
 // of the player without a title row of the mod's keeps Spotify's ⋯ in the corner, with the same menu.
+//
+// While Vitrine DJ plays a song it chose, an X before the add button refuses it (SGVitrineDJRefuse). It is where the ordinary row has
+// Spotify's own "Don't play this" and looks like that one. The two are never there together: the X is only in the DJ's unit
+// (DJMInformationUnitViewController), which holds a title element and an add button and has no other (9.1.90 and 9.2.10). Its room is a
+// spacing before the add button.
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Redesigned/ContextMenu/ContextMenu.h"
 #import "Player.h"
+#import "Shared/Player/PlayerState.h"
+#import "Shared/VitrineDJ/VitrineDJ.h"
 
-static const CGFloat kHeadingDrop = 14;
-static char kHeadingKey, kCloseKey, kMoreKey, kNameKey, kGrabberKey, kTouchKey, kRowMoreKey, kPressKey;
+static char kHeadingKey, kHeadingTouchKey, kCloseKey, kMoreKey, kNameKey, kGrabberKey, kTouchKey, kRowMoreKey, kPressKey, kRefuseKey;
 
 static const CGFloat kBarWidth = 60, kBarHeight = 4;
 static const CGFloat kBarMiddle = 9;      // below the header row's top
 static const CGFloat kNameDrop = 6;       // the name moved down, clear of the bar
 static const CGFloat kTouchWidth = 160, kTouchHeight = 44;
 static const CGFloat kTouchFoot = 18;     // how far into the header row the touch reaches: to the name's text
+static const CGFloat kHeadingDrop = 14;   // the DJ's button moved down, so that 44 pt of it are clear of the bar's touch,
+static const CGFloat kHeadingFoot = 2 * (kHeadingDrop - kNameDrop);   // with this room under its text, which is then level with the name
 static const CGFloat kMoreTouch = 44, kMoreGlyph = 24;
 static const CGFloat kMoreInset = 21;    // from the row's end to the middle of the ⋯: its dots end where Spotify's add glyph did
 static const CGFloat kMoreRoom = 45;     // up to the add button's touch, which ends 2 pt before the ⋯'s begins; 48 pt between their middles
+static const CGFloat kRefuseRoom = 48;   // before the add button, with the X in its middle: as far from that one as the ⋯ is
+static const CGFloat kRefusePlain = 24, kRefuseThin = 23.5;   // as SGRPlainCheck.x draws Spotify's X, and 18 pt wide as Spotify's own
 
-static __weak UIView *sg_header, *sg_info;
+static __weak UIView *sg_header;
+static __weak UIView *sg_info;
+static BOOL sg_infoOfDJ;
 static void (*sg_watchMenu)(UIView *);
 
 static BOOL shownIn(UIView *view, UIView *host) {
@@ -119,6 +131,54 @@ static BOOL closePlayer(UIView *header) {
 
 @end
 
+// The part of the DJ's button below the header's row, where the row itself passes no touch on.
+@interface SGRPlayerHeadingTouch : UIView
+@property (nonatomic, weak) UIView *heading;
+@end
+
+@implementation SGRPlayerHeadingTouch
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *heading = self.heading, *header = heading.superview;
+    BOOL takes = header.window && !header.hidden && header.alpha > 0.01 && heading.userInteractionEnabled && [self pointInside:point withEvent:event];
+    return takes ? heading : nil;
+}
+
+@end
+
+// `touch` in Spotify's player view, just over the branch of it that the header is in and so under the open lyrics. Spotify
+// takes the header's row out and puts it back on top as a video comes and goes.
+static void putOver(UIView *branch, UIView *touch) {
+    NSArray<UIView *> *siblings = branch.superview.subviews;
+    if (touch.superview != branch.superview || [siblings indexOfObjectIdenticalTo:touch] < [siblings indexOfObjectIdenticalTo:branch]) {
+        [branch.superview insertSubview:touch aboveSubview:branch];
+    }
+}
+
+// The DJ's name, a button of Shared/VitrineDJ/DJLabels.x, where the ordinary one is.
+static void placeHeading(UIView *header, UIView *branch, BOOL closes) {
+    UIButton *heading = (UIButton *)SGRFindByIdentifier(header, @"vitrine-dj-heading", &kHeadingKey);
+    if (!heading) return;
+    CGAffineTransform drop = closes ? CGAffineTransformMakeTranslation(0, kHeadingDrop) : CGAffineTransformIdentity;
+    if (!CGAffineTransformEqualToTransform(heading.transform, drop)) {
+        heading.transform = drop;
+        UIButtonConfiguration *look = heading.configuration;
+        look.contentInsets = NSDirectionalEdgeInsetsMake(0, 0, closes ? kHeadingFoot : 0, 0);
+        heading.configuration = look;
+    }
+    if (!branch.superview) return;
+    SGRPlayerHeadingTouch *touch = objc_getAssociatedObject(header, &kHeadingTouchKey);
+    if (!touch) {
+        touch = [SGRPlayerHeadingTouch new];
+        objc_setAssociatedObject(header, &kHeadingTouchKey, touch, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        touch.heading = heading;
+    }
+    putOver(branch, touch);
+    CGRect row = [header convertRect:header.bounds toView:branch.superview];
+    CGFloat width = heading.bounds.size.width;
+    touch.frame = CGRectMake(CGRectGetMidX(row) - width / 2, CGRectGetMaxY(row), width, closes ? kHeadingDrop : 0);
+}
+
 static void placeGrabber(UIView *header) {
     UIView *close = closeButton(header);
     BOOL closes = shownIn(close, header);
@@ -139,10 +199,6 @@ static void placeGrabber(UIView *header) {
     UIView *name = SGRFindByIdentifier(header, @"now-playing-navigation-unit-title-label", &kNameKey);
     CGAffineTransform drop = closes ? CGAffineTransformMakeTranslation(0, kNameDrop) : CGAffineTransformIdentity;
     if (name && !CGAffineTransformEqualToTransform(name.transform, drop)) name.transform = drop;
-    // The DJ's two lines, in the middle of the row, would run under the bar.
-    UIView *heading = SGRFindByIdentifier(header, @"vitrine-dj-heading", &kHeadingKey);
-    CGAffineTransform below = closes ? CGAffineTransformMakeTranslation(0, kHeadingDrop) : CGAffineTransformIdentity;
-    if (heading && !CGAffineTransformEqualToTransform(heading.transform, below)) heading.transform = below;
     // At the accessibility text sizes the name is taller than the room under the bar.
     if (name && !name.maximumContentSizeCategory) {
         name.maximumContentSizeCategory = UIContentSizeCategoryExtraExtraExtraLarge;
@@ -150,9 +206,10 @@ static void placeGrabber(UIView *header) {
         SGForEachView(name, ^(UIView *v) { if ([v isKindOfClass:UILabel.class]) ((UILabel *)v).textAlignment = NSTextAlignmentCenter; });
     }
 
-    // The branch of Spotify's player view that the header is in; the touch goes just over it, under the open lyrics.
+    // The branch of Spotify's player view that the header is in.
     UIView *player = playerOf(header), *branch = header;
     while (player && branch.superview != player) branch = branch.superview;
+    placeHeading(header, player ? branch : nil, closes);
     if (!player) return;
     SGRPlayerGrabberTouch *touch = objc_getAssociatedObject(header, &kTouchKey);
     if (!touch) {
@@ -163,11 +220,7 @@ static void placeGrabber(UIView *header) {
         touch.bar = bar;
         bar.touch = touch;
     }
-    // Spotify takes the row out and puts it back on top as a video comes and goes.
-    NSArray<UIView *> *siblings = player.subviews;
-    if (touch.superview != player || [siblings indexOfObjectIdenticalTo:touch] < [siblings indexOfObjectIdenticalTo:branch]) {
-        [player insertSubview:touch aboveSubview:branch];
-    }
+    putOver(branch, touch);
     CGRect row = [header convertRect:header.bounds toView:player];
     CGFloat foot = CGRectGetMinY(row) + kTouchFoot, top = MAX(0, foot - kTouchHeight);
     touch.frame = CGRectMake(CGRectGetMidX(row) - kTouchWidth / 2, top, kTouchWidth, foot - top);
@@ -191,6 +244,33 @@ static void pressFrom(UIControl *front) {
     objc_setAssociatedObject(front, &kPressKey, press, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [front addTarget:press action:@selector(down:) forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
     [front addTarget:press action:@selector(up:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchDragExit];
+}
+
+// `row` ends in the add button.
+static void placeRefuse(UIStackView *row, UIView *info, BOOL mirrored) {
+    SGRGlyphButton *refuse = objc_getAssociatedObject(info, &kRefuseKey);
+    UIView *add = row.arrangedSubviews.lastObject, *before;
+    for (UIView *view in row.arrangedSubviews) if (view != add && !view.hidden) before = view;
+    BOOL shown = sg_infoOfDJ && before && SGVitrineDJCanRefuse();
+    if (!shown && !refuse) return;
+    if (!refuse) {
+        BOOL plain = SGRPlainCheckOn();
+        refuse = [SGRGlyphButton buttonWithSymbol:@"xmark" pointSize:plain ? kRefusePlain : kRefuseThin title:SGL(@"Not this song")];
+        if (plain) refuse.glyph.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithPointSize:kRefusePlain weight:UIImageSymbolWeightBold];
+        refuse.accessibilityIdentifier = @"vitrine-player-refuse";
+        refuse.onTap = ^{ SGVitrineDJRefuse(); };
+        objc_setAssociatedObject(info, &kRefuseKey, refuse, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    refuse.hidden = !shown;
+    CGFloat room = shown ? kRefuseRoom : UIStackViewSpacingUseDefault;
+    if (before && [row customSpacingAfterView:before] != room) {
+        [row setCustomSpacing:room afterView:before];
+        [row layoutIfNeeded];
+    }
+    if (refuse.superview != info) [info addSubview:refuse];
+    CGRect at = [add convertRect:add.bounds toView:info];
+    CGFloat middle = mirrored ? CGRectGetMaxX(at) + kRefuseRoom / 2 : CGRectGetMinX(at) - kRefuseRoom / 2;
+    refuse.frame = CGRectMake(middle - kMoreTouch / 2, CGRectGetMidY(at) - kMoreTouch / 2, kMoreTouch, kMoreTouch);
 }
 
 // From the passes of both units, whichever comes last: the ⋯ needs Spotify's from the one and the row from the other.
@@ -229,6 +309,8 @@ static void placeMore(void) {
     if (info.subviews.lastObject != more) [info addSubview:more];
     CGRect at = [row convertRect:row.bounds toView:info];
     BOOL mirrored = row.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+    [row layoutIfNeeded];
+    placeRefuse(row, info, mirrored);
     CGFloat middle = mirrored ? CGRectGetMinX(at) + kMoreInset : CGRectGetMaxX(at) - kMoreInset;
     more.frame = CGRectMake(middle - kMoreTouch / 2, CGRectGetMidY(at) - kMoreTouch / 2, kMoreTouch, kMoreTouch);
     sg_watchMenu(more);
@@ -237,8 +319,18 @@ static void placeMore(void) {
 
 void SGRPlayerTitleRowLaidOut(UIViewController *unit) {
     sg_info = unit.viewIfLoaded;
+    static Class dj;
+    if (!dj) dj = SGRDJClass(@"DJMInformationUnitViewController");
+    sg_infoOfDJ = dj && [unit isKindOfClass:dj];
     placeMore();
 }
+
+// The next song can be one that the listener asked for or queued, or the DJ's again.
+@interface SGRRefuseWatch : NSObject <SGPlayerStateObserver>
+@end
+@implementation SGRRefuseWatch
+- (void)playerStateDidChange:(SPTPlayerState *)state { if (sg_infoOfDJ) [sg_info setNeedsLayout]; }
+@end
 
 static void headerLaidOut(UIViewController *unit, void (*watchMenu)(UIView *)) {
     UIView *header = unit.viewIfLoaded;
@@ -280,5 +372,10 @@ static void headerLaidOut(UIViewController *unit, void (*watchMenu)(UIView *)) {
     %init;
     Class djHeader = SGRDJClass(@"DJMHeaderElementsUnitViewController");
     if (djHeader) { %init(SGRDJHeaderHooks, SGRDJHeaderUnit = djHeader); }
+    if (SGVitrineDJOn()) {
+        static SGRRefuseWatch *watch;
+        watch = [SGRRefuseWatch new];
+        SGAddPlayerStateObserver(watch);
+    }
     SGRequireClasses(@[@"_TtC20NowPlaying_ModesImpl18HeaderElementsUnit", @"_TtC19NowPlaying_ViewImpl24NowPlayingViewController"]);
 }

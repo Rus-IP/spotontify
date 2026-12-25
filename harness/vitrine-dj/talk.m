@@ -43,6 +43,7 @@ static int sSeeks;
 // What was heard since the talk began: the loudest that the song was under the voice, seconds of the voice, and where in
 // the song it was first heard whole again.
 static double sUnder, sSpoken, sBackAt;
+static double sQuiet;                           // seconds of silence with which each song begins
 static double sBegan;                           // the voice's first word
 static float sOut;                              // what is heard now: below 0 the voice, else the song
 
@@ -67,9 +68,9 @@ static void step(void) {
     sNow += 0.02;
     if (sSeekAt && sNow >= sSeekAt) { sPosition = sSeekTo; sReported = sNow; sSeekAt = 0; look(); sOld = sNow + 0.02; sLoads = sOld + 0.04; }
     BOOL old = sNow < sOld;   // the output is a buffer behind
-    BOOL sounds = !sPaused && (sNow >= sLoads || old);
+    BOOL goes = !sPaused && (sNow >= sLoads || old), sounds = goes && (old || sPosition >= sQuiet);
     sOut = 0;
-    if (sounds && !old) sPosition += 0.02;
+    if (goes && !old) sPosition += 0.02;
     if (sHere && !sPaused) {
         static float samples[kFrames];
         for (int i = 0; i < kFrames; i++) samples[i] = sounds ? kSong : sFlagged ? 9 : 0;   // what a flagged buffer holds is not to be heard
@@ -256,7 +257,8 @@ static NSMutableArray<NSNumber *> *sLed;        // the leads that were taken
 static SGDJShow *sShow;
 static SGDJTalks sTalks;
 static NSString *sAccount;
-static BOOL sPlayFails;
+static BOOL sPlayFails, sRefuses;                // whether Spotify does not play, and does not let songs be taken out
+static int sAdded;                              // sets put in the queue
 static BOOL sNear = YES, sByHand;                // the switch, and whether the listener queued the song
 static NSDictionary<NSString *, NSNumber *> *sLate;   // of every set
 static double sPlayTakes;                       // seconds from the command to play until the song
@@ -264,10 +266,19 @@ static BOOL sLooks;                             // whether something is said, fo
 static BOOL sWriter;                            // an AI words the introductions
 static NSArray<SGDJSet *> *sKept;               // the sets as they were last given to be kept
 
+static BOOL sStuck, sLoading;                    // whether songs that begin do not load, and what was reported last
+static BOOL sOver;                              // with the session at its end
+static int sTold;                               // how often the listener was told
+static double loadsAt(double at) { return sStuck ? INFINITY : at; }
+static BOOL sRefuses;   // each song is left with the X
+static double sUndone = -1;   // where the song that begins was left, when the X on it was taken back
 static SGDJNow *nowPlaying(void) {
     SGDJNow *now = [SGDJNow new];
+    now.refused = sRefuses;
+    now.undone = sUndone >= 0; now.from = sUndone;
     now.song = sSong; now.context = sContext; now.mine = [sContext hasPrefix:@"dj"];
     now.queued = sByHand; now.plays = sPlays; now.paused = sPlays && sPaused; now.position = sPosition; now.duration = 200; now.reported = sReported;
+    now.loads = sLoading = sPlays && !sPaused && sNow < sLoads;
     NSUInteger left = 0;
     for (NSString *song in sQueue) left += [song hasPrefix:@"s"];
     now.left = sOneByOne ? MIN(left, 2u) : left;
@@ -301,6 +312,7 @@ static NSString *sKeptSong;                      // that ended a search
 - (NSString *)speech { return sTongue; }
 - (double)speed { return 1; }
 - (double)position { return sPosition; }
+- (BOOL)elsewhere { return !sHere; }
 - (double)said { return SGPlayerSaid(); }
 - (void)after:(double)seconds do:(dispatch_block_t)block { later(seconds, block); }
 - (void)pick:(void (^)(SGDJSet *))done {
@@ -352,8 +364,17 @@ static NSString *sKeptSong;                      // that ended a search
     later(0.2, ^{
         BOOL added = [context isEqualToString:sContext];
         if (added && replacing) [sQueue filterUsingPredicate:[NSPredicate predicateWithFormat:@"NOT SELF BEGINSWITH 's'"]];
+        sAdded += added;
         if (added) { [sQueue addObjectsFromArray:set.songs]; sChanged = sNow; }
         done(added);
+    });
+}
+- (void)leave:(NSArray<NSString *> *)songs in:(NSString *)context done:(void (^)(BOOL))done {
+    later(0.2, ^{
+        BOOL there = [context isEqualToString:sContext] && ([songs containsObject:sSong] || ![sSong hasPrefix:@"s"]) && !sRefuses;
+        if (there) [sQueue filterUsingPredicate:[NSPredicate predicateWithFormat:@"SELF IN %@ OR NOT SELF BEGINSWITH 's'", songs]];
+        if (there) sChanged = sNow;
+        done(there);
     });
 }
 - (void)play:(SGDJSet *)set done:(void (^)(BOOL))done {
@@ -366,11 +387,12 @@ static NSString *sKeptSong;                      // that ended a search
         sSession = set.songs;
         sQueue = [[set.songs subarrayWithRange:NSMakeRange(1, set.songs.count - 1)] mutableCopy];
         sPlays = YES; sPaused = NO;
-        sLoads = sNow + 0.4;
+        sLoads = loadsAt(sNow + 0.4);
         plays(set.songs[0], 0);
     });
 }
 - (void)foundNothing { sNothing++; }
+- (void)playsNothing:(BOOL)over { sTold++; sOver = over; }
 - (void)say:(SGDJClip *)clip alone:(BOOL)alone { sLooks = clip != nil; SGPlayerSpeak(clip.samples, clip.rate, alone); }
 - (void)seek:(double)to { seek(to); }
 - (void)log:(NSString *)line { [sLines addObject:line]; }
@@ -378,11 +400,16 @@ static NSString *sKeptSong;                      // that ended a search
 
 // The seconds go by, and what is heard is written down.
 static NSMutableArray<NSArray *> *sParts;       // @[what, from, its place in the song]
+static NSMutableArray<NSNumber *> *sScreen;     // when the player began to show the DJ in the song's place, and when it ended, in turn
+static double sBehind;                          // the longest that it did with the song heard, in all sessions
 static void live(double seconds) {
     for (double end = sNow + seconds; sNow < end - 0.001;) {
         step();
+        if (sLoading != (sPlays && !sPaused && sNow < sLoads)) { sReported = sNow; [sShow reports:nowPlaying()]; }
         NSString *what = sOut < -0.01f ? @"voice" : sOut > kSong * 0.99f ? sSong : sOut == 0 ? @"silence" : sParts.lastObject[0] ?: @"silence";
         if (![what isEqualToString:sParts.lastObject[0]]) [sParts addObject:@[what, @(sNow), @(sPosition)]];
+        if (sShow.speaks != sScreen.count % 2) [sScreen addObject:@(sNow)];
+        if (sShow.speaks && sHere && sOut > kSong * 0.99f) sBehind = MAX(sBehind, sNow - MAX(sScreen.lastObject.doubleValue, [sParts.lastObject[1] doubleValue]));
         for (NSArray *due in [sLater copy]) if ([due[0] doubleValue] <= sNow) { [sLater removeObjectIdenticalTo:due]; ((dispatch_block_t)due[1])(); }
         // At each tenth of a second, and when the song is back at its start.
         if (sShow.talks && (sReported == sNow || fmod(sNow + 0.001, 0.1) < 0.02)) [sShow position:nowPlaying()];
@@ -418,7 +445,7 @@ static void skip(void) {
     if (sQueue.count) {
         NSString *next = sQueue[0];
         [sQueue removeObjectAtIndex:0];
-        sLoads = 0;
+        sLoads = loadsAt(0);
         plays(next, 0);
         return;
     }
@@ -437,10 +464,11 @@ static void skips(int songs, double each) { while (songs--) { skip(); live(each)
 // Nothing of the DJ's yet: an album plays.
 static void fresh(void) {
     SGPlayerSpeak(nil, 0, NO);
-    sLater = [NSMutableArray array]; sLines = [NSMutableArray array]; sParts = [NSMutableArray array];
+    sLater = [NSMutableArray array]; sLines = [NSMutableArray array]; sParts = [NSMutableArray array]; sScreen = [NSMutableArray array];
+    sStuck = NO; sTold = 0;
     sHere = sPlays = YES; sPaused = sLosesSeek = sFades = sNoSongs = sOneByOne = sLeads = sRequested = sPlain = NO;
     sSource = sMadeFrom = nil; sLate = nil; sLed = [NSMutableArray array];
-    sLoads = sSeekAt = sOld = 0;
+    sLoads = sSeekAt = sOld = sQuiet = 0;
     sPicks = 0.5; sRecords = 1; sSpeech = 3;
     sMade = sUnpicked = sPlayed = sNothing = 0;
     sSettings = @"account"; sTongue = @"en"; sWhy = nil;
@@ -585,6 +613,56 @@ static void checkShow(void) {
     CHECK([heard(from) hasSuffix:@"s2a"] && ![heard(from) containsString:@"voice"] && logged(@"VoiceOver is on"), "nothing is said while the voice is to be silent (%s)", heard(from).UTF8String);
 }
 
+static void checkEnds(void) {
+    printf("The last set:\n");
+    started(); [sShow end:YES]; live(1);
+    CHECK(sUnpicked == 1 && sShow.ends, "a set that is ready is let go");
+    skips(2, 1); live(30);
+    CHECK(sMade == 2 && sQueue.count == 2, "none is made or added");
+    [sQueue addObject:@"mine"]; skips(3, 1);
+    CHECK([sSong isEqualToString:@"mine"] && sPlays && sShow.ends, "the listener's queue plays after it");
+    skip(); live(60);
+    CHECK(sPlayed == 1 && sPaused && !sNothing && !sShow.ends, "and then the music stops, and no set starts by itself");
+    sPaused = NO; plays(sSong, 0); live(15);
+    CHECK(sMade == 3, "played again, the session goes on as before");
+
+    started(); skips(2, 1); live(3);
+    BOOL added = sQueue.count == 7;
+    [sShow end:YES]; live(5);
+    CHECK(added && sQueue.count == 2 && sUnpicked == 1, "a set that is in the queue is taken out");
+    skips(3, 0.5); live(30);
+    CHECK(sPlayed == 1 && sPaused, "and the music stops there too");
+    started(); skips(2, 0.1); sAdded = 0;
+    while (![[sShow valueForKey:@"_added"] boolValue]) live(0.02);
+    BOOL before = !sAdded; [sShow end:YES]; live(6);
+    CHECK(before && sAdded == 1 && sUnpicked == 1 && sQueue.count == 2, "also one that is on its way there (%lu to come)", (unsigned long)sQueue.count);
+
+    fresh(); [sShow start:NO]; sPicks = 3; live(12.5); [sShow end:YES]; live(10);
+    CHECK(sUnpicked == 1 && sQueue.count == 4, "also one that is being picked");
+    [sShow end:NO]; live(8);
+    CHECK(!sShow.ends && sMade == 3, "a second tap, and the DJ goes on");
+    started(); skips(2, 1); live(3); skips(2, 1); [sShow end:YES]; skip(); live(5);
+    CHECK([sSong isEqualToString:@"s2a"] && sQueue.count == 4 && sShow.ends && sMade == 2, "a set that begins just then plays, and is the last one");
+    started(); skips(2, 1); live(3); sRefuses = YES; [sShow end:YES]; live(3); sRefuses = NO;
+    added = sQueue.count == 7; skip(); live(2);
+    CHECK(added && sQueue.count == 1, "when Spotify refuses, it is taken out at the next song");
+    started(); skips(2, 1); live(3); sShow = [[SGDJShow alloc] initWithStudio:[Studio new] sets:sKept]; plays(sSong, 5); [sShow end:YES]; live(3);
+    CHECK(sQueue.count == 2, "a set that was in the queue before a relaunch is taken out too");
+    started(); skips(2, 1); live(3); sShow = [[SGDJShow alloc] initWithStudio:[Studio new] sets:sKept];
+    [sQueue insertObject:@"mine" atIndex:0]; skip(); [sShow end:YES]; live(2); skip(); live(3);
+    CHECK(sQueue.count == 1, "and when a song of the listener's played as they asked, it goes at the next song");
+    started(); skips(2, 0.1); [sShow end:YES]; live(6);
+    CHECK(sUnpicked == 1 && sQueue.count == 2, "a wish while the songs to come are counted is kept");
+    started(); [sShow end:YES]; [sShow start:NO]; live(20);
+    CHECK(!sShow.ends && sPlayed == 2 && sMade == 4, "so it does when the listener asks for another set");
+    started(); [sShow end:YES]; sContext = @"album"; plays(@"album", 0); live(1);
+    CHECK(!sShow.ends, "and other music ends the wish");
+    started(); sSearches = YES; [sShow end:YES]; skips(3, 0.5); live(5); sSearches = NO;
+    CHECK(!sShow.searching && sPlayed == 1, "quick skips in the last set bring no other songs");
+    started(); sSearches = YES; sPicks = 3; skips(3, 0.5); live(1); BOOL searched = sShow.searching; [sShow end:YES]; live(10); sSearches = NO;
+    CHECK(searched && sPlayed == 1 && !sNothing, "nor do those of a search that has just begun");
+}
+
 // The longest that nothing was heard since `from`.
 static double silent(double from) {
     double most = 0;
@@ -645,6 +723,8 @@ static void checkLeads(void) {
     CHECK([led() isEqualToString:@"2"] && [heard(from) hasSuffix:@"voice s1a"], "and no greeting after that (%s)", heard(from).UTF8String);
     leads(); from = sNow; [sShow hear]; live(0.2); [sShow start:YES]; live(12);
     CHECK([heard(from) hasSuffix:@"voice s1a"] && near(spokenSince(from), 4.5), "songs that are found quickly wait for it (%.1f s of 4.5)", spokenSince(from));
+    fresh(); [sShow start:NO]; live(2); sLeads = YES; [sShow hear]; live(1);
+    CHECK([led() isEqualToString:@"2"] && [sSong isEqualToString:@"s1a"] && sPosition < 1.1, "a request while an introduction is said over the silent first song: the song goes back to its start (at %.1f s after 1 s)", sPosition);
 
     struct { int skips; BOOL said; const char *what; } cases[] = {{0, NO, "all heard"}, {1, NO, "one skipped"}, {2, NO, "two skipped"}, {3, YES, "the last three skipped"}, {5, YES, "all skipped"}};
     for (int i = 0; i < 5; i++) {
@@ -671,6 +751,53 @@ static void checkLeads(void) {
     sContext = @"album"; sQueue = [NSMutableArray array]; plays(@"album", 0); live(16 * 60); sLed = [NSMutableArray array];
     [sShow start:NO]; live(8);
     CHECK([led() isEqualToString:@"0"], "after a quarter of an hour without the DJ it greets again");
+}
+
+// When the player shows the DJ in the song's place, in seconds after `from`: "0.0-6.3 9.0-", with no end while it still does.
+static NSString *screens(double from) {
+    NSMutableString *all = [NSMutableString string];
+    [sScreen enumerateObjectsUsingBlock:^(NSNumber *at, NSUInteger i, BOOL *stop) { [all appendFormat:i % 2 ? @"%.1f" : i ? @" %.1f-" : @"%.1f-", at.doubleValue - from]; }];
+    return all;
+}
+static BOOL screenIs(NSUInteger times) { return sScreen.count == 2 * times && !sShow.speaks; }
+
+static void checkScreen(void) {
+    printf("The DJ in the song's place:\n");
+    double from;
+    fresh(); from = sNow; [sShow start:NO]; live(10);
+    CHECK(screenIs(1) && fabs(sScreen[0].doubleValue + 0.4 - from - heardAt(@"voice", from, NULL)) < 0.1 && near(sScreen[1].doubleValue - from, heardAt(@"s1a", from, NULL)), "as the song loads for the introduction, 0.4 s before its first word, until the song is heard (%s)", screens(from).UTF8String);
+    leads(); from = sNow; [sShow start:NO]; live(12);
+    CHECK(screenIs(1) && near(sScreen[0].doubleValue, from) && near(sScreen[1].doubleValue - from, heardAt(@"s1a", from, NULL)), "without a break from the greeting on (%s)", screens(from).UTF8String);
+    leads(); from = sNow; [sShow hear]; live(5);
+    CHECK(spokenSince(from) > 1 && screenIs(0), "not for words over a song that goes on");
+    started(); skips(4, 1.5); sScreen = [NSMutableArray array]; from = sNow; skip(); live(10);
+    CHECK(spokenSince(from) > 1 && logged(@"over the song") && screenIs(0), "nor for an introduction over the first bars");
+    fresh(); sLate = @{@"s1b": @40}; [sShow start:NO]; live(10); sScreen = [NSMutableArray array]; skip(); live(5);
+    CHECK(sPosition > 30 && screenIs(0), "nor for the silence in which a song jumps to its singing");
+    sLate = nil;
+    fresh(); [sShow start:NO]; live(2); from = sNow; BOOL shown = sShow.speaks; skip(); live(1);
+    CHECK(shown && screenIs(1) && sScreen[1].doubleValue - from < MIN(0.6, heardAt(@"s1b", from, NULL) + 0.05), "a skip ends it before the other song is heard, after %.2f s", sScreen.lastObject.doubleValue - from);
+    fresh(); [sShow start:NO]; live(2); from = sNow; shown = sShow.speaks; sPaused = YES; plays(sSong, sPosition); live(3);
+    CHECK(shown && screenIs(1) && sScreen[1].doubleValue - from < 0.15, "and a pause, after %.2f s", sScreen.lastObject.doubleValue - from);
+    fresh(); [sShow start:NO]; live(2); from = sNow; shown = sShow.speaks; sContext = @"album2"; [sShow drop]; plays(@"other", 0); live(3);
+    CHECK(shown && screenIs(1) && sScreen[1].doubleValue - from < MIN(0.6, heardAt(@"other", from, NULL) + 0.05), "other music, after %.2f s", sScreen.lastObject.doubleValue - from);
+    leads(); sPicks = 8; [sShow start:NO]; live(1); from = sNow; shown = sShow.speaks; [sShow drop]; sContext = @"album2"; plays(@"other", 0); live(3);
+    CHECK(shown && screenIs(1) && sScreen[1].doubleValue - from < 0.15, "also after a greeting whose songs were not found yet (%.2f s)", sScreen.lastObject.doubleValue - from);
+    fresh(); [sShow start:NO]; live(2); shown = sShow.speaks; sSong = @""; for (int i = 0; i < 2; i++) { if (i) sContext = nil; SGDJNow *none = nowPlaying(); none.song = nil; none.plays = NO; [sShow now:none left:0]; } live(4);
+    CHECK(shown && screenIs(1), "and the end of the session");
+    fresh(); sWhy = @"DJ voice is off"; [sShow start:NO]; live(10);
+    CHECK([sSong isEqualToString:@"s1a"] && screenIs(0), "with the voice off it never comes");
+    leads(); sPlayTakes = 8; sRecords = -1; from = sNow; [sShow start:NO]; live(20);
+    CHECK(screenIs(1) && sScreen[1].doubleValue - from < heardAt(@"album", from, NULL) && heardAt(@"album", from, NULL) < 7, "what played before is back when Spotify takes 8 s to play the first song (%s)", screens(from).UTF8String);
+    fresh(); sHere = NO; from = sNow; [sShow start:NO]; live(12);
+    CHECK(screenIs(0) && sPosition > 5, "nor for a song that another device plays (%s)", screens(from).UTF8String);
+    fresh(); sQuiet = 2; from = sNow; [sShow start:NO]; live(12);
+    CHECK(spokenSince(from) > 1 && screenIs(1), "without a break when the song begins with 2 s of silence (%s)", screens(from).UTF8String);
+    leads(); sPicks = 8; [sShow start:NO]; live(1); from = sNow; shown = sShow.speaks; sPaused = YES; plays(sSong, sPosition); live(3);
+    CHECK(shown && screenIs(1) && near(sScreen[1].doubleValue, from), "a pause ends it in a greeting too, after %.2f s", sScreen.lastObject.doubleValue - from);
+    leads(); sPaused = YES; plays(sSong, sPosition); from = sNow; [sShow start:NO]; live(14);
+    CHECK([sSong isEqualToString:@"s1a"] && screenIs(1) && near(sScreen[1].doubleValue - from, heardAt(@"s1a", from, NULL)), "with the DJ started from a pause it comes once, until the song is heard (%s)", screens(from).UTF8String);
+    CHECK(sBehind < 0.15, "in none of the sessions above was a song heard under it for more than %.2f s", sBehind);
 }
 
 static NSString *setsOf(NSArray<SGDJSet *> *sets) {
@@ -759,6 +886,25 @@ static void checkSearch(void) {
     skip(); live(2); from = sNow; skip(); live(8);
     CHECK(!sShow.playing.tasters && [sSong isEqualToString:sShow.playing.songs[0]] && spokenSince(from) > 0, "it is introduced again");
 
+    started(); sRefuses = YES; skips(4, 3); sRefuses = NO;
+    CHECK(!sShow.searching && sPlayed == 1, "four songs refused with the X are none, and the set goes on");
+    for (int from = 3; from <= 42; from += 39) {
+        started(); skips(2, 3);   // two quick skips, one short of a search
+        song = sSong; plays(song, from); live(1);
+        sRefuses = YES; skip(); sRefuses = NO; live(2);
+        NSString *next = sSong;
+        [sQueue insertObject:next atIndex:0]; [sQueue insertObject:song atIndex:0];
+        sUndone = from; skip(); sUndone = -1; live(3);
+        CHECK(!sShow.searching && sPlayed == 1 && [sSong isEqualToString:song], "a refused song that is brought back makes no search of the song between");
+        CHECK([[sShow valueForKey:@"_quick"] count] == 2, "nor is it forgotten what was skipped before");
+        CHECK(![[sShow valueForKey:@"_skipped"] containsObject:next] && ![[sShow valueForKey:@"_skipped"] containsObject:song], "neither of the two counts as skipped");
+        CHECK(from < 5 ? sPosition < 4 : sPosition > 42 && sPosition < 46, "left at %d s it goes on at %.1f s", from, sPosition);
+        CHECK(sShow.playing && [sQueue.firstObject isEqualToString:next], "and its set goes on with the next song");
+    }
+    started(); sNear = NO; sUndone = 42; plays(sQueue[0], 0); sUndone = -1; live(3); sNear = YES;
+    CHECK(sPosition > 42, "it goes on where it was left with late starts off too");
+    started(); sWhy = @"Karaoke is on"; sUndone = 42; plays(sQueue[0], 0); sUndone = -1; live(3); sWhy = nil;
+    CHECK(sPosition < 4, "and plays from its start when it cannot be silent for a moment");
     started(); skips(2, 12); skips(1, 3);
     CHECK(!sShow.searching, "three skips in half a minute are none");
     started(); live(16); skips(3, 16);
@@ -785,6 +931,70 @@ static void checkSearch(void) {
     live(60);
     CHECK(sPlayed <= 4 && sNothing == 1, "songs that never play do not start one search after the other (%d sessions)", sPlayed);
     sSearches = NO;
+}
+
+// Spotify's server gives no song, or the connection is slow: the player says that it plays, at 0 s.
+static void checkStuck(void) {
+    printf("Songs that do not play:\n");
+    sSearches = YES;
+    started(); live(10); int made = sMade;
+    skip(); live(16); CHECK(!sShow.unheard, "a song that was left after 15 s was heard");
+    sStuck = YES; skip(); live(3); skip(); live(3);
+    CHECK(sShow.unheard, "one that was left at 0 s was not");
+    CHECK([[sShow valueForKey:@"_skipped"] isEqualToSet:([NSSet setWithObjects:@"s1a", @"s1b", nil])], "and is no skip of the set: %s", [[[sShow valueForKey:@"_skipped"] allObjects] componentsJoinedByString:@" "].UTF8String);
+    skips(2, 3); live(5);
+    CHECK(!sShow.searching && sPlayed == 1 && ![[sShow valueForKey:@"_quick"] count], "and four of them are no search");
+    CHECK(!sTold, "nothing is said yet");
+    live(10); CHECK(sTold == 1 && sShow.stuck, "after 25 s without a song that moves the listener is told");
+    live(120); if (sQueue.count) skip(); live(60);
+    CHECK(sTold == 1 && sMade == made && sPlayed == 1 && !sNothing, "once, and no set is picked or started in three minutes (%d told, %d sets)", sTold, sMade - made);
+
+    started(); skip(); live(1); skip();
+    CHECK(!sShow.unheard && [[sShow valueForKey:@"_skipped"] containsObject:@"s1b"], "a song that played for a second was skipped");
+    started(); sLoads = INFINITY; plays(sSong, 0); live(3); skip();
+    CHECK(sShow.unheard, "a song that begins again and does not load was not heard");
+
+    // It begins again.
+    fresh(); sStuck = YES; [sShow start:NO]; live(20);
+    CHECK(sMade == 1 && !sTold, "in a slow start no second set is picked");
+    live(10); CHECK(sTold == 1 && sMade == 1, "and it is told after 25 s as well");
+    sStuck = NO; sLoads = sNow; live(3);
+    CHECK(!sShow.stuck && sPosition > 2 && sMade == 2, "once the song plays the next set is picked");
+    skips(5, 16);
+    CHECK([sSong isEqualToString:@"s2a"] && sPlayed == 1 && sTold == 1, "and the DJ goes on (%s)", sSong.UTF8String);
+    sStuck = YES; skip(); live(30); CHECK(sTold == 2, "a song that is stuck later is told of again");
+    sStuck = NO; sLoads = sNow; live(3); skips(1, 1); skips(2, 1);
+    CHECK(sShow.searching, "and quick skips count again");
+
+    fresh(); sStuck = YES; [sShow start:NO]; live(20); sStuck = NO; sLoads = sNow; live(20);
+    CHECK(!sTold && sMade == 2, "a song that loads for 20 s is not told of");
+    sLoads = sNow + 20; live(21); sLoads = sNow + 20; live(21);
+    CHECK(!sTold, "nor is one that stops now and then");
+    sLoads = INFINITY; live(30); CHECK(sTold == 1, "but one that stops in its middle for good is");
+    skip(); live(1); CHECK(!sShow.unheard, "and that one was heard");
+
+    fresh(); sStuck = YES; [sShow start:NO]; live(4); sPaused = YES; plays(sSong, 0); live(60);
+    CHECK(!sTold, "a paused song is not told of");
+    sPaused = NO; plays(sSong, 0); live(20); CHECK(!sTold, "and the 25 s begin again when it goes on");
+    sPosition = 60; sReported = sNow; [sShow reports:nowPlaying()]; skip();
+    CHECK(sShow.unheard, "a song that the listener only moved was not heard");
+
+    started(); sStuck = YES; while (sQueue.count) { skip(); live(2); }
+    sStuck = NO; sLoads = sNow; live(1); skip(); live(5);
+    CHECK(sPlayed == 2 && !sTold, "but one does when the last song had just begun to play");
+    fresh(); sStuck = YES; [sShow start:NO]; live(26); sStuck = NO; sLoads = sNow; live(5);
+    CHECK(sMade == 2 && !sTold, "a song that loads for just under 25 s holds the next set back no longer");
+    started(); made = sMade; sStuck = YES; for (int i = 0; i < 20 && !sPaused; i++) { skip(); live(3); }
+    live(10);
+    CHECK(sPlayed == 1 && !sNothing && sTold && sOver, "when such a session runs out no other starts, and it is told that it has");
+    sStuck = NO; [sShow start:NO]; live(8);
+    CHECK(sPlayed == 2 && !sShow.stuck && sPosition > 1, "until the listener starts one");
+
+    started(); sStuck = YES; skip(); live(30); [sShow start:NO]; live(30);
+    CHECK(sTold == 2, "and when that is stuck too, it is told again");
+    started(); sStuck = YES; skip(); live(30); sContext = @"album"; sStuck = NO; sLoads = 0; plays(@"album", 0); live(2);
+    CHECK(!sShow.stuck, "with other music it is over");
+    sStuck = sSearches = NO;
 }
 
 static void checkLate(void) {
@@ -820,15 +1030,82 @@ static void checkLate(void) {
     CHECK(sPosition > 24, "a set without a word starts near the singing as well (%.1f s)", sPosition);
 }
 
+// The album's last song is over, and Spotify goes on with one of its own.
+static BOOL ends(void) {
+    BOOL takes = [sShow takeOver:@"auto"];
+    plays(@"auto", 0);
+    return takes;
+}
+
+static void checkAfter(void) {
+    printf("After the listener's own music:\n");
+    double from, place = 9;
+    fresh(); sPlayTakes = 1; [sShow prepare]; live(20);
+    CHECK(sMade == 1 && sRecorded && !sPlayed && [sSong isEqualToString:@"album"] && sShow.next, "a set is made during the last song, which plays on");
+    plays(@"album", sPosition); live(1);
+    CHECK(sShow.next && !sUnpicked, "a pause of that song does not lose it");
+    from = sNow; BOOL takes = ends(); live(8);
+    CHECK(takes && sPlayed == 1 && [heard(from) isEqualToString:@"silence voice s1a"] && heardAt(@"s1a", from, &place) > 0 && place < 0.2, "it plays when that song is over, with its introduction first and nothing of autoplay (%s)", heard(from).UTF8String);
+    skips(4, 12);
+    CHECK([sSong isEqualToString:@"s1e"], "its songs play");
+    skip(); live(2);
+    CHECK([sSong isEqualToString:@"s2a"] && !sShow.ends, "and the session goes on like any other");
+
+    fresh(); sWhy = @"DJ voice is off"; [sShow prepare]; live(20); from = sNow; ends(); live(8);
+    CHECK(sPlayed == 1 && [sSong isEqualToString:@"s1a"] && spokenSince(from) == 0, "without the voice it plays as well");
+    fresh(); sTalks = SGDJTalksAsked; sPlayTakes = 1; [sShow prepare]; live(20); from = sNow; ends(); live(8);
+    CHECK([heard(from) isEqualToString:@"silence s1a"] && heardAt(@"s1a", from, &place) < 1.6 && place < 0.2, "a set without a word is heard from its first moment (%s)", heard(from).UTF8String);
+    fresh(); sLeads = YES; sPlayTakes = 1; [sShow prepare]; live(20); from = sNow; ends(); live(12);
+    CHECK(!sLed.count && [heard(from) isEqualToString:@"silence voice s1a"], "nobody called the DJ, so it greets nobody");
+
+    fresh(); sLeads = YES; [sShow prepare]; live(0.2); [sShow start:NO]; live(12);
+    CHECK([sLed isEqual:@[@(SGDJLeadGreeting)]] && sPlayed == 1 && [sSong isEqualToString:@"s1a"], "a listener who starts the DJ meanwhile gets a set of their own, and is greeted");
+    fresh(); [sShow prepare]; live(20); [sShow start:NO]; live(12);
+    CHECK(sPlayed == 1 && [sSong isEqualToString:@"s2a"] && sUnpicked == 1, "also when the one for after the song was ready");
+
+    fresh(); sPlayTakes = 2; [sShow prepare]; live(20); from = sNow; ends(); live(9);
+    CHECK([heard(from) isEqualToString:@"silence voice s1a"] && heardAt(@"auto", from + 0.2, NULL) < 0, "a start that takes 2 s lets nothing of autoplay through (%s)", heard(from).UTF8String);
+    fresh(); sRecords = 60; [sShow prepare]; live(20); takes = ends(); live(10);
+    CHECK(!takes && !sPlayed && [sSong isEqualToString:@"auto"], "without its introduction the set is not ready");
+    fresh(); sLeads = YES; sPlayTakes = 2; [sShow prepare]; live(20); ends(); live(0.5); from = sNow; [sShow start:NO]; live(12);
+    CHECK(sLed.count == 1 && sUnpicked == 1 && spokenSince(from) > 5.5, "a listener who starts the DJ just then hears the whole greeting (%.1f s)", spokenSince(from));
+
+    fresh(); sPlayTakes = 2; [sShow prepare]; live(20); ends(); live(0.5); from = sNow; plays(@"theirs", 0); live(1);
+    CHECK(!sShow.starts && heardAt(@"theirs", from, &place) >= 0 && heardAt(@"theirs", from, NULL) < 0.3 && sUnpicked == 1, "a song that the listener chooses just then is heard at once (after %.1f s)", heardAt(@"theirs", from, NULL));
+    fresh(); sPlayTakes = 0.5; [sShow prepare]; live(20); ends(); live(0.3); sTalks = SGDJTalksAsked; sPicks = 0.5; sPlayTakes = 1; from = sNow; [sShow start:NO]; live(12);
+    CHECK(spokenSince(from) == 0, "nor does a set that is to be without a word get one for the silence before it (%s)", heard(from).UTF8String);
+    fresh(); sPicks = 5; [sShow prepare]; live(1); plays(@"theirs", 0); live(1); sPicks = 0.5; from = sNow; [sShow start:NO]; live(2.4);
+    CHECK(sMade == 1, "a start by hand after another song has a set picked for it, and does not wait for the one from before");
+    fresh(); sPicks = 5; [sShow prepare]; live(2); from = sNow; takes = ends(); live(20);
+    CHECK(!takes && !sPlayed && sUnpicked == 1 && [heard(from) isEqualToString:@"auto"], "a set that is not ready in time never cuts off what plays");
+    fresh(); sNoSongs = YES; [sShow prepare]; live(20); takes = ends(); live(10);
+    CHECK(!takes && !sPlayed && !sNothing, "without songs nothing happens, and nobody is told");
+    fresh(); [sShow prepare]; live(20); plays(@"theirs", 0); live(1); takes = ends(); live(10);
+    CHECK(!takes && !sPlayed && sUnpicked == 1, "another song of the listener's in between, and the set is gone");
+    fresh(); [sShow prepare]; live(20); sSettings = @"other"; takes = ends(); live(10);
+    CHECK(!takes && !sPlayed, "nor does a set play that does not fit any more");
+    fresh(); [sShow prepare]; live(20); sPlayFails = YES; from = sNow; takes = ends(); live(10);
+    CHECK(takes && !sPlayed && sUnpicked == 1 && !sNothing && !sShow.starts && [sSong isEqualToString:@"auto"] && sOut > kSong * 0.99f, "a start that comes to nothing leaves autoplay playing, and loud");
+    fresh(); CHECK(!ends() && !sPlayed, "and without -prepare nothing is taken over");
+    fresh(); [sShow start:NO]; live(20); [sShow end:YES]; live(2); skips(4, 12); skip(); live(5);
+    int played = sPlayed;
+    sContext = @"album"; sPaused = NO; plays(@"album", 50); [sShow prepare]; live(20); ends(); live(5);
+    CHECK(sPlayed == played + 1, "after a session that the listener ended, an album of theirs can be gone on from");
+}
+
 int DJTalkChecks(void) {
     checkTalks();
     printf("The same with an output that flags its silence:\n");
     sFlagged = YES;
     checkTalks();
     checkShow();
+    checkEnds();
     checkLeads();
+    checkScreen();
     checkBack();
     checkSearch();
+    checkStuck();
     checkLate();
+    checkAfter();
     return sFailed;
 }

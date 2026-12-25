@@ -40,6 +40,7 @@
 #import "Redesigned/Kit/SGRKit.h"
 #import "Shared/AnimatedArtwork/AnimatedArtwork.h"
 #import "Shared/Player/PlayerState.h"
+#import "Shared/Player/PlayerVoice.h"
 #import "Shared/Player/SGLastTrack.h"
 #import "Shared/Player/SGVideoSurface.h"
 #import "Shared/Player/SpeedPitch.h"
@@ -226,7 +227,7 @@ static UIBlurEffect *blurEffect(void) {
         [center addObserver:self selector:@selector(updateMotionSoon) name:name object:nil];
     }
     [center addObserver:self selector:@selector(updateDim) name:UIAccessibilityDarkerSystemColorsStatusDidChangeNotification object:nil];
-    [center addObserver:self selector:@selector(updateDim) name:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil];
+    [center addObserver:self selector:@selector(reduceTransparencyChanged) name:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil];
     SGRObservePlayerTransition(self, ^(id owner) { [owner updateMotion]; }, ^(id owner) { [owner updateMotion]; });
     [center addObserver:self selector:@selector(updateMotion) name:SGRCoveringWindowDidChangeNotification object:nil];
     SGAddPlayerStateObserver(self);
@@ -362,6 +363,13 @@ static UIBlurEffect *blurEffect(void) {
     }, ^(BOOL finished) { done(); });
 }
 
+// Lyrics that opened with it on have the full dim and no blur, which has to come as it goes off.
+- (void)reduceTransparencyChanged {
+    if (!_lyricsUp) return;
+    _lyricsUp = NO;
+    [self setBlurred:YES animated:NO];
+}
+
 // The lyrics' blur, and their share of the dim, which a layer's own animation carries over the same fade. The
 // filter is on the clip only while the lyrics are up, so a closed lyrics page costs no blur pass a frame.
 - (void)setBlurred:(BOOL)blurred animated:(BOOL)animated {
@@ -457,7 +465,8 @@ static UIImage *sg_motionPoster;
 static BOOL sg_covering;
 // The list the mask went on, so it comes off even while the player is closed and the list cannot be found,
 // and the mask, told from any other.
-static __weak CALayer *sg_maskedCovers, *sg_coverMask;
+static __weak CALayer *sg_maskedCovers;
+static __weak CALayer *sg_coverMask;
 
 // The clip from the top of the field, as wide as it is, its foot down to the bottom of the field's bleed.
 static void layOut(void) {
@@ -737,7 +746,7 @@ static BOOL beginTrack(NSString *track) {
     sg_track = track;
     sg_begun++;
     // Read on every track, since the ⋯ menu switches it.
-    BOOL wanted = SGRPlayerBackground() == SGRPlayerBackgroundAnimated && !videoShowing() && motionAllowed();
+    BOOL wanted = SGRPlayerBackground() == SGRPlayerBackgroundAnimated && !videoShowing() && !SGPlayerVoice() && motionAllowed();
     if (wanted && [track isEqualToString:sg_shown]) return YES;
     if (!wanted || !seen(sg_motion)) {
         clear(YES);
@@ -835,5 +844,8 @@ void SGPlayerMenuSetAnimatedArtwork(BOOL on) {
         if (file) show(uri, file);
         else clear(YES);
     }];
+    // The DJ speaks before the song: its clip waits.
+    [NSNotificationCenter.defaultCenter addObserverForName:SGPlayerVoiceDidChangeNotification object:nil queue:nil
+                                                usingBlock:^(NSNotification *note) { [sg_follower restart]; }];
     %init(SGRVideoSurfaces);
 }

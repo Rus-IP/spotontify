@@ -6,6 +6,7 @@
 // SGTTML.m reads the TTML that Apple Music's own lyrics are written in, which is what BiniLyrics,
 // Unison and AMLL serve. It is the only shape carrying a second voice and the (oh, aye) sung under a line; every other source times lines, or the words inside them, and nothing more.
 #import <UIKit/UIKit.h>
+#import "Core/SGLog.h"
 #import "Shared/Lyrics/Lyrics.h"
 
 // The sources in the order they are asked, as their keys. Unset means the order below, so a source
@@ -75,7 +76,13 @@
 @property (nonatomic, copy) NSString *trackID;   // Spotify's base62 id
 @property (nonatomic, copy) NSString *title, *artist, *album;
 @property (nonatomic) NSInteger seconds;
+@property (nonatomic) BOOL video;   // a music video
 @end
+
+// The song a query is for as the log may name it.
+static inline NSString *SGLyricsLogName(SGLyricsQuery *query) {
+    return SGLogName(query.trackID, [NSString stringWithFormat:@"%@ by %@", query.title, query.artist]);
+}
 
 // The lines as Spotify's own page takes them, ♪ over a break and an empty line at the end.
 void SGLyricsPageLines(NSArray<SGKaraokeLine *> *lines, NSArray<NSNumber *> **starts, NSArray<NSString *> **texts);
@@ -96,6 +103,8 @@ typedef void (^SGLyricsAsk)(SGLyricsQuery *query, void (^done)(SGLyricsResult *r
 // Where its requests go, so a lost one is counted as its own (SGLyricsNoteReply).
 @property (nonatomic, copy) NSArray<NSString *> *domains;
 @property (nonatomic, copy) SGLyricsAsk ask;
+// Asks for another copy of the song it holds, one without censored words; nil for a source with one copy a song.
+@property (nonatomic, copy) SGLyricsAsk askCopies;
 @end
 
 // Every source there is, in the order a fresh install asks them.
@@ -221,6 +230,7 @@ SGLyricsResult *SGMusixmatchRichsyncResult(id body);
 extern SGLyricsAsk SGUnisonAsk;
 extern SGLyricsAsk SGNetEaseAsk;
 extern SGLyricsAsk SGLrcLibAsk;
+extern SGLyricsAsk SGLrcLibCopiesAsk;
 extern SGLyricsAsk SGSpicyLyricsAsk;
 extern SGLyricsAsk SGQQMusicAsk;
 extern SGLyricsAsk SGKuGouAsk;
@@ -243,10 +253,13 @@ SGLyricsResult *SGLyricsLRCResult(NSString *lrc);
 NSArray<SGKaraokeLine *> *SGLyricsfileLines(NSString *yaml);
 // Untimed rows as a result: every start 0, a ♪ for each empty row.
 SGLyricsResult *SGLyricsPlainResult(NSArray<NSString *> *rows);
-// LyricsWordMatch.m: words a source stars out (f**k, ****), taken from the same place in another source's lyrics.
+// LyricsWordMatch.m: words a source stars or dashes out (f**k, ****, –ed), taken from the same place in another source's lyrics.
 // How many such words the texts have. The lines, and Spotify's page text with its starts, with the words `from` has
 // for them: copies in a new array, everything but the starred letters as it was; nil when it has none. Any thread.
 NSUInteger SGLyricsMaskedWords(NSArray<NSString *> *texts);
+// Raise this by one whenever LyricsWordMatch.m learns to find or fill a form it did not (2: dashes). Nothing else is needed:
+// a saved song that was asked about under a lower number, or under none, is asked about once more when it next plays.
+static const NSInteger SGLyricsMatcherForms = 2;
 NSArray<SGKaraokeLine *> *SGLyricsFilledLines(NSArray<SGKaraokeLine *> *lines, NSArray<SGKaraokeLine *> *from);
 NSArray<NSString *> *SGLyricsFilledTexts(NSArray<NSString *> *texts, NSArray<NSNumber *> *starts, NSArray<SGKaraokeLine *> *from);
 // LyricsWords.m. Looks for the starred words of `result`, the track's kept answer, in the other sources, and puts
@@ -342,7 +355,8 @@ void SGLyricsNoteOrderChoice(NSString *trackID, SGLyricsResult *lyrics);
 void SGLyricsDropChoice(NSString *trackID, NSString *key);
 // A walk read the pick from disk.
 void SGLyricsTakeChoice(NSString *trackID, NSString *key);
-// The pick goes for good, on disk too, with nothing asked or shown; and every pick back to Automatic, as saved lyrics are deleted.
+// The pick goes for good, on disk too, with nothing asked or shown; and every pick, and the lyrics kept in memory with
+// them, asked for again as they come up (SGLyricsAskEverythingAgain), as saved lyrics are deleted.
 void SGLyricsForgetChoice(NSString *trackID);
 void SGLyricsForgetChoices(void);
 extern NSNotificationName const SGLyricsSourceChosenNotification;
@@ -371,6 +385,8 @@ void SGLyricsFetchAgain(NSString *trackID);
 // the user picked, and the song playing is asked for again. Main queue.
 void SGLyricsWordTimingChanged(void);
 void SGLyricsTranslationLanguageChanged(void);
+// The same as the sources' order changes, with the songs no source had lyrics for too.
+void SGLyricsAskEverythingAgain(void);
 void SGMusixmatchForget(NSString *trackID);
 void SGSpicyLyricsForget(NSString *trackID);   // nil forgets every track's
 

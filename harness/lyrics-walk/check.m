@@ -53,6 +53,7 @@ UIViewController *SGSourcesPageMake(NSString *title, NSString *note, NSArray<SGS
 static NSMutableDictionary<NSString *, id> *sg_shown;
 static NSMutableArray<NSString *> *sg_askedAgain;
 void SGKaraokeKeepLines(NSString *track, NSArray<SGKaraokeLine *> *lines) { sg_shown[track] = lines ?: NSNull.null; }
+NSString *SGKaraokeLinesTrack(NSString *track) { return track; }
 NSArray<SGKaraokeLine *> *SGKaraokeLinesForTrack(NSString *track) {
     id lines = sg_shown[track];
     return lines == NSNull.null ? nil : lines;
@@ -109,6 +110,7 @@ ASK(SGMusixmatchAsk, @"musixmatch")
 ASK(SGUnisonAsk, @"unison")
 ASK(SGNetEaseAsk, @"netease")
 ASK(SGLrcLibAsk, @"lrclib")
+ASK(SGLrcLibCopiesAsk, @"lrclib copies")
 ASK(SGSpicyLyricsAsk, @"spicylyrics")
 ASK(SGQQMusicAsk, @"qqmusic")
 ASK(SGKuGouAsk, @"kugou")
@@ -690,6 +692,78 @@ int main(int argc, char **argv) {
         sg_answers[@"binilyrics"] = clear;
         play(@"w3");
         CHECK([sg_asked isEqualToArray:@[@"binilyrics:w3"]]);
+
+        // Dashes that pause ask nothing; one that stands for a word asks as a star does.
+        sources();
+        sg_answers[@"binilyrics"] = saying(@"BiniLyrics", YES, @[@"I keep the – green lamp", @"Walk– along the wall -"]);
+        play(@"d1");
+        CHECK([sg_asked isEqualToArray:@[@"binilyrics:d1"]]);
+        sources();
+        sg_answers[@"binilyrics"] = saying(@"BiniLyrics", YES, @[@"I keep the –, lamp", @"Walk along the wall"]);
+        play(@"d2");
+        CHECK([shownText(sg_shown[@"d2"]) isEqualToString:@"I keep the green, lamp/Walk along the wall"]);
+        CHECK([sg_asked isEqualToArray:(@[@"binilyrics:d2", @"musixmatch:d2", @"netease:d2"])]);
+        // LRCLIB the only source: another of its own copies has the word. Saved before dashes were looked at (the file
+        // has no date to ask again after), the song is filled when it next plays, its lyrics not fetched again.
+        order(@[@"lrclib"], NO);
+        sources();
+        sg_answers[@"lrclib"] = saying(@"LRCLIB", YES, @[@"I keep the –, lamp", @"Walk along the wall"]);
+        sg_answers[@"lrclib copies"] = clear;
+        play(@"d3");
+        drain();
+        CHECK(![NSDictionary dictionaryWithContentsOfURL:[saved URLByAppendingPathComponent:@"d3.plist"]][@"starsAskAgain"]);
+        sources();
+        order(@[@"lrclib"], YES);
+        play(@"d3");
+        CHECK([shownText(sg_shown[@"d3"]) isEqualToString:@"I keep the green, lamp/Walk along the wall"] && [sg_asked isEqualToArray:@[@"lrclib copies:d3"]]);
+        drain();
+        sources();
+        CHECK([play(@"d3") isEqualToString:@"I keep the green, lamp/Walk along the wall"] && !sg_asked.count);
+        sg_answers[@"lrclib copies"] = nil;
+        order(keys, YES);
+
+        // A date to ask again after from a build whose matcher knew fewer forms (no number beside it, or a lower one) does
+        // not hold a saved song back: the order's answer or a pick, past its time or not. It is asked about once.
+        for (int kind = 0; kind < 8; kind++) {
+            BOOL pick = kind & 1, expired = kind & 2, numbered = kind & 4;
+            NSString *track = [NSString stringWithFormat:@"o%d", kind], *dashes = @"I keep the –, lamp/Walk along the wall";
+            order(@[@"lrclib"], NO);
+            sources();
+            sg_answers[@"lrclib"] = saying(@"LRCLIB", YES, [dashes componentsSeparatedByString:@"/"]);
+            if (pick) {
+                offers(track);
+                SGLyricsChooseSource(track, @"lrclib");
+            } else play(track);
+            drain();
+            NSURL *url = [pick ? [saved URLByAppendingPathComponent:@"Picked"] : saved URLByAppendingPathComponent:[track stringByAppendingString:@".plist"]];
+            NSMutableDictionary *before = [[NSDictionary dictionaryWithContentsOfURL:url] mutableCopy];
+            before[@"starsAskAgain"] = [NSDate dateWithTimeIntervalSinceNow:20 * 24 * 3600];
+            if (numbered) before[@"starsMatcher"] = @(SGLyricsMatcherForms - 1);
+            CHECK([before writeToURL:url error:nil]);
+            sources();
+            if (expired) CHECK([url setResourceValue:[NSDate dateWithTimeIntervalSinceNow:-31 * 24 * 3600.0] forKey:NSURLContentModificationDateKey error:nil]);
+            sg_answers[@"lrclib"] = failing();
+            order(@[@"lrclib"], YES);
+            CHECK([play(track) isEqualToString:dashes]);   // the saved lyrics, not thrown away
+            NSString *copies = [@"lrclib copies:" stringByAppendingString:track];
+            CHECK([sg_asked.lastObject isEqualToString:copies] && sg_asked.count == (expired ? 2 : 1) && [shownText(sg_shown[track]) isEqualToString:dashes]);
+            drain();
+            CHECK([[NSDictionary dictionaryWithContentsOfURL:url][@"starsMatcher"] isEqual:@(SGLyricsMatcherForms)]);
+            walkOthers(YES);
+            sources();
+            sg_answers[@"lrclib copies"] = clear;
+            play(track);
+            CHECK(![sg_asked containsObject:copies] && (!pick || fetch(track).picked));
+            // With a word to be had, the first of those plays fills it.
+            drain();
+            CHECK([before writeToURL:url error:nil]);
+            walkOthers(NO);
+            [sg_asked removeAllObjects];
+            play(track);
+            CHECK([sg_asked isEqualToArray:@[copies]] && [shownText(sg_shown[track]) isEqualToString:@"I keep the green, lamp/Walk along the wall"]);
+            sg_answers[@"lrclib copies"] = nil;
+        }
+        order(keys, YES);
 
         // No source has the word: every one is asked once, and none on the next play, after a relaunch too.
         sources();
@@ -1309,6 +1383,22 @@ int main(int argc, char **argv) {
         SGLyricsWordTimingChanged();
         CHECK([sg_askedAgain isEqualToArray:@[@"w1"]] && !SGLyricsKeptAnswer(@"w1") && SGLyricsKeptAnswer(@"w2") == pickedBefore);
         [NSNotificationCenter.defaultCenter removeObserver:teller];
+
+        // The sources in another order: what the old one gave goes, a "no lyrics" too, but not the user's pick, and the song
+        // playing is asked for again. The same order set again changes nothing.
+        play(@"w1");
+        CHECK(SGLyricsKeptAnswer(@"w3") == NSNull.null && SGLyricsKeptAnswer(@"w1"));
+        [NSUserDefaults.standardUserDefaults setVolatileDomain:@{} forName:NSArgumentDomain];
+        [NSUserDefaults.standardUserDefaults setObject:@[@"musixmatch", @"lrclib"] forKey:SGKeyLyricsProviders];
+        [sg_askedAgain removeAllObjects];
+        SGLyricsSetOrder(@[@"musixmatch", @"lrclib"]);
+        CHECK(!sg_askedAgain.count && SGLyricsKeptAnswer(@"w3") == NSNull.null && SGLyricsKeptAnswer(@"w1"));
+        SGLyricsSetOrder(@[@"unison", @"musixmatch", @"lrclib"]);
+        CHECK([sg_askedAgain isEqualToArray:@[@"w1"]] && !SGLyricsKeptAnswer(@"w1") && !SGLyricsKeptAnswer(@"w3") && SGLyricsKeptAnswer(@"w2") == pickedBefore);
+        sg_answers[@"unison"] = saying(@"Unison", YES, @[@"c"]);
+        CHECK([fetch(@"w3").provider isEqualToString:@"Unison"]);
+        sg_answers[@"unison"] = nil;
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:SGKeyLyricsProviders];
         sg_playing = nil;
 
         // A pick is on disk with its lyrics. After a relaunch, which here is the pick let go in memory and the walk's
@@ -1507,9 +1597,13 @@ int main(int argc, char **argv) {
         SGLyricsFetchAgain(@"p5");
         readIn(@"p5", @"de");
         CHECK(!byLine);
-        // Every pick goes back to Automatic when the saved lyrics are deleted.
+        // Every pick goes back to Automatic when the saved lyrics are deleted, and nothing in memory stands in for the files.
+        sg_answers[@"musixmatch"] = lines(YES);
+        play(@"p1");
+        CHECK(SGLyricsKeptAnswer(@"p1"));
         SGLyricsCacheDelete(nil);
         SGLyricsForgetChoices();
+        CHECK(!SGLyricsKeptAnswer(@"p1") && !SGLyricsKeptAnswer(@"p5") && !sg_shown.count);
         CHECK(!SGLyricsChosenSource(@"p5") && !SGLyricsChosenSource(@"p9") && !onDisk(@"p5"));
 
         // The 500 read last stay: of 501 saved one after another, the first goes unless it was read since.

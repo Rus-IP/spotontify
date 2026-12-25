@@ -57,6 +57,7 @@ static NSString *text(NSArray<SGKaraokeLine *> *lines) {
     return [texts componentsJoinedByString:@"/"];
 }
 void SGKaraokeKeepLines(NSString *track, NSArray<SGKaraokeLine *> *lines) { sg_view = text(lines); }
+NSString *SGKaraokeLinesTrack(NSString *track) { return track; }
 NSArray<SGKaraokeLine *> *SGKaraokeLinesForTrack(NSString *track) { return nil; }
 void SGKaraokeTakeWords(NSString *track, NSArray<SGKaraokeLine *> *from, NSArray<SGKaraokeLine *> *to) { sg_view = text(to); }
 void SGKaraokeAskSpotifyForTiming(NSString *track) {}
@@ -83,7 +84,7 @@ static SGLyricsResult *result(NSString *said) {
     return result;
 }
 #define NONE(name) SGLyricsAsk name = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *result)) { done(nil); };
-NONE(SGAMLLAsk) NONE(SGMusixmatchAsk) NONE(SGUnisonAsk) NONE(SGLrcLibAsk) NONE(SGSpicyLyricsAsk) NONE(SGQQMusicAsk)
+NONE(SGAMLLAsk) NONE(SGMusixmatchAsk) NONE(SGUnisonAsk) NONE(SGLrcLibAsk) NONE(SGLrcLibCopiesAsk) NONE(SGSpicyLyricsAsk) NONE(SGQQMusicAsk)
 NONE(SGKuGouAsk) NONE(SGPetitLyricsAsk) NONE(SGImportedLRCAsk) NONE(SGGeniusAsk)
 SGLyricsAsk SGBiniLyricsAsk = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *result)) {
     SGLyricsResult *said = result(sg_starred ? kStars : kFull);
@@ -362,6 +363,14 @@ int main(void) {
         serve(service, task(@"a8"), 200);
         turn(0.2);
         CHECK(service.ended && [service.page isEqualToString:kStars] && !sg_asks);
+
+        // The DJ in a song's place (PlayerVoice.h) has the song's address, and says nothing of the song's lyrics.
+        SPTPlayerTrack *song = [SPTPlayerTrack new];
+        [song setValue:[NSURL URLWithString:@"spotify:track:0VjIjW4GlUZAMYd2vXMi3c"] forKey:@"URI"];
+        [song setValue:@{@"is_narration": @"true", @"title": @"DJ"} forKey:@"metadata"];
+        CHECK([song.metadata[@"title"] isEqualToString:@"DJ"] && SGLyricsSpotifyHas(@"0VjIjW4GlUZAMYd2vXMi3c") == -1);
+        [song setValue:@{@"title": @"a song"} forKey:@"metadata"];
+        CHECK(song.metadata && SGLyricsSpotifyHas(@"0VjIjW4GlUZAMYd2vXMi3c") == 0);
 
         printf("lyrics-reply: all checks passed\n");
     }

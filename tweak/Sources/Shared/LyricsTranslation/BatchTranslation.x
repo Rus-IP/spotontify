@@ -209,44 +209,31 @@ static void fetchSpotifyColorLyrics(NSString *trackID, void (^completion)(NSArra
     });
 }
 
+// The lines go to nobody but the batch: kept for the player (SGKaraokeKeepLines), each song of a playlist would have
+// Musixmatch asked for its translations as well, one to six requests, and push the lines of songs played out.
 static void fetchLyricsForTrack(NSString *trackID, void (^completion)(NSArray<SGKaraokeLine *> *lines, BOOL failed)) {
     NSArray *cached = SGKaraokeLinesForTrack(trackID);
     if (cached.count) {
         completion(cached, NO);
         return;
     }
-    if (SGLyricsEnabled()) {
-        SGLyricsFetchFilled(trackID, ^(SGLyricsResult *result) {
-            NSArray<SGKaraokeLine *> *providerLines = result.karaokeLines;
-            // The sources keep "no lyrics" only when each of them was asked and answered.
-            BOOL sourcesFailed = !result && !SGLyricsKeptAnswer(trackID);
-            if (providerLines.count && SGKaraokeLinesTiming(providerLines) != SGKaraokeTimingNone) {
-                SGKaraokeKeepLines(trackID, providerLines);
-                if (result.provider) SGLyricsSetCredit(trackID, result.provider);
-                completion(providerLines, NO);
-                return;
-            }
-            fetchSpotifyColorLyrics(trackID, ^(NSArray<SGKaraokeLine *> *spotifyLines, BOOL failed) {
-                if (spotifyLines.count && SGKaraokeLinesTiming(spotifyLines) != SGKaraokeTimingNone) {
-                    SGKaraokeKeepLines(trackID, spotifyLines);
-                    completion(spotifyLines, NO);
-                } else if (providerLines.count) {
-                    SGKaraokeKeepLines(trackID, providerLines);
-                    if (result.provider) SGLyricsSetCredit(trackID, result.provider);
-                    completion(providerLines, NO);
-                } else if (spotifyLines.count) {
-                    SGKaraokeKeepLines(trackID, spotifyLines);
-                    completion(spotifyLines, NO);
-                } else {
-                    completion(nil, failed || sourcesFailed);
-                }
-            });
-        });
+    if (!SGLyricsEnabled()) {
+        fetchSpotifyColorLyrics(trackID, completion);
         return;
     }
-    fetchSpotifyColorLyrics(trackID, ^(NSArray<SGKaraokeLine *> *spotifyLines, BOOL failed) {
-        if (spotifyLines.count) SGKaraokeKeepLines(trackID, spotifyLines);
-        completion(spotifyLines, failed);
+    SGLyricsFetchFilled(trackID, ^(SGLyricsResult *result) {
+        NSArray<SGKaraokeLine *> *providerLines = result.karaokeLines;
+        // The sources keep "no lyrics" only when each of them was asked and answered.
+        BOOL sourcesFailed = !result && !SGLyricsKeptAnswer(trackID);
+        if (providerLines.count && SGKaraokeLinesTiming(providerLines) != SGKaraokeTimingNone) {
+            completion(providerLines, NO);
+            return;
+        }
+        fetchSpotifyColorLyrics(trackID, ^(NSArray<SGKaraokeLine *> *spotifyLines, BOOL failed) {
+            BOOL timed = spotifyLines.count && SGKaraokeLinesTiming(spotifyLines) != SGKaraokeTimingNone;
+            NSArray<SGKaraokeLine *> *lines = timed || !providerLines.count ? spotifyLines : providerLines;
+            completion(lines.count ? lines : nil, !lines.count && (failed || sourcesFailed));
+        });
     });
 }
 
@@ -430,26 +417,38 @@ void SGBatchTranslateURI(NSString *uri, SGBatchTranslationEngine engine, UIWindo
                 return;
             }
             NSUInteger total = candidates.count;
-            __block NSUInteger completed = 0, partly = 0;
+            __block NSUInteger completed = 0, partly = 0, unsaved = 0;
             // `stopped`: why the run ended before its last song; `why`: what the last song not translated said.
-            void (^ended)(NSString *, NSString *) = ^(NSString *stopped, NSString *why) {
+            void (^ended)(NSString *, NSString *) = ^(NSString *stopped, NSString *why) { SGLyricsWhenTranslationsSaved(^{
                 sg_translating = NO;
+                NSString *reason = stopped ?: why ?: unsaved ? @"Could not save the translations" : nil;
                 if (!completed) {
                     [SGAlbumQueueNotice hideTitled:[NSString stringWithFormat:@"Translating %@", entityName]];
-                    showBatchErrorAlert(stopped ?: why ?: @"Could not translate songs");
+                    showBatchErrorAlert(reason ?: @"Could not translate songs");
                     return;
                 }
-                NSString *missed = missedText(total - completed, stopped ?: why, partly, unloaded, cut);
+                NSString *missed = missedText(total - completed, reason, partly, unloaded, cut);
                 NSString *title = completed == total && !unloaded && !cut ? [NSString stringWithFormat:@"%@ Translated", entityName]
                     : [NSString stringWithFormat:@"Translated %lu of %lu", (unsigned long)completed, (unsigned long)(total + unloaded)];
                 NSString *saved = completed == 1 ? @"1 song saved" : [NSString stringWithFormat:@"%lu songs saved", (unsigned long)completed];
                 [SGAlbumQueueNotice showIn:window title:title detail:missed ?: saved symbol:missed ? @"exclamationmark.circle" : @"checkmark.circle" persistent:NO];
-                SGLyricsTranslationsSaved();
+                [NSNotificationCenter.defaultCenter postNotificationName:SGLyricsTranslationsDidChangeNotification object:nil];
+            }); };
+            // Counted as it is asked for, and taken back if it does not reach the disk.
+            BOOL (^save)(SGBatchCandidateSong *, SGTranslationSource *, BOOL) = ^BOOL(SGBatchCandidateSong *song, SGTranslationSource *source, BOOL part) {
+                if (!SGLyricsSaveTranslation(song.trackID, targetLang, song.lines, source, ^(BOOL written) {
+                    if (written) return;
+                    completed--;
+                    if (part) partly--;
+                    unsaved++;
+                })) return NO;
+                completed++;
+                if (part) partly++;
+                return YES;
             };
 
             if (engine == SGBatchTranslationEngineAI) {
-                NSUInteger batchSize = SGLyricsBatchSize();
-                if (batchSize == 0) batchSize = total;
+                NSUInteger batchSize = MIN(SGLyricsBatchRequestSize(), total);
 
                 NSMutableArray<NSArray<SGBatchCandidateSong *> *> *chunks = [NSMutableArray array];
                 for (NSUInteger i = 0; i < total; i += batchSize) {
@@ -472,9 +471,8 @@ void SGBatchTranslateURI(NSString *uri, SGBatchTranslationEngine engine, UIWindo
                             line.translationMade = YES;
                         }
                     }
-                    SGLyricsSaveTranslation(song.trackID, targetLang, song.lines, source);
                     [savedTrackIDs addObject:song.trackID];
-                    completed++;
+                    save(song, source, NO);
                 };
 
                 __block NSString *lastError = nil;
@@ -538,9 +536,10 @@ void SGBatchTranslateURI(NSString *uri, SGBatchTranslationEngine engine, UIWindo
                             }
                         }
                         if (error) lastError = error;
-                        // Some songs missing ends nothing. A batch with none at all can be its own songs' fault (a filter, a length
+                        // A key turned down or no connection ends the run, also with some of the batch's songs done. Some songs
+                        // missing ends nothing. A batch with none at all can be its own songs' fault (a filter, a length
                         // limit), so the next one is still asked, but not a third: each is paid for.
-                        if (!results.count && (everyBatch || lastEmpty)) {
+                        if (everyBatch || (!results.count && lastEmpty)) {
                             ended(error ?: @"Could not read reply", nil);
                             processChunk = nil;
                             return;
@@ -574,9 +573,8 @@ void SGBatchTranslateURI(NSString *uri, SGBatchTranslationEngine engine, UIWindo
                                     song.lines[lIdx].translationMade = YES;
                                 }
                             }
-                            SGLyricsSaveTranslation(song.trackID, targetLang, song.lines, [SGTranslationSource by:by model:nil made:nil]);
-                            completed++;
-                            if (err.length) partly++;
+                            // Every line can come back empty, with a note that says so.
+                            if (!save(song, [SGTranslationSource by:by model:nil made:nil], err.length > 0) && err.length) lastError = err;
                         } else if (err.length) {
                             lastError = err;
                             if ([err hasPrefix:@"Download "] ||
@@ -627,7 +625,7 @@ void SGBatchTranslateURI(NSString *uri, SGBatchTranslationEngine engine, UIWindo
     _icon.tintColor = [UIColor colorWithWhite:1 alpha:0.65];
     _icon.contentMode = UIViewContentModeScaleAspectFit;
 
-    _chevron = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right"]];
+    _chevron = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.forward"]];
     _chevron.tintColor = [UIColor colorWithWhite:1 alpha:0.35];
     _chevron.contentMode = UIViewContentModeScaleAspectFit;
 
@@ -646,6 +644,12 @@ void SGBatchTranslateURI(NSString *uri, SGBatchTranslationEngine engine, UIWindo
     _icon.frame = CGRectMake(16, (h - 24) / 2, 24, 24);
     _chevron.frame = CGRectMake(MAX(0, w - 32), (h - 16) / 2, 16, 16);
     _title.frame = CGRectMake(56, 0, MAX(0, w - 96), h);
+    if (self.effectiveUserInterfaceLayoutDirection != UIUserInterfaceLayoutDirectionRightToLeft) return;
+    for (UIView *view in @[_icon, _chevron, _title]) {
+        CGRect frame = view.frame;
+        frame.origin.x = w - CGRectGetMaxX(frame);
+        view.frame = frame;
+    }
 }
 
 - (void)setHighlighted:(BOOL)highlighted {

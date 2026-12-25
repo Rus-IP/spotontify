@@ -1,17 +1,35 @@
+#import <CoreText/CoreText.h>
 #import "SGMarquee.h"
 
-// Points a second the text moves at, the rest at each end, and the fade over the edge it runs past.
-static const CGFloat kSpeed = 30, kFade = 16;
-static const CFTimeInterval kRest = 2;
-// How long the start's fade takes to come as the text leaves and to go as it returns: under half of the shortest glide.
+// Points a second the text moves at, the fade over an edge it runs past, the room between its end and the copy that
+// follows it, and the rest at its start before each turn.
+static const CGFloat kSpeed = 30, kFade = 16, kGap = 40;
+static const CFTimeInterval kRest = 3;
+// How long the start's fade takes to come as the text leaves and to go as it returns: under half of the shortest turn.
 static const CFTimeInterval kStartFade = 0.25;
 static NSString *const kScroll = @"sg.marquee";
 
+// Whether the text reads right to left, by its own letters as the label lays it out and not by the phone's language. A mark
+// put before it takes the line's direction, where a number would stay left to right.
+static BOOL readsRightToLeft(NSString *text) {
+    CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)
+        [[NSAttributedString alloc] initWithString:[@"!" stringByAppendingString:text ?: @""]]);
+    BOOL reversed = NO;
+    for (id run in (__bridge NSArray *)CTLineGetGlyphRuns(line)) {
+        if (CTRunGetStringRange((__bridge CTRunRef)run).location == 0) reversed = CTRunGetStatus((__bridge CTRunRef)run) & kCTRunStatusRightToLeft;
+    }
+    CFRelease(line);
+    return reversed;
+}
+
 @implementation SGMarqueeLabel {
-    UILabel *_label;
+    UIView *_strip;           // what moves: the text, and the copy that follows it
+    UILabel *_label, *_copy;
     CAGradientLayer *_fade;
     CGFloat _scrolled;        // how far the running animation travels, 0 while still
     CGFloat _measuredWidth;   // cached label width, -1 when text or font changed
+    BOOL _rightToLeft;        // read along with it
+    NSAttributedString *_given;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -19,8 +37,12 @@ static NSString *const kScroll = @"sg.marquee";
     self.clipsToBounds = YES;
     self.isAccessibilityElement = YES;
     self.accessibilityTraits = UIAccessibilityTraitStaticText;
+    _strip = [UIView new];
     _label = [UILabel new];
-    [self addSubview:_label];
+    _copy = [UILabel new];
+    [_strip addSubview:_label];
+    [_strip addSubview:_copy];
+    [self addSubview:_strip];
     _fade = [CAGradientLayer layer];
     id opaque = (id)UIColor.blackColor.CGColor, clear = (id)UIColor.clearColor.CGColor;
     _fade.colors = @[clear, opaque, opaque, clear];
@@ -29,6 +51,9 @@ static NSString *const kScroll = @"sg.marquee";
     _measuredWidth = -1;
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(setNeedsLayout)
                                                name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
+    // The app going to the background drops layer animations; a layout pass starts them again.
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(setNeedsLayout)
+                                               name:UIApplicationWillEnterForegroundNotification object:nil];
     return self;
 }
 
@@ -37,27 +62,43 @@ static NSString *const kScroll = @"sg.marquee";
 }
 
 - (NSString *)text { return _label.text; }
+- (NSAttributedString *)attributedText { return _label.attributedText; }
 - (UIFont *)font { return _label.font; }
 - (UIColor *)textColor { return _label.textColor; }
 
-- (void)setText:(NSString *)text {
-    if ([text isEqualToString:_label.text]) return;
-    _label.text = text;
-    self.accessibilityLabel = text;
-    _measuredWidth = -1;
-    _scrolled = -1;   // starts over from its start
-    [self setNeedsLayout];
-}
-
-- (void)setFont:(UIFont *)font {
-    _label.font = font;
+// Measures again, and starts over from its start.
+- (void)startOver {
     _measuredWidth = -1;
     _scrolled = -1;
     [self setNeedsLayout];
 }
 
+- (void)setText:(NSString *)text {
+    if ([text isEqualToString:_label.text]) return;
+    _label.text = _copy.text = text;
+    self.accessibilityLabel = text;
+    [self startOver];
+}
+
+- (void)setAttributedText:(NSAttributedString *)text {
+    if ([text isEqualToAttributedString:_given]) return;
+    _given = [text copy];
+    // A new color alone, or the same text written again, leaves a scroll where it is.
+    BOOL same = [text.string isEqualToString:_label.text]
+        && [[text attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL] isEqual:_label.font];
+    _label.attributedText = _copy.attributedText = text;
+    self.accessibilityLabel = text.string;
+    if (same) [self setNeedsLayout];
+    else [self startOver];
+}
+
+- (void)setFont:(UIFont *)font {
+    _label.font = _copy.font = font;
+    [self startOver];
+}
+
 - (void)setTextColor:(UIColor *)textColor {
-    _label.textColor = textColor;
+    _label.textColor = _copy.textColor = textColor;
 }
 
 - (void)didMoveToWindow {
@@ -71,7 +112,8 @@ static NSString *const kScroll = @"sg.marquee";
     _scrolled = -1;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    [_label.layer removeAnimationForKey:kScroll];
+    [_strip.layer removeAnimationForKey:kScroll];
+    [_fade removeAnimationForKey:kScroll];
     [CATransaction commit];
     [self setNeedsLayout];
 }
@@ -81,19 +123,34 @@ static NSString *const kScroll = @"sg.marquee";
     CGSize size = self.bounds.size;
     if (size.width <= 0 || size.height <= 0) {
         _scrolled = 0;
-        [_label.layer removeAnimationForKey:kScroll];
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [_strip.layer removeAnimationForKey:kScroll];
+        [_fade removeAnimationForKey:kScroll];
+        [CATransaction commit];
         return;
     }
-    if (_measuredWidth < 0) _measuredWidth = ceil([_label sizeThatFits:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)].width);
+    if (_measuredWidth < 0) {
+        _measuredWidth = ceil([_label sizeThatFits:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)].width);
+        _rightToLeft = readsRightToLeft(_label.text);
+    }
     CGFloat textWidth = _measuredWidth;
     CGFloat overflow = textWidth - size.width;
     BOOL scrolls = overflow > 0.5 && !UIAccessibilityIsReduceMotionEnabled() && self.window;
-    CGRect frame = CGRectMake(0, 0, scrolls ? textWidth : size.width, size.height);
-    // Keep the inner label's width change out of enclosing spring/layout animations (e.g. tab bar
+    NSLineBreakMode breaks = scrolls ? NSLineBreakByClipping : NSLineBreakByTruncatingTail;
+    CGFloat width = scrolls ? textWidth : size.width;
+    CGRect frame = CGRectMake(scrolls && _rightToLeft ? size.width - width : 0, 0, width, size.height);
+    CGFloat turn = textWidth + kGap;
+    CGRect after = CGRectOffset(frame, _rightToLeft ? -turn : turn, 0);
+    // Keep inner label/copy/strip frame changes out of enclosing spring/layout animations (e.g. tab bar
     // minimize), so the glyphs never bounce horizontally while the outer view resizes.
     [UIView performWithoutAnimation:^{
-        self->_label.lineBreakMode = scrolls ? NSLineBreakByClipping : NSLineBreakByTruncatingTail;
+        if (self->_label.lineBreakMode != breaks) self->_label.lineBreakMode = self->_copy.lineBreakMode = breaks;
         if (!CGRectEqualToRect(self->_label.frame, frame)) self->_label.frame = frame;
+        if (!CGRectEqualToRect(self->_copy.frame, after)) self->_copy.frame = after;
+        self->_copy.hidden = !scrolls;
+        // Its own bounds are never used: the labels are placed in this view's coordinates.
+        if (!CGRectEqualToRect(self->_strip.frame, self.bounds)) self->_strip.frame = self.bounds;
     }];
 
     // Standalone CALayer properties animate implicitly (0.25s) unless disabled, which wiped the
@@ -111,38 +168,42 @@ static NSString *const kScroll = @"sg.marquee";
     }
     [CATransaction commit];
 
-    CGFloat travel = scrolls ? overflow + kFade : 0;
-    if (_scrolled >= 0 && fabs(travel - _scrolled) <= 0.5 && (!scrolls || [_label.layer animationForKey:kScroll])) return;
+    CGFloat travel = scrolls ? (_rightToLeft ? -turn : turn) : 0;
+    if (_scrolled >= 0 && fabs(travel - _scrolled) <= 0.5 && (!scrolls || [_strip.layer animationForKey:kScroll])) return;
     _scrolled = travel;
-    [_label.layer removeAnimationForKey:kScroll];
+    [_strip.layer removeAnimationForKey:kScroll];
     [_fade removeAnimationForKey:kScroll];
     if (!scrolls) return;
     CGFloat edge = MIN(kFade / size.width, 0.2);
-    // The trailing edge fades, where the text runs on; its start stays crisp at rest.
-    NSArray<NSNumber *> *atStart = @[@0, @0, @(1 - edge), @1], *away = @[@0, @(edge), @(1 - edge), @1];
+    // At rest only the edge the text runs past fades, and its start stays crisp; moving, both do.
+    NSArray<NSNumber *> *away = @[@0, @(edge), @(1 - edge), @1];
+    NSArray<NSNumber *> *atStart = _rightToLeft ? @[@0, @(edge), @1, @1] : @[@0, @0, @(1 - edge), @1];
     _fade.locations = atStart;
-    CFTimeInterval glide = travel / kSpeed, total = 2 * (kRest + glide);
-    CAKeyframeAnimation *scroll = [CAKeyframeAnimation animationWithKeyPath:@"transform.translation.x"];
-    scroll.values = @[@0, @0, @(-travel), @(-travel), @0];
-    scroll.keyTimes = @[@0, @(kRest / total), @((kRest + glide) / total), @((2 * kRest + glide) / total), @1];
-    scroll.timingFunctions = @[
-        [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear],
-        [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut],
-        [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear],
-        [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut],
-    ];
-    // While the text is away from its start it fades out there too, rather than being cut.
+    CFTimeInterval glide = turn / kSpeed;
+    // One way round: the copy arrives where the text began, so the jump back shows nothing.
+    CABasicAnimation *scroll = [CABasicAnimation animationWithKeyPath:@"transform.translation.x"];
+    scroll.fromValue = @0;
+    scroll.toValue = @(-travel);
     CAKeyframeAnimation *start = [CAKeyframeAnimation animationWithKeyPath:@"locations"];
-    start.values = @[atStart, atStart, away, away, atStart];
-    start.keyTimes = @[@0, @(kRest / total), @((kRest + kStartFade) / total), @(1 - kStartFade / total), @1];
-    for (CAKeyframeAnimation *animation in @[scroll, start]) {
-        animation.duration = total;
-        animation.repeatCount = HUGE_VALF;
-        // A text's glide needs no more than the display's base rate.
+    start.values = @[atStart, away, away, atStart];
+    start.keyTimes = @[@0, @(kStartFade / glide), @(1 - kStartFade / glide), @1];
+    // Nothing is drawn during the rest: each turn is an animation of its own that begins after it, and its end asks for
+    // the next one.
+    __weak UIView *weakSelf = self;
+    [CATransaction begin];
+    [CATransaction setCompletionBlock:^{
+        if (UIApplication.sharedApplication.applicationState != UIApplicationStateBackground) [weakSelf setNeedsLayout];
+    }];
+    CFTimeInterval begin = [self.layer convertTime:CACurrentMediaTime() fromLayer:nil] + kRest;
+    for (CAAnimation *animation in @[scroll, start]) {
+        animation.beginTime = begin;
+        animation.duration = glide;
+        // A text's scroll needs no more than the display's base rate.
         if (@available(iOS 15.0, *)) animation.preferredFrameRateRange = CAFrameRateRangeMake(30, 60, 60);
     }
-    [_label.layer addAnimation:scroll forKey:kScroll];
+    [_strip.layer addAnimation:scroll forKey:kScroll];
     [_fade addAnimation:start forKey:kScroll];
+    [CATransaction commit];
 }
 
 @end

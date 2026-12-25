@@ -2,6 +2,8 @@
 #import "Shared/AdBlock/Protobuf.h"
 #import "Shared/VitrineDJ/SGDJMessages.h"
 #import "Shared/VitrineDJ/SGDJLearning.h"
+#import "Shared/VitrineDJ/SGDJMemory.h"
+#import "Shared/VitrineDJ/SGDJRequest.h"
 #import "Shared/VitrineDJ/SGDJOrder.h"
 #import "Core/SGPrefs.h"
 #import "learn.h"
@@ -89,6 +91,11 @@ static void history(void) {
     NSURL *url = [NSURL fileURLWithPath:path];
     [url getResourceValue:&out forKey:NSURLIsExcludedFromBackupKey error:nil];
     CHECK(left.count == SGDJNotesMost && left[0].at == kStart + 50 && [out boolValue], "a long file loses its oldest lines, and is still not backed up");
+    for (int i = 0; i < 1200; i++) [many insertString:note(SGDJNoteHidden, kStart - 1 - i, @"h").line atIndex:0];
+    [many writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    answer(history);
+    left = answer([[SGDJNotebook alloc] initWithPath:path]);
+    CHECK(left.count == SGDJNotesMost + SGDJHiddenMost && left[0].at == kStart - SGDJHiddenMost && tasteOf(left).hidden.count == SGDJHiddenMost, "but not which songs are hidden, up to %d of them", SGDJHiddenMost);
     [history erase];
     CHECK([answer(history) count] == 0, "erased, nothing is left");
     [NSFileManager.defaultManager removeItemAtPath:path.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent error:nil];
@@ -484,6 +491,151 @@ static void singing(void) {
     CHECK(!singsAt(@[@[@30, @90, @120]]), "values that are none of these");
 }
 
+// What was written down of the song "x", as {letter, day, end, kind}.
+static SGDJTaste *found(NSArray<NSArray *> *lines) {
+    NSMutableArray *notes = [NSMutableArray array];
+    for (NSArray *line in lines) {
+        SGDJNote *one = note([line[0] characterAtIndex:0], kStart + [line[1] doubleValue] * 86400, @"a");
+        one.song = @"spotify:track:x";
+        one.end = [line[2] integerValue];
+        one.kind = [line[3] integerValue];
+        [notes addObject:one];
+    }
+    return tasteOf(notes);
+}
+static NSString *dueOn(SGDJTaste *taste) {
+    NSMutableArray *days = [NSMutableArray array];
+    for (int day = 0; day < 200; day++) if ([taste findsDueAt:kStart + day * 86400 + 60].count != [taste findsDueAt:kStart + (day - 1) * 86400 + 60].count) [days addObject:@(day)];
+    return [days componentsJoinedByString:@"-"];
+}
+static void finds(void) {
+    printf("Good finds:\n");
+    NSArray *new = @[@"p", @0, @(SGDJEndFinished), @(SGDJKindNew)], *back = @[@"p", @6, @(SGDJEndFinished), @(SGDJKindFamiliar)], *again = @[@"p", @21, @(SGDJEndFinished), @(SGDJKindFamiliar)];
+    CHECK([dueOn(found(@[new])) isEqualToString:@"5-60"], "a new song that was heard to its end comes back after 5 days, but not after 60: %s", dueOn(found(@[new])).UTF8String);
+    CHECK([dueOn(found(@[new, back])) isEqualToString:@"20-66"], "once more, 14 days after that: %s", dueOn(found(@[new, back])).UTF8String);
+    CHECK(!dueOn(found(@[new, back, again])).length && !found(@[new, back, again]).finds.count, "and no third time");
+    BOOL ends = YES;
+    for (NSArray *line in @[@[@"p", @6, @(SGDJEndSkipped), @(SGDJKindFamiliar)], @[@"p", @6, @(SGDJEndSearched), @(SGDJKindMix)], @[@"l", @1, @0, @-1], @[@"h", @1, @0, @-1], @[@"a", @1, @0, @-1], @[@"o", @1, @0, @-1], @[@"o", @1, @1, @-1], @[@"q", @1, @0, @-1]])
+        ends &= !found(@[new, line]).finds.count && !found(@[new, line, @[@"p", @8, @0, @(SGDJKindNew)]]).finds.count;
+    CHECK(ends, "one skip ends it, and so does a like, a playlist, hiding it, or the listener playing or queueing it, for good");
+    CHECK(found(@[new, @[@"p", @6, @(SGDJEndOther), @(SGDJKindFamiliar)]]).finds.count == 1, "other music in the middle of it does not");
+    BOOL none = YES;
+    for (NSArray *line in @[@[@"p", @0, @(SGDJEndSkipped), @(SGDJKindNew)], @[@"p", @0, @(SGDJEndOther), @(SGDJKindNew)], @[@"p", @0, @0, @(SGDJKindFamiliar)], @[@"p", @0, @0, @(SGDJKindNow)], @[@"p", @0, @0, @-1], @[@"o", @0, @0, @-1], @[@"l", @0, @0, @-1]]) none &= !found(@[line]).finds.count && !found(@[line, @[@"p", @1, @0, @(SGDJKindNew)]]).finds.count;
+    CHECK(none, "a song that was skipped, left or known the first time is none, then or later");
+    SGDJNote *asked = played(kStart, @"a", 200), *asleep = played(kStart, @"b", 200);
+    asked.asked = YES;
+    asleep.alone = 3;
+    CHECK(!tasteOf(@[asked, asleep]).finds.count, "nor one that was asked for, or that played to an empty room");
+    SGDJNote *opens = played(kStart, @"a", 200), *searched = played(kStart, @"b", 200);
+    opens.kind = SGDJKindRadio;
+    opens.source = SGDJStation(opens.song);
+    searched.source = SGDJTasters;
+    CHECK(!tasteOf(@[opens, searched]).finds.count, "nor the known song that its own radio starts with, or one of a search");
+    SGDJNote *request = played(kStart + 6 * 86400, @"a", 200), *before = played(kStart, @"a", 200);
+    request.song = before.song;
+    request.asked = YES;
+    CHECK(tasteOf(@[before]).finds.count == 1 && !tasteOf(@[before, request]).finds.count, "and asking for one ends it");
+    // Three new ones a day for 40 days, and one that came back 15 days ago.
+    NSMutableArray *many = [NSMutableArray array];
+    for (int one = 0; one < 120; one++) [many addObject:played(kStart + one * 28800, @"m", 200)];
+    SGDJNote *second = played(kStart + 25 * 86400, @"m", 200);
+    second.song = [many[3] song];
+    second.kind = -1;
+    [many addObject:second];
+    NSArray<NSString *> *due = [tasteOf(many) findsDueAt:kStart + 40 * 86400];
+    CHECK(due.count > 100 && [due[0] isEqualToString:second.song], "one that came back once goes before %lu others", (unsigned long)due.count - 1);
+    CHECK([due[1] isEqualToString:[many[105] song]], "then the newest of them, which played 5 days ago, not the one that is nearly given up");
+}
+
+// The X on a song of the DJ's is written down as a hidden song, and so is Spotify's own.
+static void refused(void) {
+    printf("Refused songs:\n");
+    NSString *folder = SGDJLearningFolder = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    NSArray *traits = @[@"sound:calm", @"sound:slow", @"sound:sad", @"sound:Jazz"];
+    SGDJNote *x = note(SGDJNoteHidden, kStart, @"x"), *skip = played(kStart, @"x", 60), *less = nil;
+    x.title = @"Paper\tMoon";
+    x.traits = skip.traits = traits;
+    skip.source = nil; skip.kind = -1;
+    less = [SGDJNote noteOf:[x.line stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]];
+    CHECK([less.title isEqualToString:@"Paper Moon"] && [less.traits isEqual:traits] && !skip.title, "its title is written down for the page");
+    double by = [tasteOf(@[x]) drawTo:artist(@"x") at:kStart], bySkip = [tasteOf(@[skip]) drawTo:artist(@"x") at:kStart];
+    double sound = [tasteOf(@[x]) leanTo:traits late:NO at:kStart], soundSkip = [tasteOf(@[skip]) leanTo:traits late:NO at:kStart];
+    printf("      the artist's radio: %.2f times as likely, %.2f after a skip; its traits: %.2f, %.2f after a skip\n", by, bySkip, sound, soundSkip);
+    CHECK(by < bySkip && bySkip < 1 && sound < soundSkip && soundSkip < 0, "it says more against the artist and the traits than a skip");
+    SGDJTaste *once = tasteOf(@[x]), *never_ = tasteOf(@[]);
+    never_.told = SGDJToldAlso(nil, artist(@"x"), @"x", SGDJWordLess, kStart);
+    CHECK(![once leavesOut:artist(@"x") at:kStart random:always] && !once.neverPlaysAny && by > 1.5 * [never_ drawTo:artist(@"x") at:kStart], "and far less than leaving the artist out, who still plays");
+    SGDJNote *twin = note(SGDJNoteHidden, kStart, @"x");
+    twin.traits = traits;
+    CHECK([tasteOf(@[x, twin]) drawTo:artist(@"x") at:kStart] == by, "the same song refused twice counts once");
+
+    sLearns = YES;
+    signs(@"xone", YES);
+    SGDJLearn(note(SGDJNoteLiked, kStart - 2, @"x"));
+    SGDJLearn(played(kStart - 1, @"x", 200));
+    double was = drawn(@"x");
+    NSString *path = [folder stringByAppendingPathComponent:@"DJ-xone.tsv"];
+    [SGDJNotebook flush];
+    NSString *before = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    SGDJLearn(x);
+    CHECK(SGDJTasteNow().hidden.count == 1 && [SGDJTasteNow().hiddenNotes[0].title length] && drawn(@"x") < was, "a refused song is known at once");
+    SGDJSource *source = [SGDJSource source:@"spotify:playlist:p" kind:SGDJKindMix];
+    BOOL came = NO;
+    for (int i = 0; i < 50; i++) {
+        source.tracks = @[@"spotify:track:1", x.song, @"spotify:track:2"];
+        came |= [SGDJPickSongs(source, SGDJTasteNow().hidden, 3, ^{ return (double)arc4random_uniform(1000) / 1000; }) containsObject:x.song];
+    }
+    CHECK(!came, "and the DJ does not pick it");
+    SGDJChoice *choice = [SGDJChoice new];
+    choice.heard = SGDJHeardSong;
+    choice.first = x.song;
+    SGDJSource *request = [SGDJSource source:SGDJRequested kind:SGDJKindNow];
+    request.tracks = @[@"spotify:track:1", @"spotify:track:2"];   // playRequest leaves hidden ones out
+    request.first = x.song;
+    CHECK([SGDJPickAsked(request, @[], NSSet.set, 10)[0] isEqualToString:x.song] && [SGDJSongsToQueue(choice, @[], @[]) isEqual:@[x.song]], "but plays or queues it when it is asked for by name");
+
+    signs(@"xtwo", YES);
+    CHECK(!SGDJTasteNow().hidden.count && drawn(@"x") == 1, "another account knows nothing of it");
+    signs(@"xone", YES);
+    CHECK(SGDJTasteNow().hidden.count == 1 && drawn(@"x") < was, "and it is still refused after a relaunch");
+
+    __block BOOL done = NO;
+    SGDJTakeBack(@"spotify:track:other", nil);
+    SGDJTakeBack(x.song, ^{ done = YES; });
+    SGDJLearn(note(SGDJNoteLiked, kStart + 1, @"y"));   // while the file is read again
+    for (int i = 0; i < 200 && !done; i++) [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    [SGDJNotebook flush];
+    NSString *after = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    id out = nil;
+    [[NSURL fileURLWithPath:path] getResourceValue:&out forKey:NSURLIsExcludedFromBackupKey error:nil];
+    CHECK(done && !SGDJTasteNow().hidden.count && drawn(@"x") == was && drawn(@"y") > 1 && [after hasPrefix:before] && ![after containsString:x.song] && [out boolValue], "undone, nothing of it is left, and what came meanwhile is");
+    done = NO;
+    SGDJLearn(note(SGDJNoteLiked, NSDate.date.timeIntervalSince1970 - 10, @"z"));
+    SGDJLearn(x);
+    SGDJTakeBack(x.song, ^{ done = YES; });
+    SGDJForget(artist(@"z"));
+    for (int i = 0; i < 200 && !done; i++) [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    CHECK(done && drawn(@"z") == 1 && drawn(@"y") > 1, "an artist forgotten while one is taken back stays forgotten");
+    done = NO;
+    SGDJLearn(x);
+    SGDJTakeBack(x.song, ^{ done = YES; });
+    SGDJForgetAll();
+    for (int i = 0; i < 200 && !done; i++) [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    CHECK(done && drawn(@"x") == 1 && !SGDJTasteNow().hidden.count, "everything forgotten while one is taken back stays forgotten");
+
+    NSMutableDictionary *kept = [NSMutableDictionary dictionaryWithDictionary:sStored];
+    CHECK(SGDJLearnsNow(), "it learns");
+    double now = NSDate.date.timeIntervalSince1970;
+    SGDJKeep(@{@"nights": SGDJNightBegins(nil, now, NSTimeZone.localTimeZone)});
+    CHECK(!SGDJLearnsNow(), "but nothing with Not me tonight on");
+    sStored = kept;
+    sLearns = NO;
+    CHECK(!SGDJLearnsNow(), "nor with the switch off");
+    sLearns = YES;
+    [SGDJNotebook flush];
+    [NSFileManager.defaultManager removeItemAtPath:folder error:nil];
+}
+
 int DJLearnChecks(void) {
     sZone = [NSTimeZone timeZoneWithName:@"UTC"];
     history();
@@ -494,8 +646,10 @@ int DJLearnChecks(void) {
     saves();
     unlike();
     accounts();
+    refused();
     sounds();
     moment();
     singing();
+    finds();
     return sFailed;
 }

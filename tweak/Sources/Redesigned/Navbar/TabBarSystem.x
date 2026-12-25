@@ -22,6 +22,15 @@
 // UITab is iOS 18's, and so is Spotify's container: nothing here runs without that class. What is newer is asked for.
 #pragma clang diagnostic ignored "-Wunguarded-availability-new"
 
+// UIKit from iOS 26.1 and 27.0 on, declared here because the iOS 26 SDK, which GitHub builds the mod with, has neither.
+@interface UITab (SGRNewerUIKit)
+@property (nonatomic, strong, nullable) UIImage *selectedImage;
+@end
+
+@interface UITabBarController (SGRNewerUIKit)
+@property (nonatomic, copy, nullable) NSString *prominentTabIdentifier;
+@end
+
 @interface _TtC23NavigationUI_TabBarImpl21NativeTabBarContainer : UITabBarController <UITabBarControllerDelegate>
 @end
 typedef _TtC23NavigationUI_TabBarImpl21NativeTabBarContainer SGRNativeTabBarContainer;
@@ -32,7 +41,7 @@ static NSMutableDictionary<NSString *, UITab *> *sg_ownTabs; // the mod's own, b
 static NSString *sg_stockProminent;
 static BOOL sg_started, sg_applying, sg_leaving;
 
-static char kIdentKey, kTitleKey, kImageKey, kSelectedImageKey, kEntryKey, kHoldKey, kGlassKey;
+static char kIdentKey, kTitleKey, kImageKey, kSelectedImageKey, kEntryKey, kHoldKey, kGlassKey, kGlassTintKey;
 
 BOOL SGRSystemTabBarOn(void) {
     return sg_container != nil;
@@ -316,11 +325,17 @@ static void colorPlatters(UITabBarController *container) {
         SGRTintTabBarPlatter(platter);
         glass = ((id (*)(id, SEL))objc_msgSend)(platter, get);
     }
-    if (!SGRTabBarColor()) glass = nil;
+    if (!SGRTabBarColor() && !SGRBarTint()) glass = nil;
+    UIColor *tint = [glass respondsToSelector:@selector(tintColor)] ? ((UIColor *(*)(id, SEL))objc_msgSend)(glass, @selector(tintColor)) : nil;
+    __weak UITabBarController *weakContainer = container;
+    SGRPlatterTinted = clear.count && glass ? ^{ [weakContainer.view setNeedsLayout]; } : nil;
     for (UIView *platter in clear) {
-        if (glass == objc_getAssociatedObject(platter, &kGlassKey)) continue;
+        // The same glass with another tint has to be set again to show it.
+        UIColor *was = objc_getAssociatedObject(platter, &kGlassTintKey);
+        if (glass == objc_getAssociatedObject(platter, &kGlassKey) && (tint == was || [tint isEqual:was])) continue;
         ((void (*)(id, SEL, id))objc_msgSend)(platter, set, glass);
         objc_setAssociatedObject(platter, &kGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(platter, &kGlassTintKey, tint, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
 

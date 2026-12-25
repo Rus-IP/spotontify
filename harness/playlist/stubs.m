@@ -59,3 +59,8 @@ void SGRBounceCheck(UIImageView *check) {}
 
 // LibraryPinnedRow.x: no pinned row.
 BOOL SGRLibraryPinnedRowAvailable(void) { return NO; }
+
+// NowPlayingBar/NowPlayingBar.x: no now playing bar.
+CGRect SGRNowPlayingCardFrameIn(UIView *host, CGFloat *radius) { return CGRectNull; }
+CGFloat SGRNowPlayingBarInlineShift(void) { return 0; }
+void SGRRowPlaceMore(UIView *row, UIView *title) {}

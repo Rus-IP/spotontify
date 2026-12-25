@@ -33,6 +33,9 @@
 // Whether a song of the DJ's own choice with a long intro starts near the singing (SGDJSinging.h), off until switched on.
 #define SGKeyVitrineDJSinging @"spotifyglass.vitrineDJ.singing"
 
+// Whether the DJ goes on when an album or playlist is over, in place of Spotify's autoplay, off until switched on.
+#define SGKeyVitrineDJAfter @"spotifyglass.vitrineDJ.after"
+
 // Song match (SGDJMatches.h), off until switched on, and which file it uses: 0 for 500,000 songs, 1 for 1 million.
 #define SGKeyVitrineDJMatch @"spotifyglass.vitrineDJ.match"
 #define SGKeyVitrineDJMatchFile @"spotifyglass.vitrineDJ.match.file"
@@ -54,6 +57,8 @@ NSString *SGDJWriter(void);
 NSString *SGVitrineDJReason(void);            // why the set that plays was picked, nil when that is not known
 NSArray<UIMenuElement *> *SGVitrineDJMenu(void);
 BOOL SGVitrineDJPlays(void);                  // whether the DJ plays
+BOOL SGVitrineDJCanRefuse(void);              // whether the song that plays is one the DJ chose
+void SGVitrineDJRefuse(void);                 // goes on to the next song, and the DJ does not pick this one again
 void SGVitrineDJReasonChanged(void);          // DJLabels.x shows it anew
 
 // The lines that the DJ said of its last sets, and what it says besides an introduction (SGDJVoice.m). Main queue.

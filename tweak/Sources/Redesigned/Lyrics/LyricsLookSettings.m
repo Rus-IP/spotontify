@@ -57,7 +57,7 @@ static const CGFloat kChipHeight = 36, kChipGap = 8, kStripGap = 12, kStripPad =
 typedef void (^SGRLookChange)(SGRLyricsLook *look, double value);
 
 static NSString *share(double value) {
-    return value <= 0 ? @"Off" : [NSString stringWithFormat:@"%.0f%%", value * 100];
+    return value <= 0 ? SGL(@"Off") : [NSString stringWithFormat:@"%.0f%%", value * 100];
 }
 
 static NSString *points(double value) {
@@ -90,9 +90,9 @@ static void presentStyleSheet(UIViewController *owner) {
                    ^(SGRLyricsLook *l, double v) { l->wave = v; }, ^NSString *(double v) { return share(v); }, &sheetPage),
     ];
     // Apple Music's, marked on each track.
-    rows[0].neutral = @30;
-    rows[1].neutral = @24;
-    for (NSUInteger i = 2; i < rows.count; i++) rows[i].neutral = @1;
+    SGRLyricsLook theirs = SGRLyricsLookPreset(0);
+    NSArray<NSNumber *> *marks = @[@(theirs.size), @(theirs.spacing), @(theirs.blur), @(theirs.glow), @(theirs.wave)];
+    [rows enumerateObjectsUsingBlock:^(SGModRow *row, NSUInteger i, BOOL *stop) { row.neutral = marks[i]; }];
     NSString *footer = @"Blur is how much the lines away from the one sung soften. Glow and Wave are how strongly a held "
                        @"word glows and its letters rise. 100% is Apple Music's.";
     SGRLyricsStyleSheet *page = [[SGRLyricsStyleSheet alloc] initWithTitle:@"Adjust style" intro:nil

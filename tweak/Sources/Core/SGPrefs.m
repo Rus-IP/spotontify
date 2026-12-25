@@ -165,12 +165,16 @@ void SGMigrateKey(NSString *from, NSString *to) {
 
 NSNotificationName const SGWillRestartNotification = @"SGWillRestartNotification";
 
-void SGRestartSpotify(void) {
+void SGRestartSpotify(void) { SGRestartSpotifyAfter(nil); }
+
+void SGRestartSpotifyAfter(void (^last)(void)) {
     // A restart inside the first seconds is not the hang SGUIMode.m looks for.
     [NSUserDefaults.standardUserDefaults removeObjectForKey:SGKeyRedesignStarting];
     [NSUserDefaults.standardUserDefaults synchronize];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [NSNotificationCenter.defaultCenter postNotificationName:SGWillRestartNotification object:nil];
+        if (last) last();
+        [NSUserDefaults.standardUserDefaults synchronize];
         exit(0);
     });
 }
@@ -180,18 +184,16 @@ BOOL SGPrefsKeyIsInstallState(NSString *key) {
     static NSArray<NSString *> *prefixes;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        prefixes = @[
+        // The phone's own, whoever is signed in.
+        NSArray<NSString *> *phones = @[
             // Counters and what they add up.
             @"spotifyglass.adblock.counts", @"spotifyglass.privacy.counts",
             @"spotifyglass.sponsorblock.skipCount", @"spotifyglass.sponsorblock.timeSaved",
             @"spotifyglass.trimSilence.saved",
-            // The order of Your Library's pins, kept to this device as its page says.
-            @"spotifyglass.pinOrder",
             // Repeat turned off by a sleep timer still waiting.
             @"spotifyglass.sleepTimer.repeatHeld",
             // Tokens and sessions services handed this install; another install adopting them would share them.
             @"spotifyglass.musixmatch.token", @"spotifyglass.motion.token", @"spotifyglass.driver.token",
-            @"spotifyglass.djqueue.session", @"spotifyglass.vitrineDJ.memory", @"spotifyglass.vitrineDJ.queues",
             // The listener's own name: a settings file is made to be handed on.
             @"spotifyglass.vitrineDJ.name",
             // Which server SponsorBlock's private user id was last set for (the id is in the Keychain), and segments
@@ -204,7 +206,7 @@ BOOL SGPrefsKeyIsInstallState(NSString *key) {
             @"spotifyglass.update.checked", @"spotifyglass.update.releases", @"spotifyglass.update.told", @"spotifyglass.signing.", @"spotifyglass.onboarding.", @"spotifyglass.whatsnew.seen",
             @"spotifyglass.settingsNewSeen", @"spotifyglass.environment.told", @"spotifyglass.environment.chromaCleanupOffered",
             @"spotifyglass.addon.updateOffered",
-            // Spotify's own values kept to be put back, and state that follows what this install played or saw.
+            // Spotify's own values kept to be put back, and state that follows what this install saw.
             @"spotifyglass.navbar.stock", @"spotifyglass.redesign.navbar.stock", @"spotifyglass.tabNames",
             @"spotifyglass.automix.saved", @"spotifyglass.lossless.savedQuality",
             @"spotifyglass.liveActivity.startedAt", @"spotifyglass.audioOutputLast", @"spotifyglass.lastTrack", @"spotifyglass.albumPlaces", @"spotifyglass.episodePause",
@@ -218,6 +220,17 @@ BOOL SGPrefsKeyIsInstallState(NSString *key) {
             // The same of the DJ's match files.
             @"spotifyglass.vitrineDJ.match.500k.downloadPaused", @"spotifyglass.vitrineDJ.match.1m.downloadPaused",
         ];
+        // What one account played, has or was asked about. Another can sign in on the same phone, so the code that keeps one of
+        // these keeps SGAccount() (Shared/Player/SGAccount.h) with it (scripts/check-mistakes.py).
+        NSArray<NSString *> *accounts = @[
+            @"spotifyglass.lastTrack", @"spotifyglass.albumPlaces", @"spotifyglass.episodePause", @"spotifyglass.djqueue.session",
+            @"spotifyglass.vitrineDJ.memory", @"spotifyglass.vitrineDJ.queues", @"spotifyglass.redesign.home.shelvesSeen",
+            // When Spotify was last asked for the plays from other devices.
+            @"spotifyglass.stats.others.asked",
+            // The order of Your Library's pins, kept to this device as its page says.
+            @"spotifyglass.pinOrder",
+        ];
+        prefixes = [phones arrayByAddingObjectsFromArray:accounts];
     });
     for (NSString *prefix in prefixes) {
         if ([key hasPrefix:prefix]) return YES;

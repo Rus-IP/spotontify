@@ -10,7 +10,7 @@
 //     PlayerHeader.x     the grabber in place of the down arrow, and the ⋯ at the end of the title row
 //     PlayerTitle.x      the title and the artist in the Music app's type
 //     PlayerControls.x   previous, play and next as bare glyphs, shuffle and repeat hidden on request, monospaced times
-//     PlayerQuality.x    the streaming quality between the times, off until switched on
+//     PlayerQuality.x    the streaming quality on a chip between the times, off until switched on
 //     PlayerChorus.h     a mark over the progress bar for each chorus, and the button to the next one between the times
 //     PlayerFooter.x     share gone, lyrics, Connect and queue as one row of three glyphs
 //     PlayerVolume.m     the volume slider between the controls and the footer: this iPhone's, or the Connect device's
@@ -88,6 +88,8 @@ void SGRPlayerFieldSetBackground(SGRArtworkField *field, SGRPlayerBackgroundKind
 // YES once the user has picked a photo (present on disk or already decoded), even before SGRPlayerPhoto() finishes decoding.
 BOOL SGRPlayerHasPhoto(void);
 UIImage *SGRPlayerPhoto(void);
+// Posted on main once the stored picture is decoded, for a field that asked before.
+#define SGRPlayerPhotoDidLoadNotification @"Vitrine.PlayerPhotoDidLoad"
 // Opens the system photo picker over the top controller. The picked image replaces the stored one, then `done`
 // runs on main. A picture that cannot be read or written is logged, leaves the old one and does not run `done`.
 void SGRPlayerPickPhoto(void (^done)(void));
@@ -137,6 +139,8 @@ void SGRPlayerSetCoverHidden(BOOL hidden);
 
 BOOL SGRPlayerLyricsAvailable(void);
 BOOL SGRPlayerLyricsOpen(void);
+// The listener touched the player: lyrics that the DJ's words put away do not come back with the song.
+void SGRPlayerLyricsStayAway(void);
 // Opens the transcript of the podcast episode playing, which stands in for lyrics. NO for anything else.
 BOOL SGRPlayerOpenTranscript(void);
 // The thumbnail on screen while the lyrics are open, in `host`'s coordinates; CGRectNull when lyrics are closed
@@ -154,10 +158,12 @@ void SGRPlayerToggleLyrics(void);
 // (PlayerFooter.x). It returns at once when nothing changed.
 void SGRPlayerLyricsChanged(void);
 // The line being sung, over the progress bar (PlayerLyricLine.x): on until switched off, read once a launch. Wanted is
-// whether the song playing has timed lyrics for it.
+// whether the song playing has timed lyrics for it and Spotify's own switch for lyrics in the player is on.
 #define SGRKeyPlayerLyricLine @"spotifyglass.redesign.player.lyricLine"
 BOOL SGRPlayerLyricLineOn(void);
 BOOL SGRPlayerLyricLineWanted(void);
+// Spotify's switch, as it is stored now. Only Spotify writes it.
+BOOL SGRPlayerLyricsSwitchedOff(void);
 // The room the line stands in, or Spotify's preview with it switched off, and how much of it `stack` has now.
 CGFloat SGRPlayerLyricLineRoom(void);
 CGFloat SGRPlayerLyricLineGiven(UIStackView *stack);
@@ -169,6 +175,8 @@ void SGRPlayerLandscapeLyricLineChanged(void);
 // (PlayerFooter.x) and the AI DJ's (DJPlayer.x) share it. Only the one asked for last is followed by
 // SGRPlayerLyricsChanged, which is the footer on screen: each layout of a footer asks again.
 SGRGlyphButton *SGRPlayerLyricsGlyphIn(UIView *host);
+// The one that is followed now, or nil. Makes nothing.
+SGRGlyphButton *SGRPlayerLyricsGlyph(void);
 // An Endless_DJMusicImpl class of the AI DJ's player by its Swift name, under the mangled spelling or the
 // dotted one the trees print; nil when the app has neither.
 static inline Class SGRDJClass(NSString *name) {
@@ -380,7 +388,7 @@ void SGRSeekTapForget(void);
 // The more button's menu opens as the system menu with the player's own items (PlayerMenu.m). Called from
 // PlayerHeader.x with Spotify's more button and the title row's on every pass; watching one again changes nothing.
 void SGRPlayerMenuWatch(UIView *button);
-// A hold on the footer's lyrics button brings up the song's Lyrics Source and Lyrics timing (PlayerMenu.m).
+// A hold on the footer's lyrics button brings up the song's Lyrics Source and Lyrics Timing (PlayerMenu.m).
 void SGRPlayerLyricsMenuWatch(UIView *button);
 // The same for the AI DJ's player, whose sheet has rows of its own.
 void SGRDJPlayerMenuWatch(UIView *button);
@@ -393,3 +401,6 @@ UIFont *SGRPlayerArtistFont(UIContentSizeCategory largest);
 UIColor *SGRPlayerArtistColor(SGRArtworkField *field);
 // The title, given by its label, with the artist and the badges under it: small, as beside the lyrics' cover, or full size.
 void SGRPlayerPlaceTitle(UIView *title, BOOL small);
+// How much of the row the two lines have, from where they start: beside the lyrics' cover, less than their own width.
+// A line longer than that scrolls within it.
+void SGRPlayerTitleRoom(UIView *title, CGFloat width);

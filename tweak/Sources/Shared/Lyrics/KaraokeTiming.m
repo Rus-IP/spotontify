@@ -194,7 +194,7 @@ static NSCharacterSet *unspacedScript(void) {
         [building addCharactersInRange:NSMakeRange(0x2E80, 0x160)];   // radicals, which stand in for ideographs
         [building addCharactersInRange:NSMakeRange(0x3000, 0x40)];    // CJK punctuation
         [building addCharactersInRange:NSMakeRange(0x3040, 0xC0)];    // hiragana and katakana
-        [building addCharactersInRange:NSMakeRange(0x3400, 0x9C0)];   // ideographs, extension A
+        [building addCharactersInRange:NSMakeRange(0x3400, 0x19C0)];  // ideographs, extension A
         [building addCharactersInRange:NSMakeRange(0x4E00, 0x5200)];  // ideographs
         [building addCharactersInRange:NSMakeRange(0xAC00, 0x2BA4)];  // hangul syllables
         [building addCharactersInRange:NSMakeRange(0xF900, 0x200)];   // compatibility ideographs
@@ -435,6 +435,18 @@ NSArray<SGKaraokeLine *> *SGKaraokeStaticLines(NSArray<NSString *> *texts) {
         [lines addObject:line];
     }
     return lines.count ? lines : nil;
+}
+
+NSArray<SGKaraokeLine *> *SGKaraokeLinesUntimed(NSArray<SGKaraokeLine *> *lines) {
+    NSMutableArray<SGKaraokeLine *> *untimed = [NSMutableArray array];
+    for (SGKaraokeLine *line in lines) {
+        SGKaraokeLine *plain = SGKaraokeStaticLines(@[SGKaraokeLineText(line)]).firstObject;
+        if (!plain) continue;
+        plain.translation = line.translation;
+        plain.translationMade = line.translationMade;
+        [untimed addObject:plain];
+    }
+    return untimed.count ? untimed : nil;
 }
 
 SGKaraokeTiming SGKaraokeLinesTiming(NSArray<SGKaraokeLine *> *lines) {

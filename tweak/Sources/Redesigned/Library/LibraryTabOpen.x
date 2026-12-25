@@ -105,7 +105,7 @@ static void layoutSkeleton(UICollectionView *list) {
     if (!sg_skeleton) {
         sg_skeleton = [[SGRSkeleton alloc] initWithFrame:frame];
         sg_skeleton.isAccessibilityElement = YES;
-        sg_skeleton.accessibilityLabel = @"Loading";
+        sg_skeleton.accessibilityLabel = SGL(@"Loading");
         sg_skeleton.accessibilityTraits = UIAccessibilityTraitStaticText;
     }
     if (sg_skeleton.superview != host) [host insertSubview:sg_skeleton aboveSubview:list];

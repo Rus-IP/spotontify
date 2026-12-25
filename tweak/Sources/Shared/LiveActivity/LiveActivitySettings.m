@@ -21,6 +21,8 @@ static NSArray<NSString *> *viewNames(void) {
     [super viewDidLoad];
     self.preview = [SGLiveActivityPreview new];
     [self leadWithPreview:self.preview below:nil];
+    // Back from iOS Settings, where offRow leads.
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshVisibility) name:UIApplicationDidBecomeActiveNotification object:nil];
 }
 
 // Back from Shows' list, the preview reads it again.
@@ -69,6 +71,14 @@ static SGModRow *missingRow(void) {
     return row;
 }
 
+static SGModRow *offRow(void) {
+    SGModRow *row = SGWarningRow(@"Turned off in iOS Settings", @"Tap to turn it on in Settings", ^{
+        [UIApplication.sharedApplication openURL:[NSURL URLWithString:UIApplicationOpenSettingsURLString] options:@{} completionHandler:nil];
+    });
+    row.visible = ^BOOL { return SGLiveActivityAllowedByInstall() && SGLiveActivityOffInSettings(); };
+    return row;
+}
+
 UIViewController *SGLiveActivitySettingsPage(void) {
     __block __weak SGLiveActivityPage *weakPage;
     void (^refresh)(NSString *) = ^(NSString *key) {
@@ -109,7 +119,7 @@ UIViewController *SGLiveActivitySettingsPage(void) {
     for (SGModRow *row in @[artwork, progress]) row.visible = ^BOOL { return SGInt(SGKeyLiveActivityView, SGLiveActivityLyrics) != SGLiveActivityStrip; };
     for (SGModRow *row in @[view, without, alignment, translation, size, artwork, colors, accent, accentColor, progress]) row.waitsOn = SGKeyLiveActivity;
     SGLiveActivityPage *page = [[SGLiveActivityPage alloc] initWithTitle:@"Live Activity" intro:nil sections:@[
-        SGSection(nil, @[missingRow(), on, view, without, alignment, translation, size]),
+        SGSection(nil, @[missingRow(), offRow(), on, view, without, alignment, translation, size]),
         SGNotedSection(@"Card", @[artwork, colors, accent, accentColor, progress],
                        @"Accent colors what is lit, apart from the card: Auto takes it from Colors, Cover from the cover, Mod's accent "
                        @"is the one the mod's own pages use, and Custom is any color. "

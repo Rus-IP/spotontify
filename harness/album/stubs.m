@@ -48,8 +48,8 @@ void SGRAlbumLoadCover(NSString *albumID, void (^done)(UIImage *, NSURL *)) {
 }
 // build.sh renames UIKit's Reduce Motion to this, so `reduce` on the launch line turns it on for the harness alone.
 BOOL SGRHarnessReduceMotion(void) { return argument(@"reduce"); }
-void SGRAlbumPickCover(NSString *albumID, void (^done)(UIImage *)) { }
-void SGRAlbumPickClip(NSString *albumID, void (^done)(UIImage *, NSURL *)) { }
+void SGRAlbumPickCover(NSString *albumID, UIView *asker, void (^done)(UIImage *)) { }
+void SGRAlbumPickClip(NSString *albumID, UIView *asker, void (^done)(UIImage *, NSURL *)) { }
 void SGRAlbumRemoveCover(NSString *albumID) { }
 UIViewController *SGTopController(void) { return nil; }
 
@@ -95,15 +95,15 @@ BOOL SGRShowDressRow(UICollectionViewCell *cell, UIView *row) { return NO; }
 // `long-note` one of about four, at once; with `past` at 4.8 s, once the page has been scrolled. Otherwise the catalog is asked.
 #import "Shared/AnimatedArtwork/AnimatedArtwork.h"
 #import "Shared/AnimatedArtwork/SGAlbumAbout.h"
-void SGRHarnessAlbumAbout(NSString *artist, NSString *album, void (^done)(SGAlbumAbout *about)) {
+void SGRHarnessAlbumAbout(NSString *artist, NSString *album, void (^done)(SGAlbumAbout *about, BOOL answered)) {
     BOOL longer = argument(@"long-note");
     if (!argument(@"note") && !longer) { SGMotionAlbumAbout(artist, album, done); return; }
     NSString *line = @"A sprawling farewell to the persona that made him one of the biggest stars in the world.";
     if (longer) line = [line stringByAppendingString:@" It closes a trilogy with synths, choirs and a cast of guests who come and go."];
     SGAlbumAbout *about = [SGAlbumAbout aboutIn:@{@"genreNames": @[@"R&B"],
         @"editorialNotes": @{@"short": line, @"standard": [line stringByAppendingString:@" The whole of it is longer."]}}];
-    if (!argument(@"past")) { done(about); return; }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ done(about); });
+    if (!argument(@"past")) { done(about, YES); return; }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ done(about, YES); });
 }
 
 // The place kept of an album left part way, for `continue`. A tap on the line answers in the log.
@@ -118,3 +118,11 @@ void SGContinueAlbum(SGPlace *place) { NSLog(@"[harness] continue tapped"); }
 void SGAddPlayerStateObserver(id<SGPlayerStateObserver> observer) {}
 id SGPlayer(void) { return nil; }
 NSString *SGURIString(id uri) { return [uri description]; }
+
+// Redesigned/Playlist/PlaylistHeader.x: the side of a square cover, beside a disc or alone.
+#import "Redesigned/Kit/SGRKit.h"
+#import "Redesigned/Kit/SGRDiscView.h"
+#import "Core/SGPrefs.h"
+CGFloat SGRPlaylistSquareSide(CGFloat width, UIWindow *window) {
+    return SGHidden(SGRKeyAlbumDisc) && !SGRFullBleedCovers() ? SGRDiscCoverSide(width, window.safeAreaInsets.top) : SGRSquareCoverSide(width);
+}

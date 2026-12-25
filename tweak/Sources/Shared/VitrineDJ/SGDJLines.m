@@ -34,6 +34,10 @@ static const Line kSet[] = {
     {SGDJFactSaved, @"Here are some of your Liked Songs."},
     {SGDJFactSaved, @"You liked all of these."},
     {SGDJFactSaved, @"Let's play some songs you liked."},
+    {SGDJFactFind, @"Let's start with one I played you before."},
+    {SGDJFactFind, @"I played you this first one before. After it, songs you know."},
+    {SGDJFactFind, @"One from an earlier set first, then songs you know."},
+    {SGDJFactFind, @"You heard this first one from me before. The rest you know."},
     {SGDJFactNew, @"Time for something new."},
     {SGDJFactNew, @"Here are some you may not have heard yet."},
     {SGDJFactNew, @"Let's find you something new."},
@@ -80,6 +84,9 @@ static const Line kSet[] = {
     {SGDJFactLiked, @"You liked {seed}, so here's more like it."},
     {SGDJFactLiked, @"Since you liked {seed}, try these."},
     {SGDJFactLiked, @"I saw you liked {seed}. Here's more of that."},
+    {SGDJFactEnded, @"That was {seed}. Here's more like it."},
+    {SGDJFactEnded, @"That was {seed}, and these go well with it."},
+    {SGDJFactEnded, @"You just heard {seed}. Let's stay with that sound."},
     {SGDJFactBest, @"Here are some of the best {genre} songs of {year}."},
     {SGDJFactBest, @"Let's look back at the {genre} songs of {year}."},
     {SGDJFactBest, @"These {genre} songs stood out in {year}."},
@@ -103,6 +110,10 @@ static const Line kSet[] = {
     {SGDJFactGoesOn, @"And on we go with a few more."},
     {SGDJFactGoesOn | SGDJFactAsked, @"Still going with {request}."},
     {SGDJFactGoesOn | SGDJFactAsked, @"Sticking with {request}."},
+    {SGDJFactGoesOn | SGDJFactNear, @"More songs close to what you asked for."},
+    {SGDJFactGoesOn | SGDJFactNear, @"These go well with what you asked for."},
+    {SGDJFactGoesOn | SGDJFactNear | SGDJFactAsked, @"Staying close to {request}."},
+    {SGDJFactGoesOn | SGDJFactNear | SGDJFactAsked, @"Here's more that goes with {request}."},
     {SGDJFactGoesOn | SGDJFactNew, @"A few more new ones."},
     {SGDJFactGoesOn | SGDJFactNew, @"Here are some more you may not know."},
     {SGDJFactGoesOn | SGDJFactKnown, @"A few more you know."},
@@ -153,7 +164,7 @@ NSArray<NSString *> *SGDJIntroduction(SGDJFacts facts, NSArray<NSString *> *said
     for (NSUInteger i = 0; i < kSetCount; i++) {
         SGDJFacts needs = kSet[i].needs;
         if (!needs) [any addObject:kSet[i].text];
-        if ((facts ^ needs) & SGDJFactGoesOn) continue;
+        if ((facts ^ needs) & (SGDJFactGoesOn | SGDJFactNear)) continue;
         if (facts & SGDJFactGoesOn ? (needs & facts) == needs : facts & SGDJFactAsked ? needs == SGDJFactAsked : needs ? (needs & facts) != 0 : !facts) [able addObject:kSet[i].text];
     }
     NSString *set = lineAfter(nil, able, said, random);
@@ -243,7 +254,7 @@ SGDJFacts SGDJFactsOf(SGDJSource *source, BOOL asked, NSString *song, NSSet<NSSt
     }
     if (source.cause && source.seedName) {
         names[@"seed"] = source.seedName;
-        return source.cause == SGDJCauseLiked ? SGDJFactLiked : SGDJFactQueued;
+        return source.cause == SGDJCauseLiked ? SGDJFactLiked : source.cause == SGDJCauseEnded ? SGDJFactEnded : SGDJFactQueued;
     }
     NSString *topic = SGDJTopic(source.about, source.name), *seed = source.seedName;
     SGDJFacts facts = 0;
@@ -286,7 +297,7 @@ SGDJFacts SGDJFactsOf(SGDJSource *source, BOOL asked, NSString *song, NSSet<NSSt
 SGDJFacts SGDJFactsOfMore(SGDJSource *source, BOOL request, NSMutableDictionary<NSString *, NSString *> *names) {
     if (request) {
         names[@"request"] = source.name;
-        return SGDJFactGoesOn | (source.name ? SGDJFactAsked : 0);
+        return SGDJFactGoesOn | (source.near ? SGDJFactNear : 0) | (source.name ? SGDJFactAsked : 0);
     }
     return SGDJFactGoesOn | (source.kind == SGDJKindNew ? SGDJFactNew : source.kind == SGDJKindFamiliar ? SGDJFactKnown : source.kind == SGDJKindPopular ? SGDJFactPopular : 0);
 }
@@ -295,12 +306,13 @@ NSString *SGDJReason(SGDJSource *source, BOOL asked, NSMutableDictionary<NSStrin
     names[@"seed"] = source.seedName;
     if ([source.uri isEqualToString:SGDJRequested]) {
         names[@"request"] = source.name;
+        if (source.near) return source.name ? @"Close to {request}" : @"Close to what you asked for";
         return source.seedName ? @"You asked for more like {seed}" : source.name ? @"You asked for {request}" : @"What you asked for";
     }
     if (asked && source.kind == SGDJKindNew) return @"You asked for something new";
     if (asked && source.kind == SGDJKindFamiliar) return @"You asked for songs you know";
     if (asked && source.kind == SGDJKindPopular) return @"You asked for what is popular";
-    if (source.cause && source.seedName) return source.cause == SGDJCauseLiked ? @"Because you liked {seed}" : @"Because you queued {seed}";
+    if (source.cause && source.cause != SGDJCauseEnded && source.seedName) return source.cause == SGDJCauseLiked ? @"Because you liked {seed}" : @"Because you queued {seed}";
     if ([source.uri isEqualToString:SGDJTasters]) return @"Finding out what you're in the mood for";
     if ([source.uri isEqualToString:SGDJMostPlayed]) return @"Songs you played the most lately";
     if ([source.uri isEqualToString:SGDJThrowback]) return @"Songs you used to play a lot";
@@ -506,7 +518,8 @@ double SGDJSingingStart(id json) {
     if (![lyrics isKindOfClass:NSDictionary.class] || ![lyrics[@"lines"] isKindOfClass:NSArray.class] || [lyrics[@"syncType"] isEqual:@"UNSYNCED"]) return -1;
     for (NSDictionary *line in lyrics[@"lines"]) {
         if (![line isKindOfClass:NSDictionary.class] || ![line[@"words"] isKindOfClass:NSString.class]) return -1;
-        if ([line[@"words"] rangeOfCharacterFromSet:NSCharacterSet.letterCharacterSet].location != NSNotFound) return [line[@"startTimeMs"] doubleValue] / 1000;   // not "♪"
+        if ([line[@"words"] rangeOfCharacterFromSet:NSCharacterSet.letterCharacterSet].location != NSNotFound)   // not "♪"
+            return [line[@"startTimeMs"] respondsToSelector:@selector(doubleValue)] ? [line[@"startTimeMs"] doubleValue] / 1000 : -1;
     }
     return -1;
 }

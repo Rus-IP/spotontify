@@ -34,7 +34,7 @@
 #import "Headers/SPTEncoreIconView.h"
 #import <objc/message.h>
 
-static char kBarKey, kHostKey, kNavGlassKey, kNavTintKey, kSelPillKey, kRetriesKey, kGlyphOverlayKey, kOutlineLiveKey, kFilledLiveKey, kCreateDiscKey, kGlyphsTakenKey;
+static char kBarKey, kHostKey, kNavGlassKey, kNavTintKey, kSelPillKey, kRetriesKey, kGlyphOverlayKey, kOutlineLiveKey, kFilledLiveKey, kCreateDiscKey, kGlyphsTakenKey, kLearnedFromKey;
 static char kCirclePaneKey, kCircleFilmKey, kLeadKey, kTrailKey, kTabColorKey, kTemplateKey;
 static char kCreateTargetKey, kCreateGenerationKey;
 static char kAccentCopyKey, kAccentIconKey, kAccentNameKey, kAccentCreateDiscKey, kAccentDiscImageKey, kBottomFadeKey;
@@ -170,6 +170,7 @@ static void updateBottomFade(UIView *stockBar) {
 @interface SGRLegacyTabDragRecognizer : UIGestureRecognizer
 @property (nonatomic) CGPoint currentLocation;
 @property (nonatomic) BOOL moved;
+@property (nonatomic, weak) UITouch *finger;
 @end
 
 @implementation SGRLegacyTabDragRecognizer
@@ -188,29 +189,40 @@ static void updateBottomFade(UIView *stockBar) {
 - (void)reset {
     [super reset];
     self.moved = NO;
+    self.finger = nil;
 }
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     [super touchesBegan:touches withEvent:event];
-    self.currentLocation = [touches.anyObject locationInView:self.view];
+    // The first finger leads until it lifts. UIKit takes a later one from the tab's own button only as the state is set.
+    if (self.state == UIGestureRecognizerStateBegan || self.state == UIGestureRecognizerStateChanged) {
+        self.state = UIGestureRecognizerStateChanged;
+        return;
+    }
+    if (self.state != UIGestureRecognizerStatePossible) return;
+    self.finger = touches.anyObject;
+    self.currentLocation = [self.finger locationInView:self.view];
     self.state = UIGestureRecognizerStateBegan;
 }
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     [super touchesMoved:touches withEvent:event];
-    self.currentLocation = [touches.anyObject locationInView:self.view];
+    if (!self.finger || ![touches containsObject:self.finger]) return;
+    self.currentLocation = [self.finger locationInView:self.view];
     self.moved = YES;
     self.state = UIGestureRecognizerStateChanged;
 }
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     [super touchesEnded:touches withEvent:event];
-    self.currentLocation = [touches.anyObject locationInView:self.view];
+    if (!self.finger || ![touches containsObject:self.finger]) return;
+    self.currentLocation = [self.finger locationInView:self.view];
     self.state = UIGestureRecognizerStateEnded;
 }
 
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     [super touchesCancelled:touches withEvent:event];
+    if (!self.finger || ![touches containsObject:self.finger]) return;
     self.state = UIGestureRecognizerStateCancelled;
 }
 
@@ -238,6 +250,7 @@ static void updateBottomFade(UIView *stockBar) {
 // leading circle falls back to while that item is the open one.
 @property (nonatomic) BOOL folded;
 @property (nonatomic) BOOL pinnedSearch;
+@property (nonatomic) CGFloat rowWidth;   // the capsule and the button beside it, expanded
 @property (nonatomic, weak) UIView *searchSource, *lastNonSearchSource;
 @property (nonatomic) BOOL compactApplied, searchApplied;
 @property (nonatomic) BOOL rebuildingItems;
@@ -476,7 +489,6 @@ static char kNavDimKey, kCircleDimKey;
         // The glyph remains outside this subtree and does not move.
         [_heldEdge.layer addSublayer:_heldRimOverlay];
     }
-    self.isAccessibilityElement = YES;
     self.accessibilityTraits = UIAccessibilityTraitButton;
     [self addTarget:self action:@selector(tapped) forControlEvents:UIControlEventTouchUpInside];
     return self;
@@ -590,6 +602,7 @@ static char kNavDimKey, kCircleDimKey;
 - (void)setShown:(BOOL)shown {
     // Before the early return: holdGlyphOnly already counts as hidden, and a roll cut short leaves the rim part way.
     [self setRollRimProgress:shown ? 1 : 0];
+    self.isAccessibilityElement = shown;   // VoiceOver reads a button whose parts are all clear
     if (_configured && _shown == shown) return;
     _configured = YES;
     _shown = shown;
@@ -620,6 +633,7 @@ static char kNavDimKey, kCircleDimKey;
 - (void)holdGlyphOnly:(CGFloat)alpha {
     _configured = YES;
     _shown = NO;
+    self.isAccessibilityElement = NO;
     SGRShowGlass(_pane, NO);
     _film.alpha = 0;
     _glyph.alpha = alpha;
@@ -995,12 +1009,24 @@ static BOOL captureGlyphs(UIView *live, UITabBarItem *item) {
     return YES;
 }
 
+// A tab of the mod's own gets a new icon view with each icon the user gives it (Navbar.x), and keeps its item.
+static BOOL hasNewIcon(UIView *source, UIView *live, UITabBarItem *item) {
+    return SGClassIs(source.class, @"SGRTabItemView") && live != objc_getAssociatedObject(item, &kLearnedFromKey);
+}
+
 // Both pictures of a tab. Create has no filled variant, so it takes each state's picture from the live view the
 // first time it is seen in that state.
 static void learnGlyphs(UIView *source, UITabBarItem *item) {
     UIView *live = iconIn(source);
     if (!live || live.bounds.size.width < 2) return;
     CGSize size = live.bounds.size;
+    if (hasNewIcon(source, live, item)) {
+        item.image = item.selectedImage = nil;
+        objc_setAssociatedObject(item, &kGlyphsTakenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(item, &kFilledLiveKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(item, &kOutlineLiveKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(item, &kLearnedFromKey, live, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     if (!item.image) item.image = renderLayer(live.layer, size);
     if (!item.selectedImage) item.selectedImage = renderLayer(live.layer, size);
     NSNumber *attempts = objc_getAssociatedObject(item, &kGlyphsTakenKey);
@@ -1027,7 +1053,7 @@ static void learnGlyphs(UIView *source, UITabBarItem *item) {
 
 static BOOL glyphNeedsRetry(UIView *source, UITabBarItem *item) {
     UIView *live = iconIn(source);
-    return !item.image || !item.selectedImage ||
+    return !item.image || !item.selectedImage || hasNewIcon(source, live, item) ||
         (!isCreateSource(source) && [live respondsToSelector:@selector(setIsActive:)] &&
          [objc_getAssociatedObject(item, &kGlyphsTakenKey) unsignedIntegerValue] < 4 &&
          (!objc_getAssociatedObject(item, &kFilledLiveKey) || !objc_getAssociatedObject(item, &kOutlineLiveKey)));
@@ -2740,7 +2766,8 @@ CGRect SGRLegacyTabBarExpandedGlassRow(UIView *host) {
     SGRLegacyTabBar *bar = stock ? objc_getAssociatedObject(stock, &kBarKey) : nil;
     if (!host || !bar.window || !bar.pinnedSearch || stock.traitCollection.horizontalSizeClass != UIUserInterfaceSizeClassCompact)
         return CGRectNull;
-    return CGRectInset([stock convertRect:stock.bounds toView:host], 21, 0);
+    CGRect row = [stock convertRect:stock.bounds toView:host];
+    return CGRectInset(row, (row.size.width - SGRTabPinnedCardWidth(row.size.width, bar.rowWidth)) / 2, 0);
 }
 
 CGRect SGRLegacyTabBarGlassRow(UIView *host) {
@@ -2832,6 +2859,9 @@ static void syncBarCore(UIView *stockBar, BOOL rescanSelection) {
         bar = [[SGRLegacyTabBar alloc] initWithFrame:stockBar.bounds];
         // Outside the navigation stacks Spotify makes dark itself, so the glass would follow a light system.
         bar.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        // Spotify's row is composed left to right in every language (placeRow, Navbar.x), and so are the slots, the
+        // pill and the circles here. UIKit would mirror the names alone.
+        bar.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
         // The glass (navGlass) is the bar's only background.
         bar.backgroundColor = UIColor.clearColor;
         // White in every state but the open tab's, which Tabs in the accent may tint.
@@ -2965,6 +2995,8 @@ static void syncBarCore(UIView *stockBar, BOOL rescanSelection) {
         missing |= glyphNeedsRetry(sources[i], item);
         NSString *title = hideLabels ? nil : labelIn(sources[i]).text;
         if (hideLabels ? item.title != nil : title.length && ![title isEqualToString:item.title]) item.title = title;
+        NSString *name = labelIn(sources[i]).text;
+        if (name && ![item.accessibilityLabel isEqualToString:name]) item.accessibilityLabel = name;
         // UIKit lays the icon out as if a label sat under it, so without labels it is nudged down to centre.
         UIEdgeInsets wantInsets = hideLabels && !nativeTabLayout(bar)
             ? UIEdgeInsetsMake(kNavIconOnlyImageShift, 0, -kNavIconOnlyImageShift, 0) : UIEdgeInsetsZero;
@@ -3031,6 +3063,7 @@ static void syncBarCore(UIView *stockBar, BOOL rescanSelection) {
         ? SGRTabPinnedSearchWidth(width, platterHeight, SGRGrid, sources.count == 3 ? 290 : naturalWidth)
         : SGRTabPlatterWidth(width, apartRoom, sources.count);
     if (contentWidth <= 8) { bar.rebuildingItems = NO; return; } // transient zero-width layout
+    bar.rowWidth = contentWidth + apartRoom;
     CGFloat itemWidth = naturalWidth > contentWidth
         ? MAX(1, contentWidth / sources.count) : kNavItemWidth;
     if (bar.itemWidth != itemWidth) bar.itemWidth = itemWidth;
@@ -3108,11 +3141,13 @@ static void syncBarCore(UIView *stockBar, BOOL rescanSelection) {
     // The now playing card fills what the circles leave of the row, and follows them when they move.
     static CGRect lastLead, lastTrail;
     static BOOL following, lastInputActive, lastPinnedSearch;
+    static CGFloat lastRowWidth;
     BOOL inputChanged = lastInputActive != inputActive;
     lastInputActive = inputActive;
-    // The card over the expanded bar takes the row's width from pinnedSearch (SGRLegacyTabBarExpandedGlassRow).
-    BOOL pinnedChanged = lastPinnedSearch != pinnedSearch;
+    // The card over the expanded bar takes the row's width while search is pinned (SGRLegacyTabBarExpandedGlassRow).
+    BOOL pinnedChanged = lastPinnedSearch != pinnedSearch || (pinnedSearch && fabs(lastRowWidth - bar.rowWidth) > 0.5);
     lastPinnedSearch = pinnedSearch;
+    lastRowWidth = bar.rowWidth;
     BOOL circlesMoved = !CGRectEqualToRect(lastLead, sg_leadFrame) || !CGRectEqualToRect(lastTrail, sg_trailFrame);
     lastLead = sg_leadFrame;
     lastTrail = sg_trailFrame;

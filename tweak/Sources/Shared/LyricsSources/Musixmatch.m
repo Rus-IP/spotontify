@@ -86,13 +86,14 @@ static NSURLRequest *requestFor(NSString *method, NSDictionary<NSString *, NSStr
     return request;
 }
 
+// `done` gets nil for a request lost on the way, and an empty message for an answer that has none (a captcha, a server's error).
 static void call(NSString *method, NSDictionary<NSString *, NSString *> *query, void (^done)(NSDictionary *message)) {
     [[NSURLSession.sharedSession dataTaskWithRequest:requestFor(method, query) completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         SGLyricsNoteReply(response, error);
         id message = dig(jsonOf(data), @"message");
         // Not the error itself, whose description holds the request's URL and with it the token.
         if (error || !message) SGLog(@"musixmatch: %@ failed: status %ld, error %@", method, (long)[(NSHTTPURLResponse *)response statusCode], SGErrorCode(error));
-        dispatch_async(dispatch_get_main_queue(), ^{ done([message isKindOfClass:NSDictionary.class] ? message : nil); });
+        dispatch_async(dispatch_get_main_queue(), ^{ done([message isKindOfClass:NSDictionary.class] ? message : error ? nil : @{}); });
     }] resume];
 }
 
@@ -111,9 +112,9 @@ static void withToken(void (^use)(NSString *token)) {
     call(@"token.get", @{}, ^(NSDictionary *message) {
         id fresh = dig(message, @"body/user_token");
         BOOL usable = [fresh isKindOfClass:NSString.class] && [fresh length] && ![fresh isEqualToString:@"UpgradeRequired"];
-        SGLog(@"musixmatch: token %@ (status %@, hint %@)", usable ? @"received" : @"refused", dig(message, @"header/status_code"), dig(message, @"header/hint"));
+        SGLog(@"musixmatch: token %@ (status %@, hint %@)", usable ? @"received" : message ? @"refused" : @"not answered", dig(message, @"header/status_code"), dig(message, @"header/hint"));
         if (usable) [NSUserDefaults.standardUserDefaults setObject:fresh forKey:kTokenKey];
-        else sg_tokenRefused = NSDate.date;
+        else if (message) sg_tokenRefused = NSDate.date;   // a request lost on the way is asked again with the next song
         NSArray<void (^)(NSString *)> *waiting = [sg_tokenWaiting copy];
         [sg_tokenWaiting removeAllObjects];
         for (void (^waiter)(NSString *) in waiting) waiter(usable ? fresh : nil);
@@ -254,6 +255,18 @@ static SGLyricsResult *withTrack(SGLyricsResult *lyrics, id track) {
     return result;
 }
 
+// Musixmatch answers for a music video with the song's lyrics, timed for the song.
+static void fitToVideo(NSString *trackID, SGLyricsResult *lyrics) {
+    SGLyricsQuery *query = SGLyricsQueryFor(trackID);
+    if (!lyrics.synced || !query.video || SGKaraokeVideoKeepsTimes(query.seconds * 1000, lyrics.seconds * 1000)) return;
+    SGLog(@"musixmatch: %@ is a video of %ld s and the lyrics are for %ld s, kept without times", trackID, (long)query.seconds, (long)lyrics.seconds);
+    lyrics.karaokeLines = SGKaraokeLinesUntimed(lyrics.karaokeLines);
+    NSMutableArray<NSNumber *> *starts = [NSMutableArray array];
+    for (NSUInteger i = 0; i < lyrics.texts.count; i++) [starts addObject:@0];
+    lyrics.starts = starts;
+    lyrics.synced = lyrics.wordTimed = NO;
+}
+
 static void ask(NSString *trackID, NSDictionary<NSString *, NSString *> *match, BOOL renewToken) {
     withToken(^(NSString *token) {
         if (!token) {
@@ -287,7 +300,9 @@ static void ask(NSString *trackID, NSDictionary<NSString *, NSString *> *match, 
                   : lyrics.wordTimed ? [NSString stringWithFormat:@"%lu word timed lines", (unsigned long)lyrics.karaokeLines.count]
                   : lyrics.synced ? [NSString stringWithFormat:@"%lu line timed lines", (unsigned long)lyrics.karaokeLines.count]
                   : [NSString stringWithFormat:@"%lu untimed lines", (unsigned long)lyrics.texts.count]);
-            finish(trackID, withTrack(lyrics, dig(calls, @"matcher.track.get/message/body/track")), YES);
+            lyrics = withTrack(lyrics, dig(calls, @"matcher.track.get/message/body/track"));
+            fitToVideo(trackID, lyrics);
+            finish(trackID, lyrics, YES);
         });
     });
 }

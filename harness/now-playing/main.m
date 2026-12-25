@@ -188,10 +188,12 @@ static void translation(void) {
 // A speed Spotify has no word of: the system's bar runs at it from where it is, and so do the lines.
 static void newRate(BOOL lyrics) {
     MPNowPlayingInfoCenter *center = MPNowPlayingInfoCenter.defaultCenter;
+    CFAbsoluteTime setAt = CFAbsoluteTimeGetCurrent();
     center.nowPlayingInfo = spotifyInfo(@"Song", 56, 1);
     runFor(0.5);
+    double expected = 56 + CFAbsoluteTimeGetCurrent() - setAt;
     SGNowPlayingSetRate(8);
-    check([sg_system[MPNowPlayingInfoPropertyPlaybackRate] doubleValue] == 8 && fabs(systemElapsed() - 56.5) < 0.2,
+    check([sg_system[MPNowPlayingInfoPropertyPlaybackRate] doubleValue] == 8 && fabs(systemElapsed() - expected) < 0.2,
           [NSString stringWithFormat:@"the new rate is sent, from %.2f s", systemElapsed()]);
     if (lyrics) {
         runFor(1);
@@ -241,6 +243,19 @@ static void sameTitle(void) {
     SGNowPlayingSetExtras(@"lyrics", nil, nil);
     check(!sg_system[key] && [sg_system[@"other"] isEqual:@"kept"], @"another owner's extra stays on");
     SGNowPlayingSetExtras(@"haptics", nil, nil);
+
+    // The next song's extras, or its having none, set while the info is still the last one's.
+    for (int i = 0; i < 2; i++) {
+        center.nowPlayingInfo = spotifyInfo(@"Intro", 0, 0);
+        SGNowPlayingSetExtras(@"lyrics", @{key: @"fifth"}, @"Intro");
+        SGNowPlayingSetExtras(@"lyrics", i ? nil : @{key: @"sixth"}, @"Outro");
+        center.nowPlayingInfo = spotifyInfo(@"Intro", 0, 0);
+        check([sg_system[key] isEqual:@"fifth"], @"the last song's info written afresh has its extra back");
+        SGNowPlayingSetExtras(@"lyrics", nil, nil);
+        check(!sg_system[key], @"cleared for no song, it goes at once");
+        center.nowPlayingInfo = spotifyInfo(@"Intro", 0, 0);
+        check(!sg_system[key], @"and does not come back");
+    }
 }
 
 static MPMediaItemArtwork *artworkOf(UIColor *color) {

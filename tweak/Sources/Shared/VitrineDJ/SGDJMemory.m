@@ -81,6 +81,7 @@ NSArray<NSDictionary *> *SGDJKeptOf(NSArray<SGDJSet *> *sets) {
         NSMutableDictionary *one = [@{@"songs": set.songs, @"source": set.source.uri, @"kind": @(set.source.kind), @"asked": @(set.asked), @"began": @(set.began)} mutableCopy];
         if (set.tasters) one[@"tasters"] = @YES;
         one[@"seed"] = set.source.seed;
+        one[@"named"] = [set.source.named filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF IN %@", set.songs]];
         one[@"from"] = set.source.from;
         one[@"account"] = set.account;
         one[@"reason"] = set.reason;
@@ -97,6 +98,7 @@ NSArray<SGDJSet *> *SGDJSetsIn(NSArray<NSDictionary *> *kept) {
         set.source = [SGDJSource source:one[@"source"] kind:[one[@"kind"] integerValue]];
         set.source.seed = one[@"seed"];
         set.source.from = one[@"from"];
+        set.source.named = one[@"named"];
         set.songs = one[@"songs"];
         set.asked = [one[@"asked"] boolValue];
         set.tasters = [one[@"tasters"] boolValue];
@@ -108,6 +110,47 @@ NSArray<SGDJSet *> *SGDJSetsIn(NSArray<NSDictionary *> *kept) {
         [sets addObject:set];
     }
     return sets;
+}
+
+#pragma mark - A request
+
+NSDictionary *SGDJRequestKept(SGDJSource *request, NSSet<NSString *> *given, NSNumber *kind, NSString *without, NSString *account, double now) {
+    if (!account || !(request || kind || without)) return nil;
+    enum { kKeptSongs = 100 };   // the closest: an evening has fewer, and Liked Songs can have thousands
+    NSMutableDictionary *kept = [@{@"account": account, @"at": @(now)} mutableCopy];
+    kept[@"without"] = without;
+    if (!request) {
+        kept[@"kind"] = kind;
+        return kept;
+    }
+    NSArray *left = [request.tracks ?: @[] filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSString *song, NSDictionary *bindings) { return ![given containsObject:song]; }]];
+    kept[@"songs"] = [left subarrayWithRange:NSMakeRange(0, MIN(left.count, (NSUInteger)kKeptSongs))];
+    kept[@"name"] = request.name;
+    kept[@"seed"] = request.seed;
+    kept[@"seedName"] = request.seedName;
+    kept[@"following"] = request.following;
+    if (request.ordered) kept[@"ordered"] = @YES;
+    if (request.near) kept[@"near"] = @YES;
+    return kept;
+}
+
+BOOL SGDJRequestStands(NSDictionary *kept, NSString *account, double now) {
+    double at = [kept[@"at"] doubleValue];
+    return kept && [kept[@"account"] isEqualToString:account] && at <= now && now - at < SGDJRequestHolds;
+}
+
+SGDJSource *SGDJRequestIn(NSDictionary *kept) {
+    if (!kept[@"songs"]) return nil;
+    SGDJSource *request = [SGDJSource source:SGDJRequested kind:SGDJKindNow];
+    request.tracks = kept[@"songs"];
+    request.name = kept[@"name"];
+    request.seed = kept[@"seed"];
+    request.seedName = kept[@"seedName"];
+    request.following = kept[@"following"];
+    request.ordered = [kept[@"ordered"] boolValue];
+    if (request.ordered) request.named = request.tracks;
+    request.near = [kept[@"near"] boolValue];
+    return request;
 }
 
 #pragma mark - Not me tonight

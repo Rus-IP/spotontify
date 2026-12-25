@@ -259,7 +259,14 @@ static NSString *tokenIn(NSData *script) {
     return nil;
 }
 
-// The script's name carries a hash that changes with every web player release, so the page names it.
+// After a 403 or a 429, or once Apple's page or script came with no token in it, the catalog is left alone this long:
+// each lookup meanwhile finds nothing at once and is not kept, so it is asked again once the pause is over. Without it
+// every skip sent a search to a catalog that had said to stop, or read the page and the script again.
+static const NSTimeInterval kCatalogPause = 600;
+static NSDate *sg_catalogPausedUntil;
+
+// The script's name carries a hash that changes with every web player release, so the page names it. A page or script lost
+// on the way is asked for again with the next lookup.
 static void readToken(void (^done)(NSString *token)) {
     NSURL *browse = [NSURL URLWithString:kBrowse];
     fetch(requestFor(browse), ^id(NSData *data) {
@@ -270,11 +277,13 @@ static void readToken(void (^done)(NSString *token)) {
     }, ^(NSURL *script, NSInteger status) {
         if (!script) {
             SGLog(@"motion: no web player script on the browse page (%ld)", (long)status);
+            if (status == 200) sg_catalogPausedUntil = [NSDate dateWithTimeIntervalSinceNow:kCatalogPause];
             done(nil);
             return;
         }
         fetch(requestFor(script), ^id(NSData *data) { return tokenIn(data); }, ^(NSString *token, NSInteger scriptStatus) {
             SGLog(@"motion: token %@ in %@", token ? @"found" : @"not found", script.lastPathComponent);
+            if (!token && scriptStatus == 200) sg_catalogPausedUntil = [NSDate dateWithTimeIntervalSinceNow:kCatalogPause];
             done(token);
         });
     });
@@ -303,12 +312,6 @@ static void forgetToken(NSString *token) {
 }
 
 #pragma mark - catalog
-
-// After a 403 or a 429 the catalog is left alone this long: each lookup meanwhile finds nothing at once and is
-// not kept, so it is asked again once the pause is over. Without it every skip sent a search to a catalog that
-// had said to stop.
-static const NSTimeInterval kCatalogPause = 600;
-static NSDate *sg_catalogPausedUntil;
 
 static NSString *escaped(NSString *value) {
     static NSCharacterSet *unreserved;
@@ -364,12 +367,12 @@ static void search(NSString *type, NSString *term, NSString *extend, BOOL renew,
 }
 
 // Runs `look` for a key whose answer is not in memory, once for all who ask meanwhile. `look` calls `answer` exactly once;
-// `keep` is NO for a failure worth asking again.
-static void lookUp(NSString *key, void (^done)(id value), void (^look)(void (^answer)(id value, BOOL keep))) {
+// `keep` is NO for a failure worth asking again, and `kept` tells the callers.
+static void lookUp(NSString *key, void (^done)(id value, BOOL kept), void (^look)(void (^answer)(id value, BOOL keep))) {
     setUp();
     id kept = sg_kept[key] ?: [sg_logos objectForKey:key] ?: albumAnswer(key);
     if (kept) {
-        done(kept == NSNull.null ? nil : kept);
+        done(kept == NSNull.null ? nil : kept, YES);
         return;
     }
     NSMutableArray *waiting = sg_waiting[key];
@@ -390,7 +393,7 @@ static void lookUp(NSString *key, void (^done)(id value), void (^look)(void (^an
                 [sg_logos setObject:value forKey:key cost:(NSUInteger)(size.width * size.height * 4)];
             } else if (keep) sg_kept[key] = value ?: NSNull.null;
         }
-        for (void (^caller)(id) in [callers copy]) caller(value);
+        for (void (^caller)(id, BOOL) in [callers copy]) caller(value, keep);
     });
 }
 
@@ -400,7 +403,7 @@ static void lookUp(NSString *key, void (^done)(id value), void (^look)(void (^an
 // answers are large, but those who ask while it is out share it: an album's page asks for the cover and what is said.
 static void findAlbums(NSString *artist, NSString *album, void (^done)(NSArray *found)) {
     NSString *term = [NSString stringWithFormat:@"%@ %@", artist, SGMotionSearchName(album)];
-    lookUp([@"found\n" stringByAppendingString:term], done, ^(void (^answer)(id, BOOL)) {
+    lookUp([@"found\n" stringByAppendingString:term], ^(id found, BOOL kept) { done(found); }, ^(void (^answer)(id, BOOL)) {
         search(@"albums", term, @"editorialVideo", YES, ^(NSArray *found, BOOL answered) {
             answer(answered ? found ?: @[] : nil, NO);
         });
@@ -421,9 +424,9 @@ static NSArray<NSDictionary *> *editionsIn(NSArray *found, NSString *artist, NSS
     return [named arrayByAddingObjectsFromArray:others];
 }
 
-void SGMotionAlbumAbout(NSString *artist, NSString *album, void (^done)(SGAlbumAbout *about)) {
+void SGMotionAlbumAbout(NSString *artist, NSString *album, void (^done)(SGAlbumAbout *about, BOOL answered)) {
     if (!SGMotionNameKey(artist).length || !SGMotionNameKey(album).length) {
-        done(nil);
+        done(nil, YES);   // nothing to look up by, now or later
         return;
     }
     NSString *key = [NSString stringWithFormat:@"about\n%@\n%@", SGMotionNameKey(artist), plain(album)];
@@ -503,9 +506,9 @@ static NSString *chosenEdition(NSString *artist, NSString *album) {
     return [name isKindOfClass:NSString.class] ? name : nil;
 }
 
-void SGMotionAlbumCover(NSString *artist, NSString *album, SGMotionShape shape, CGFloat pixels, BOOL ahead, void (^done)(NSURL *file)) {
+void SGMotionAlbumCover(NSString *uri, NSString *artist, NSString *album, SGMotionShape shape, CGFloat pixels, BOOL ahead, void (^done)(NSURL *file)) {
     if (!NSThread.isMainThread) {
-        dispatch_async(dispatch_get_main_queue(), ^{ SGMotionAlbumCover(artist, album, shape, pixels, ahead, done); });
+        dispatch_async(dispatch_get_main_queue(), ^{ SGMotionAlbumCover(uri, artist, album, shape, pixels, ahead, done); });
         return;
     }
     NSString *artistKey = SGMotionNameKey(artist), *albumKey = SGMotionNameKey(album);
@@ -515,7 +518,7 @@ void SGMotionAlbumCover(NSString *artist, NSString *album, SGMotionShape shape, 
     }
     NSString *key = [NSString stringWithFormat:@"album\n%ld\n%@\n%@", (long)shape, artistKey, albumKey];
     // The remote file is what is kept: the store may drop its local copy later in the launch.
-    lookUp(key, ^(NSURL *remote) { SGMotionFile(remote, ahead, done); }, ^(void (^answer)(id, BOOL)) {
+    lookUp(key, ^(NSURL *remote, BOOL kept) { SGMotionFile(remote, ahead, done); }, ^(void (^answer)(id, BOOL)) {
         findAlbums(artist, album, ^(NSArray *found) {
             if (!found) {
                 answer(nil, NO);
@@ -527,7 +530,7 @@ void SGMotionAlbumCover(NSString *artist, NSString *album, SGMotionShape shape, 
                 if (video) break;
             }
             NSURL *master = video ? [NSURL URLWithString:video] : nil;
-            SGLog(@"motion: %@ by %@ has %@", album, artist, master ? @"an animated cover" : @"no animated cover");
+            SGLog(@"motion: %@ by %@ has %@", SGLogName(uri, album), SGLogName(uri, artist), master ? @"an animated cover" : @"no animated cover");
             if (!master) {
                 answer(nil, YES);
                 return;
@@ -539,13 +542,18 @@ void SGMotionAlbumCover(NSString *artist, NSString *album, SGMotionShape shape, 
 
 void SGMotionSmallCover(NSString *artist, NSString *album, void (^done)(NSURL *file, BOOL answered)) {
     setUp();
+    // Nothing to look up by, now or later.
+    if (!SGMotionNameKey(artist).length || !SGMotionNameKey(album).length) {
+        done(nil, YES);
+        return;
+    }
     NSString *key = editionKey(artist, album);
     // A tall cover may be a square one, so an album known to have no tall one has none at all.
     if (albumAnswer([NSString stringWithFormat:@"album\n%ld\n%@", (long)SGMotionTall, key]) == NSNull.null) {
         done(nil, YES);
         return;
     }
-    SGMotionAlbumCover(artist, album, SGMotionSquare, 1, NO, ^(NSURL *file) {
+    SGMotionAlbumCover(nil, artist, album, SGMotionSquare, 1, NO, ^(NSURL *file) {
         done(file, file || albumAnswer([NSString stringWithFormat:@"album\n%ld\n%@", (long)SGMotionSquare, key]));
     });
 }
@@ -632,7 +640,7 @@ void SGMotionArtistLogo(NSString *artist, CGFloat pixels, void (^done)(UIImage *
             }, ^(UIImage *logo, NSInteger status) { answer(logo, logo != nil); });
         });
     };
-    lookUp(key, done, ^(void (^answer)(id, BOOL)) {
+    lookUp(key, ^(id logo, BOOL kept) { done(logo); }, ^(void (^answer)(id, BOOL)) {
         SGCatalogRead(key, kLogoLife, ^id(id saved) { return [saved isKindOfClass:NSData.class] ? [UIImage imageWithData:saved] : nil; }, ^(UIImage *logo, BOOL found) {
             if (found) answer(logo, YES);
             else ask(answer);
@@ -652,7 +660,7 @@ void SGMotionSongsWithISRC(NSString *isrc, void (^done)(NSArray *songs)) {
         done(nil);
         return;
     }
-    lookUp([@"isrc\n" stringByAppendingString:isrc], done, ^(void (^answer)(id, BOOL)) {
+    lookUp([@"isrc\n" stringByAppendingString:isrc], ^(id songs, BOOL kept) { done(songs); }, ^(void (^answer)(id, BOOL)) {
         // The phone's own country first, as Apple sells some recordings only there; then the US catalog.
         NSString *region = NSLocale.currentLocale.countryCode.lowercaseString;
         if (![region rangeOfString:@"^[a-z]{2}$" options:NSRegularExpressionSearch].length) region = @"us";

@@ -581,7 +581,7 @@ static NSArray<UIMenuElement *> *menuElements(void) {
     UIControl *connect = connectButton(sg_header.window);
     if (connect) {
         __weak UIControl *weakConnect = connect;
-        [more addObject:[UIAction actionWithTitle:@"Devices" image:[UIImage systemImageNamed:@"hifispeaker"] identifier:nil handler:^(UIAction *a) {
+        [more addObject:[UIAction actionWithTitle:SGL(@"Devices") image:[UIImage systemImageNamed:@"hifispeaker"] identifier:nil handler:^(UIAction *a) {
             if (weakConnect) SGRActivate(weakConnect);
         }]];
     }
@@ -589,7 +589,7 @@ static NSArray<UIMenuElement *> *menuElements(void) {
     UIControl *showAll = SGRHomeTopPicksShowAll(&title);
     if (showAll) {
         __weak UIControl *weakShowAll = showAll;
-        [more addObject:[UIAction actionWithTitle:title.length ? [NSString stringWithFormat:@"Show all · %@", title] : @"Show all"
+        [more addObject:[UIAction actionWithTitle:title.length ? [NSString stringWithFormat:SGL(@"Show all · %@"), title] : SGL(@"Show all")
                                             image:[UIImage systemImageNamed:@"rectangle.stack"] identifier:nil handler:^(UIAction *a) {
             if (weakShowAll) SGRActivate(weakShowAll);
         }]];
@@ -674,7 +674,7 @@ static SGRHomePillButtons *buttonsIn(UIView *header) {
     if (!buttons) {
         buttons = [SGRHomePillButtons new];
         buttons.wrapped = wrappedButton();
-        buttons.filter = pillButton(@"line.3.horizontal.decrease", @"Filter Home");
+        buttons.filter = pillButton(@"line.3.horizontal.decrease", SGL(@"Filter Home"));
         buttons.filter.menu = [UIMenu menuWithChildren:@[[UIDeferredMenuElement elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
             completion(menuElements());
         }]]];
@@ -952,13 +952,15 @@ static CGFloat layoutPill(UIView *header, UIStackView *stack, UIView *face, CGFl
     UIView *glass = glassIn(header);
     CGRect faceFrame = face ? facePlace(stack, face) : CGRectZero;
     CGFloat width = kPillPad + kPillButton + (face ? faceFrame.size.width + kPillPad * 2 : kPillPad);
+    BOOL rtl = SGRRightToLeft(header);
     CGFloat maxX = face ? CGRectGetMaxX(faceFrame) + kPillPad : header.bounds.size.width - SGRSideMargin - SGRSideInsets(header).right;
+    if (rtl) maxX = (face ? CGRectGetMinX(faceFrame) - kPillPad : SGRSideMargin + SGRSideInsets(header).left) + width;
     CGFloat midY = face ? CGRectGetMidY(faceFrame) : CGRectGetMidY(untransformed(stack));
 
     CGRect pill = CGRectMake(round(maxX - width), round(midY - kPillHeight / 2), width, kPillHeight);
     place(glass, pill);
     place(buttons, pill);
-    CGRect filter = CGRectMake(kPillPad, 0, kPillButton, kPillHeight);
+    CGRect filter = CGRectMake(rtl ? width - kPillPad - kPillButton : kPillPad, 0, kPillButton, kPillHeight);
     if (!CGRectEqualToRect(buttons.filter.frame, filter)) buttons.filter.frame = filter;
     NSMutableArray<UIView *> *controls = [NSMutableArray arrayWithObject:buttons.filter];
     if (face) [controls addObject:face];
@@ -972,11 +974,13 @@ static CGFloat layoutPill(UIView *header, UIStackView *stack, UIView *face, CGFl
     SGRHomeWrappedButton *button = buttons.wrapped;
     UIView *chip = wrappedChip(stack);
     BOOL wrapped = chip && wrappedShown(chip, stack);
-    CGFloat leading = CGRectGetMinX(pill);
+    CGFloat leading = rtl ? CGRectGetMaxX(pill) : CGRectGetMinX(pill);
     if (wrapped) {
         NSString *text = wrappedText(chip);
         CGFloat natural = ceil([text sizeWithAttributes:@{NSFontAttributeName : button.label.font}].width) + kWrappedPad * 2;
-        CGFloat room = CGRectGetMinX(pill) - kWrappedGap - (SGRSideMargin + titleWidth + SGRGrid);
+        CGFloat room = rtl
+            ? (header.bounds.size.width - SGRSideMargin - titleWidth - SGRGrid) - (CGRectGetMaxX(pill) + kWrappedGap)
+            : CGRectGetMinX(pill) - kWrappedGap - (SGRSideMargin + titleWidth + SGRGrid);
         CGFloat wide = MIN(natural, floor(room));
         wrapped = wide >= kWrappedMinWidth;
         if (wrapped) {
@@ -984,9 +988,10 @@ static CGFloat layoutPill(UIView *header, UIStackView *stack, UIView *face, CGFl
             [button setText:text chosen:chosen];
             sg_wrappedChosen = chosen;
             // Placed by bounds and center as the capsule is: the row's rise is a transform on it (followScroll).
-            CGRect frame = CGRectMake(CGRectGetMinX(pill) - kWrappedGap - wide, round(midY - kWrappedHeight / 2), wide, kWrappedHeight);
+            CGFloat x = rtl ? CGRectGetMaxX(pill) + kWrappedGap : CGRectGetMinX(pill) - kWrappedGap - wide;
+            CGRect frame = CGRectMake(x, round(midY - kWrappedHeight / 2), wide, kWrappedHeight);
             place(button, frame);
-            leading = CGRectGetMinX(frame);
+            leading = rtl ? CGRectGetMaxX(frame) : CGRectGetMinX(frame);
         }
     }
     sg_wrappedChip = wrapped ? chip : nil;
@@ -1517,6 +1522,25 @@ static void layoutTint(UIView *view) {
     positionTint(tint, page, feed);
 }
 
+// A chip can carry a moving picture (Wrapped's, each December). Rive draws it 60 times a second as long as the chip is in
+// the window, whatever its alpha and with the player over it, so among chips that never show it is put to rest.
+@protocol SGRRivePlayer
+- (void)pause;
+@end
+@protocol SGRRivePicture
+- (id<SGRRivePlayer>)playerDelegate;
+- (void)setPaused:(BOOL)paused;   // MTKView's own ticks
+@end
+
+static void restChips(void) {
+    Class picture = NSClassFromString(@"RiveRuntime.RiveView");
+    SGForEachView(sg_stack, ^(UIView *v) {
+        if (![v isKindOfClass:picture]) return;
+        [((id<SGRRivePicture>)v).playerDelegate pause];
+        [(id<SGRRivePicture>)v setPaused:YES];
+    });
+}
+
 static BOOL findHeader(UIView *view) {
     if (sg_stack && [sg_stack isDescendantOfView:view]) return YES;
     for (UIView *wrapper in view.subviews) {
@@ -1528,6 +1552,7 @@ static BOOL findHeader(UIView *view) {
         if ([sub isKindOfClass:UIStackView.class]) sg_stack = (UIStackView *)sub;
     }
     sg_header = header;
+    restChips();
     if (sg_stack) return YES;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ SGLog(@"redesign home: header stack not found, header left as Spotify's"); });
@@ -1675,7 +1700,8 @@ static BOOL scheduleFridayContentEvent(UIView *source) {
     if (!page || !root.window || ![page isDescendantOfView:root]) return NO;
     if (objc_getAssociatedObject(page, &kFridayEventPendingKey)) return YES;
     objc_setAssociatedObject(page, &kFridayEventPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    __weak UIView *weakPage = page, *weakRoot = root;
+    __weak UIView *weakPage = page;
+    __weak UIView *weakRoot = root;
     dispatch_async(dispatch_get_main_queue(), ^{
         UIView *current = weakPage, *host = weakRoot;
         if (!current) return;
@@ -2042,14 +2068,20 @@ static void layoutHeader(UIViewController *page) {
         face.userInteractionEnabled = YES;
         face.accessibilityElementsHidden = NO;
     }
-    if (stack.semanticContentAttribute != UISemanticContentAttributeForceRightToLeft) {
-        stack.semanticContentAttribute = UISemanticContentAttributeForceRightToLeft;
+    // Against the page's own direction, which puts the avatar, Spotify's first, at the trailing edge.
+    BOOL rtl = SGRRightToLeft(header);
+    UISemanticContentAttribute turned = rtl ? UISemanticContentAttributeForceLeftToRight : UISemanticContentAttributeForceRightToLeft;
+    if (stack.semanticContentAttribute != turned) {
+        stack.semanticContentAttribute = turned;
         [stack setNeedsLayout];
     }
     // Spotify keeps the avatar 16pt from the page's edge, by the stack's margin, which on a closed iPhone Duo is under the
     // clock. Its own margin is kept, and put back when the device opens upright.
     static char kMarginKey;
-    CGFloat side = SGRSideways(header) ? 0 : SGRSideInsets(header).right;
+    UIEdgeInsets sides = SGRSideInsets(header);
+    CGFloat side = SGRSideways(header) ? 0 : rtl ? sides.left : sides.right;
+    // The pill reaches past the avatar in it, and it is the pill that ends at the page's margin.
+    if (face && SGRHomeLook()) side += kPillPad;
     NSNumber *own = objc_getAssociatedObject(stack, &kMarginKey);
     if (side > 0 && !own) {
         own = @(stack.directionalLayoutMargins.leading);
@@ -2058,7 +2090,7 @@ static void layoutHeader(UIViewController *page) {
     if (own) {
         NSDirectionalEdgeInsets margins = stack.directionalLayoutMargins;
         if (margins.leading != own.doubleValue + side) {
-            // Leading: the stack runs right to left here (above).
+            // Leading: the stack runs against the page here (above).
             margins.leading = own.doubleValue + side;
             stack.directionalLayoutMargins = margins;
         }
@@ -2075,7 +2107,8 @@ static void layoutHeader(UIViewController *page) {
     UIFont *font = SGRFont(UIFontTextStyleLargeTitle, UIFontWeightBold, UIContentSizeCategoryLarge);
     if (![title.font isEqual:font]) title.font = font;
 
-    CGFloat pillLeading = face ? CGRectGetMinX(facePlace(stack, face)) : header.bounds.size.width - SGRSideMargin - SGRSideInsets(header).right + SGRGrid;
+    CGFloat pillLeading = face ? CGRectGetMinX(facePlace(stack, face)) : header.bounds.size.width - SGRSideMargin - sides.right + SGRGrid;
+    if (rtl) pillLeading = face ? CGRectGetMaxX(facePlace(stack, face)) : SGRSideMargin + sides.left - SGRGrid;
     if (SGRHomeLook()) {
         CGFloat titleWidth = ceil([text sizeWithAttributes:@{NSFontAttributeName : font}].width);
         pillLeading = layoutPill(header, stack, face, titleWidth);
@@ -2084,7 +2117,11 @@ static void layoutHeader(UIViewController *page) {
 
     CGFloat trailing = pillLeading - SGRGrid;
     CGFloat height = ceil(font.lineHeight);
-    CGFloat leading = SGRSideMargin + SGRSideInsets(header).left;
+    CGFloat leading = SGRContentStart(header);
+    if (rtl) {
+        trailing = header.bounds.size.width - leading;
+        leading = pillLeading + SGRGrid;
+    }
     sg_stackPlace = untransformed(stack);
     sg_headerWidth = header.bounds.size.width;
     CGRect frame = CGRectMake(leading, round(CGRectGetMidY(sg_stackPlace) - height / 2), MAX(0, trailing - leading), height);
@@ -2299,6 +2336,17 @@ static void feedLaidOut(UIViewController *page) {
 %end
 %end
 
+// 9.1.90 has no Rive.
+%group HomeMovingChips
+%hook _TtC11RiveRuntime13RiveViewModel
+- (void)playerWithPlayedWithModel:(id)model {
+    %orig;
+    // Rive reports a start from inside it.
+    dispatch_async(dispatch_get_main_queue(), ^{ restChips(); });
+}
+%end
+%end
+
 %hook _TtC19Home_FunkisPageImpl20FunkisViewController
 - (void)viewDidLayoutSubviews {
     %orig;
@@ -2322,6 +2370,7 @@ static void feedLaidOut(UIViewController *page) {
     if (!SGRedesignedUI()) return;
     %init;
     if (objc_getClass("_TtC16Home_EvoPageImpl39HomeIAEvoLoadableResourceViewController")) %init(HomeIA);
+    if (objc_getClass("_TtC11RiveRuntime13RiveViewModel")) %init(HomeMovingChips);
     sg_followsPlayer = followsPlayer();
     if (SGRHomeLook()) {
         [NSNotificationCenter.defaultCenter addObserverForName:SGRPlayingColourDidChangeNotification object:nil queue:nil

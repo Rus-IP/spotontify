@@ -58,7 +58,9 @@ redesigned player's ⋯ (`LyricsPick.m`, issue #67). Every source is answered by
 - lyrics found for a track once kept as having none take it off the ones without lyrics;
 - while Spicy Lyrics refuses the key, a walk that asked it saves nothing, and the song is asked for again once the key works;
 - a change of the translation language or of Prefer word-by-word timing drops the kept answers but the user's picks and
-  "no lyrics", starts a walk under way over, and tells the lyrics page of the song playing alone.
+  "no lyrics", starts a walk under way over, and tells the lyrics page of the song playing alone;
+- a change of the sources' order does the same and lets "no lyrics" go too, and deleting the saved lyrics leaves none of
+  them in memory.
 
 - starred words (`LyricsWords.m`), with made-up lines:
   - the lyrics go out as they are, the words come in after them in the lines shown and in the page's text, and
@@ -66,6 +68,10 @@ redesigned player's ⋯ (`LyricsPick.m`, issue #67). Every source is answered by
   - the words are read back from the saved file with no source asked, and the file keeps its fetch date;
   - the switch puts the stars back and the words in again without asking, and with it off nothing is asked;
   - a word no source has is asked about once, also after a relaunch, and again a day later when a request failed;
+  - dashes that pause ask nothing, one that stands for a word asks as a star does, LRCLIB as the only source is asked for
+    another of its copies, and a song saved before dashes were looked at is filled when it next plays;
+  - a date to ask again after that an older matcher left does not hold back saved lyrics or a pick, expired or not: they
+    are asked about once more, and kept when no source has the word;
   - an imported file is left as it is;
   - page text from another source than the lines gets the same words;
   - a pick and Automatic each have their own words, and a pick made while words are looked for ends the look.

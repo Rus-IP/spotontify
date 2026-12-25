@@ -411,6 +411,12 @@ NSUInteger SGLyricsBatchSize(void) {
     return 20;
 }
 
+NSUInteger SGLyricsBatchRequestSize(void) {
+    NSUInteger size = SGLyricsBatchSize() ?: NSUIntegerMax;
+    // Anthropic's reply ends at the max_tokens asked for (batchRequest), about 20 songs in.
+    return [chosen()->tag isEqualToString:@"anthropic"] ? MIN(size, 20) : size;
+}
+
 BOOL SGLyricsBatchSkipSaved(void) {
     return SGFlag(SGKeyLyricsBatchSkipSaved, YES);
 }
@@ -606,6 +612,12 @@ static NSString *requestProblem(NSString *who, NSDictionary *reply, NSInteger st
     return nil;
 }
 
+NSArray<NSString *> *SGAITextsIn(NSArray *lines) {
+    NSMutableArray<NSString *> *texts = [NSMutableArray arrayWithCapacity:lines.count];
+    for (id line in lines) [texts addObject:[line isKindOfClass:NSString.class] ? line : @""];
+    return texts;
+}
+
 NSArray<NSString *> *SGAITranslationsIn(NSString *provider, id root, NSInteger status, NSError *error, NSUInteger count, NSString **problem) {
     const SGAIProvider *p = providerFor(provider) ?: &kProviders[0];
     NSString *who = speaker(p);
@@ -613,9 +625,7 @@ NSArray<NSString *> *SGAITranslationsIn(NSString *provider, id root, NSInteger s
     NSString *stopped = nil;
     NSArray *lines = status == 200 && p->answer ? linesIn(p->answer(reply, who, &stopped)) : nil;
     if (lines.count == count) {
-        NSMutableArray<NSString *> *clean = [NSMutableArray arrayWithCapacity:count];
-        for (id line in lines) [clean addObject:[line isKindOfClass:NSString.class] ? line : @""];
-        return clean;
+        return SGAITextsIn(lines);
     }
     *problem = requestProblem(who, reply, status, error);
     if (*problem) return nil;
@@ -637,8 +647,10 @@ NSString *SGLyricsErrorTitle(NSString *error) {
         [error localizedCaseInsensitiveContainsString:@"quota"] || [error containsString:@"429"]) {
         return @"Rate Limit Exceeded";
     }
+    // Nearly every reason ends with where its page is, "Vitrine settings > API keys", which says nothing of the key.
+    NSString *reason = [error stringByReplacingOccurrencesOfString:@"settings > API keys" withString:@""];
     if ([error localizedCaseInsensitiveContainsString:@"turned the key down"] || [error localizedCaseInsensitiveContainsString:@"rejected API key"] ||
-        [error localizedCaseInsensitiveContainsString:@"API key"] || [error localizedCaseInsensitiveContainsString:@"invalid x-api-key"] ||
+        [reason localizedCaseInsensitiveContainsString:@"API key"] || [error localizedCaseInsensitiveContainsString:@"invalid x-api-key"] ||
         [error containsString:@"401"] || [error containsString:@"403"]) {
         return @"Invalid API Key";
     }
@@ -1103,8 +1115,7 @@ static void scanCompletedSongsInStream(NSString *accumulated,
             NSString *slice = [accumulated substringWithRange:NSMakeRange(arrayStart, arrayEnd - arrayStart + 1)];
             id parsed = [NSJSONSerialization JSONObjectWithData:[slice dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
             if ([parsed isKindOfClass:NSArray.class]) {
-                NSMutableArray<NSString *> *clean = [NSMutableArray arrayWithCapacity:[parsed count]];
-                for (id l in parsed) [clean addObject:[l isKindOfClass:NSString.class] ? l : [l description]];
+                NSArray<NSString *> *clean = SGAITextsIn(parsed);
                 [emitted addObject:trackKey];
                 NSArray<NSString *> *expected = songs[trackKey];
                 if (expected && clean.count == expected.count) {
@@ -1395,8 +1406,7 @@ void SGLyricsTranslateBatchWithAI(NSDictionary<NSString *, NSArray<NSString *> *
                     else if ([rawLines[@"translations"] isKindOfClass:NSArray.class]) rawLines = rawLines[@"translations"];
                 }
                 if ([rawLines isKindOfClass:NSArray.class]) {
-                    NSMutableArray<NSString *> *clean = [NSMutableArray array];
-                    for (id l in rawLines) [clean addObject:[l isKindOfClass:NSString.class] ? l : [l description]];
+                    NSArray<NSString *> *clean = SGAITextsIn(rawLines);
                     NSArray<NSString *> *expected = songs[trackKey];
                     if (expected && clean.count == expected.count) {
                         results[trackKey] = clean;
@@ -1416,22 +1426,9 @@ void SGLyricsTranslateBatchWithAI(NSDictionary<NSString *, NSArray<NSString *> *
         BOOL everyBatch = !answered && (error || status != 200 || (!accumulatedText.length && !rawDict && !stopped));
         NSString *problem = nil;
         if (answered >= songs.count) {
-        } else if (error) {
-            problem = error.code == NSURLErrorTimedOut
-                ? [NSString stringWithFormat:@"%@ timed out", who]
-                : [NSString stringWithFormat:@"Could not reach %@", who];
-        } else if (status == 401 || status == 403) {
-            problem = [NSString stringWithFormat:@"%@ rejected API key", who];
-        } else if (status == 404) {
-            problem = [NSString stringWithFormat:@"%@ model not found", who];
-        } else if (status == 429) {
-            problem = [NSString stringWithFormat:@"%@ rate limit reached", who];
-        } else if (status == 503) {
-            problem = [NSString stringWithFormat:@"%@ is busy, try again", who];
-        } else if (status >= 500) {
-            problem = [NSString stringWithFormat:@"%@ is busy right now", who];
-        } else if (status != 200) {
-            problem = [NSString stringWithFormat:@"%@ error (%ld)", who, (long)status];
+        } else if (error || status != 200) {
+            id root = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+            problem = requestProblem(who, [root isKindOfClass:NSDictionary.class] ? root : nil, status, error);
         } else if (stopped) {
             problem = [NSString stringWithFormat:@"%@ stopped early", who];
         } else if (!answered) {
@@ -1533,7 +1530,8 @@ static void askForKey(const SGAIProvider *p) {
         translatorChanged();
     }] : nil;
     if (server) {
-        __weak UIAlertAction *weakPaste = paste, *weakSave = save;
+        __weak UIAlertAction *weakPaste = paste;
+        __weak UIAlertAction *weakSave = save;
         [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
             configure(field, kOpenAIDefaultURL);
             field.text = storedSecret(p, kServerAccount);

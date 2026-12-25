@@ -475,13 +475,13 @@ static __weak SGRHomeFriendsPopover *sg_popover;
     _drawerRow = [UIControl new];
     _drawerRow.isAccessibilityElement = YES;
     _drawerRow.accessibilityTraits = UIAccessibilityTraitButton;
-    _drawerRow.accessibilityLabel = @"Profile and settings";
+    _drawerRow.accessibilityLabel = SGL(@"Profile and settings");
     UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"person.crop.circle"]];
     icon.tintColor = UIColor.whiteColor;
     icon.tag = 1;
     [_drawerRow addSubview:icon];
     UILabel *title = [UILabel new];
-    title.text = @"Profile and settings";
+    title.text = SGL(@"Profile and settings");
     title.font = [UIFont systemFontOfSize:15];
     title.textColor = UIColor.whiteColor;
     title.tag = 2;
@@ -554,9 +554,14 @@ static __weak SGRHomeFriendsPopover *sg_popover;
     self.carousel.frame = CGRectMake(0, kItemTop, width, itemHeight());
     self.rule.frame = CGRectMake(16, height - kRowHeight, width - 32, 1 / UIScreen.mainScreen.scale);
     self.drawerRow.frame = CGRectMake(0, height - kRowHeight, width, kRowHeight);
-    [self.drawerRow viewWithTag:1].frame = CGRectMake(18, (kRowHeight - 22) / 2, 22, 22);
-    [self.drawerRow viewWithTag:2].frame = CGRectMake(52, 0, width - 52 - 40, kRowHeight);
-    [self.drawerRow viewWithTag:3].frame = CGRectMake(width - 30, (kRowHeight - 14) / 2, 9, 14);
+    BOOL rtl = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+    UIView *rowIcon = [self.drawerRow viewWithTag:1];
+    UIView *rowTitle = [self.drawerRow viewWithTag:2];
+    UIView *rowChevron = [self.drawerRow viewWithTag:3];
+    rowIcon.frame = CGRectMake(rtl ? width - 18 - 22 : 18, (kRowHeight - 22) / 2, 22, 22);
+    rowTitle.frame = CGRectMake(rtl ? 40 : 52, 0, width - 52 - 40, kRowHeight);
+    rowChevron.frame = CGRectMake(rtl ? 30 - 9 : width - 30, (kRowHeight - 14) / 2, 9, 14);
+    rowChevron.transform = rtl ? CGAffineTransformMakeScale(-1, 1) : CGAffineTransformIdentity;
     [self fill];
 }
 
@@ -606,11 +611,11 @@ static __weak SGRHomeFriendsPopover *sg_popover;
     } else {
         objc_setAssociatedObject(you.cover, &kOwnTrackKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
     }
-    you.name.text = @"Activity";
+    you.name.text = SGL(@"Activity");
     you.detail.attributedText = nil;
-    you.detail.text = sharing == 1 ? @"On" : sharing == 0 ? @"Off" : @"";
+    you.detail.text = sharing == 1 ? SGL(@"On") : sharing == 0 ? SGL(@"Off") : @"";
     you.detail.textColor = sharing == 1 ? spotifyGreen() : [UIColor colorWithWhite:1 alpha:0.6];
-    you.accessibilityLabel = sharing < 0 ? @"Your activity" : [NSString stringWithFormat:@"Your activity, %@", you.detail.text];
+    you.accessibilityLabel = sharing < 0 ? SGL(@"Your activity") : [NSString stringWithFormat:SGL(@"Your activity, %@"), you.detail.text];
     __weak SGRHomeFriendsPopover *weakSelf = self;
     you.tapped = ^{
         [weakSelf dismiss];
@@ -623,8 +628,8 @@ static __weak SGRHomeFriendsPopover *sg_popover;
     BOOL waiting = sg_friendsStatus < 0 || (sg_friendsFetching && !sg_friends);
     if (othersHidden || (!waiting && !sg_friends.count && sg_friendsStatus != 200)) {
         self.hint.hidden = NO;
-        self.hint.text = othersHidden ? @"Friends' activity is off. Turn it on in sharing settings."
-                                      : @"Couldn't load your friends' activity.";
+        self.hint.text = othersHidden ? SGL(@"Friends' activity is off. Turn it on in sharing settings.")
+                                      : SGL(@"Couldn't load your friends' activity.");
         self.hint.frame = CGRectMake(x, 4, 200, kItemFace);
         x += 200 + kItemGap;
     } else {
@@ -673,7 +678,7 @@ static __weak SGRHomeFriendsPopover *sg_popover;
                 item.detail.text = ago.length ? trackAndAgo(track, ago, item.detail.font, kItemWidth) : track;
                 item.detail.textColor = [UIColor colorWithWhite:1 alpha:0.6];
             }
-            item.accessibilityLabel = [NSString stringWithFormat:@"%@, %@%@", friend.userName, now ? @"listening now, " : @"", track];
+            item.accessibilityLabel = [NSString stringWithFormat:@"%@, %@%@", friend.userName, now ? SGL(@"listening now, ") : @"", track];
             NSString *user = [friend.userURI hasPrefix:@"spotify:user:"] ? [friend.userURI substringFromIndex:13] : friend.userURI;
             item.tapped = ^{
                 SGLog(@"redesign home: friends, the activity sheet of %@", user);
@@ -692,10 +697,10 @@ static __weak SGRHomeFriendsPopover *sg_popover;
     invite.face.alpha = 1;
     invite.ring.hidden = YES;
     invite.cover.hidden = YES;
-    invite.name.text = @"Invite friends";
+    invite.name.text = SGL(@"Invite friends");
     invite.detail.attributedText = nil;
     invite.detail.text = @"";
-    invite.accessibilityLabel = @"Invite friends";
+    invite.accessibilityLabel = SGL(@"Invite friends");
     invite.tapped = ^{
         [weakSelf dismiss];
         openURI(@"spotify:chat-add-friends");
@@ -772,7 +777,8 @@ static void openPopover(UIView *anchor, UIView *face) {
 
 static char kTargetKey, kBadgeKey;
 // Where the last pass put the avatar, so new friends move the badge without waiting for the header's next pass.
-static __weak UIView *sg_friendsHost, *sg_friendsFace;
+static __weak UIView *sg_friendsHost;
+static __weak UIView *sg_friendsFace;
 static CGRect sg_friendsFaceRect;
 
 BOOL SGRHomeFriendsOn(void) {
@@ -787,7 +793,7 @@ void SGRHomeFriendsLayout(UIView *host, CGRect face, UIView *faceView) {
         target = [SGRHomeFriendsTarget new];
         target.isAccessibilityElement = YES;
         target.accessibilityTraits = UIAccessibilityTraitButton;
-        target.accessibilityLabel = @"Friends' activity";
+        target.accessibilityLabel = SGL(@"Friends' activity");
         __weak SGRHomeFriendsTarget *weakTarget = target;
         [target addAction:[UIAction actionWithHandler:^(UIAction *a) {
             SGRHomeFriendsTarget *strong = weakTarget;
@@ -826,7 +832,7 @@ void SGRHomeFriendsLayout(UIView *host, CGRect face, UIView *faceView) {
     CGFloat wide = [badge showFriends:live];
     badge.frame = CGRectMake(CGRectGetMaxX(face) + 9 - wide, CGRectGetMaxY(face) + 6 - kBadgeFace, MAX(wide, 1), kBadgeFace);
     badge.hidden = wide <= 0;
-    target.accessibilityValue = live.count ? [NSString stringWithFormat:@"%lu listening now", (unsigned long)live.count] : nil;
+    target.accessibilityValue = live.count ? [NSString stringWithFormat:SGL(@"%lu listening now"), (unsigned long)live.count] : nil;
     [host bringSubviewToFront:badge];
     // The filter's menu fades the avatar out of the capsule; the faces on it go with it.
     SGRGlassGroupFollow(faceView, badge);

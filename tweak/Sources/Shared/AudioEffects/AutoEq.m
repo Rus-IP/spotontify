@@ -7,6 +7,7 @@
 // and the folder holds "<folder's last part> GraphicEQ.txt", one "GraphicEQ: 20 -0.2; 21 -0.2; ..." line.
 // The file is named after the folder, not the name in brackets: the name can carry a target the folder
 // does not.
+#import "Core/SGLanguage.h"
 #import "Core/SGLog.h"
 #import <stdatomic.h>
 #import "AudioEffects.h"
@@ -79,7 +80,7 @@ static void fetchText(NSURL *url, void (^done)(NSString *text, NSString *error))
     [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
         NSString *text = status == 200 && data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
-        NSString *why = text ? nil : error ? error.localizedDescription : [NSString stringWithFormat:@"GitHub answered %ld", (long)status];
+        NSString *why = text ? nil : error ? error.localizedDescription : [NSString stringWithFormat:SGL(@"GitHub answered %ld"), (long)status];
         // The path names the user's headphones, so it stays out of the log.
         if (why) SGLog(@"autoeq: %@ failed (%@)", [url.pathExtension isEqualToString:@"md"] ? @"the list" : @"a headphone's file", why);
         done(text, why);
@@ -95,7 +96,7 @@ void SGAutoEqLoadIndex(BOOL refresh, void (^done)(NSArray<SGAutoEqHeadphone *> *
             NSArray<SGAutoEqHeadphone *> *headphones = text ? SGAutoEqParseIndex(text) : nil;
             dispatch_async(dispatch_get_main_queue(), ^{
                 // A failed refresh still says so over the saved list.
-                done(headphones.count ? headphones : nil, why ?: (headphones.count ? nil : @"The saved list could not be read"));
+                done(headphones.count ? headphones : nil, why ?: (headphones.count ? nil : SGL(@"The saved list could not be read")));
             });
         });
     };
@@ -108,7 +109,7 @@ void SGAutoEqLoadIndex(BOOL refresh, void (^done)(NSArray<SGAutoEqHeadphone *> *
         // A page that answers but holds no headphones is not kept over a good copy.
         NSArray<SGAutoEqHeadphone *> *headphones = text ? SGAutoEqParseIndex(text) : nil;
         if (!headphones.count) {
-            fromCache(error ?: @"AutoEq's list has no headphones in it");
+            fromCache(error ?: SGL(@"AutoEq's list has no headphones in it"));
             return;
         }
         [text writeToURL:cache atomically:YES encoding:NSUTF8StringEncoding error:nil];
@@ -202,15 +203,22 @@ static NSDictionary *keptOwn(void) {
     return own;
 }
 
-// The Graphic EQ as the user has it without the correction that came on for an output.
-static NSDictionary *ownGraphicEq(void) {
-    NSDictionary *now = graphicEq();
-    if (!followed().length) return now;
-    NSDictionary *kept = keptOwn();
+// The Graphic EQ as the user has it without the correction that plays.
+static NSDictionary *replacedGraphicEq(void) {
+    NSDictionary *now = graphicEq(), *kept = keptOwn();
     if (kept) return kept;
-    // The correction was picked before its output was remembered, so there is nothing to go back to: it goes off.
+    // A correction with nothing kept for it (an older version's pick): there is nothing to go back to, so it goes off.
     BOOL replaced = [NSUserDefaults.standardUserDefaults objectForKey:SGKeyDSPOutputOwn] != nil;
     return !replaced && correctionInUse() ? @{@"nodes": now[@"nodes"], @"headphone": @"", @"on": @NO} : now;
+}
+
+// The same on a move between outputs, where a correction picked for no output in particular is the user's own.
+// What that one replaced goes along as `under`.
+static NSDictionary *ownGraphicEq(void) {
+    if (followed().length) return replacedGraphicEq();
+    NSMutableDictionary *now = [graphicEq() mutableCopy];
+    now[@"under"] = keptOwn();
+    return now;
 }
 
 // The output playing now remembers what the Graphic EQ plays, when it is remembered.
@@ -226,7 +234,7 @@ static void rememberPick(void) {
 BOOL SGAutoEqApplyText(NSString *path, NSString *text) {
     NSString *line = SGDSPGraphicEqLine(text);
     if (!line || !path.length) return NO;
-    NSDictionary *own = entryOf(sg_outputUID) ? ownGraphicEq() : nil;
+    NSDictionary *own = entryOf(sg_outputUID) ? ownGraphicEq() : replacedGraphicEq();
     SGDSPSetString(SGKeyDSPGraphicEqNodes, line);
     SGDSPSetString(SGKeyDSPGraphicEqHeadphone, path);
     SGDSPSetSwitch(SGKeyDSPGraphicEq, YES);
@@ -236,6 +244,9 @@ BOOL SGAutoEqApplyText(NSString *path, NSString *text) {
     rememberPick();
     return YES;
 }
+
+// Counts the picks, None too: a headphone's file that arrives after a newer pick is dropped.
+static NSUInteger sg_picks;
 
 // None on this output: the user's own Graphic EQ is back, and when that is a correction too it goes off, and is kept
 // for the outputs that remember nothing.
@@ -248,15 +259,15 @@ static void applyNone(NSDictionary *own, BOOL fromPreset) {
 }
 
 void SGAutoEqTakeOff(void) {
+    sg_picks++;
     if (entryOf(sg_outputUID)) {
         applyNone(ownGraphicEq(), NO);
         rememberPick();
         return;
     }
-    // A forgotten output's correction plays on as a plain pick, and what it replaced is still kept.
     NSDictionary *kept = keptOwn();
     if (kept) setGraphicEq(kept);
-    else takeOff();
+    takeOff();   // what was kept can be a correction too, from a preset
     keepOwn(nil);
 }
 
@@ -365,7 +376,8 @@ void SGAutoEqOutputChanged(NSString *uid, NSString *name) {
             if (!fromPreset) setGraphicEq(own);
             SGLog(@"autoeq: an output connected with nothing remembered, the last one's correction off");
             setFollowed(@"");
-            keepOwn(nil);
+            id under = own[@"under"];
+            keepOwn(!fromPreset && [under isKindOfClass:NSDictionary.class] ? under : nil);
         }
     }
     changed();
@@ -431,16 +443,36 @@ NSArray<NSDictionary<NSString *, NSString *> *> *SGAutoEqRememberedOutputs(void)
     return list;
 }
 
+// A pick made while `uid` played, whose file is here now. When audio went to another output meanwhile, it leaves what
+// it would have left had the file come before the move.
+static BOOL applyPick(NSString *path, NSString *text, NSString *uid) {
+    BOOL moved = uid && ![uid isEqualToString:sg_outputUID];
+    NSDictionary *picked = entryOf(uid);
+    // One of the user's presets, loaded as this output came, has a Graphic EQ of its own that plays here.
+    BOOL fromPreset = moved && [SGDSPUserPresetNames() containsObject:outputPreset(sg_outputUID) ?: @""];
+    if (!moved || (!picked && !fromPreset && !entryOf(sg_outputUID))) return SGAutoEqApplyText(path, text);
+    NSString *line = SGDSPGraphicEqLine(text);
+    if (!line || !path.length) return NO;
+    if (picked) setOutput(uid, @{@"name": stringIn(picked, @"name"), @"path": path, @"nodes": line});
+    else applyRemembered(sg_outputUID, @{@"nodes": line, @"headphone": path, @"on": @YES}, fromPreset);
+    if (!SGDSPSwitch(SGKeyDSP)) SGDSPSetSwitch(SGKeyDSP, YES);
+    changed();
+    return YES;
+}
+
 void SGAutoEqApply(SGAutoEqHeadphone *headphone, void (^done)(NSString *)) {
     NSURL *url = SGAutoEqGraphicEqURL(headphone.path);
     if (!url) {
-        done(@"Its address could not be made");
+        done(SGL(@"Its address could not be made"));
         return;
     }
+    NSUInteger pick = ++sg_picks;
+    NSString *uid = sg_outputUID;
     fetchText(url, ^(NSString *text, NSString *error) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (error) done(error);
-            else done(SGAutoEqApplyText(headphone.path, text) ? nil : @"The file is not a GraphicEQ line");
+            if (pick != sg_picks) done(nil);
+            else if (error) done(error);
+            else done(applyPick(headphone.path, text, uid) ? nil : SGL(@"The file is not a GraphicEQ line"));
         });
     });
 }

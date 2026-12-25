@@ -624,7 +624,8 @@ static void setPath(CAShapeLayer *shape, UIBezierPath *path, CAMediaTimingFuncti
         return;
     }
     [self hold:nil];
-    if (_dragged) [self placeMarksAnimated:YES];
+    // A tap too: it may have stopped the part on its way back.
+    [self placeMarksAnimated:YES];
 }
 
 - (void)carry:(SGStageMark *)mark to:(CGPoint)to {
@@ -681,6 +682,10 @@ static void setPath(CAShapeLayer *shape, UIBezierPath *path, CAMediaTimingFuncti
     _reach.opacity = held ? 1 : 0;
     for (SGStageMark *mark in _marks) if (mark == held || mark == was) [self shine:mark];
     [CATransaction commit];
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        if (!held) [self placeNames];
+        return;
+    }
     [UIView animateWithDuration:0.25 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0
                         options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
         for (SGStageMark *mark in self->_marks) mark.transform = mark == held ? CGAffineTransformMakeScale(1.2, 1.2) : CGAffineTransformIdentity;

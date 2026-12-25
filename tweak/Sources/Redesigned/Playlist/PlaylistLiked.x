@@ -264,6 +264,7 @@ UIImage *SGRPlaylistArtistPhoto(UIView *root, UIView *layout) {
     if (!artist) return likedArtwork(layout);
     if (!sPhotos) {
         sPhotos = [NSCache new];
+        sPhotos.countLimit = 8;   // 1.6 MB each
         sPhotosAsked = [NSMutableSet set];
         sPhotosFailed = [NSMutableDictionary dictionary];
     }
@@ -303,7 +304,7 @@ static CGFloat coverRoom(void) {
     CGSize screen = UIScreen.mainScreen.bounds.size;
     CGFloat width = MIN(screen.width, screen.height), room = kCoverRoom - SGRSpotifyCoverSide(kCoverRoomWidth);
     if (SGRFullBleedCovers()) return room + SGRSpotifyCoverSide(width);
-    return room + SGRSquareCoverSide(width) + SGRSquareCoverTop(width) - 68;
+    return room + SGRPlaylistSquareSide(width, nil) + SGRSquareCoverTop(width) - 68;
 }
 
 static CGFloat roomierHeight(CGFloat height) {

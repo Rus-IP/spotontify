@@ -37,7 +37,9 @@
 #import "Shared/Navigation/Links.h"
 #import "Shared/Player/PlayerEvents.h"
 #import "Shared/Player/PlayerState.h"
+#import "Shared/Player/PlayerVoice.h"
 #import "Shared/Sing/Sing.h"
+#import "Shared/VitrineDJ/VitrineDJ.h"
 #import "Redesigned/ContextMenu/ContextMenu.h"
 #import "Player.h"
 #import "SGRLyricLine.h"
@@ -124,7 +126,7 @@ static id<SPTPlayer> player(void) {
     SGRArtworkField *_field;
     SGRLandscapeCover *_cover;
     SGMarqueeLabel *_title, *_artist;
-    SGRGlyphButton *_add, *_more;
+    SGRGlyphButton *_refuse, *_add, *_more;   // _refuse: the DJ's X, as in the upright player (PlayerHeader.x)
     UIView *_controls;               // everything the lyrics take the place of
     SGRPlayerScrubber *_scrubber;
     SGRLyricLineView *_line;         // the one being sung, nil when it is switched off
@@ -140,6 +142,7 @@ static id<SPTPlayer> player(void) {
     SGRPlayerSides _sides;           // for the size it has now
     BOOL _touching, _episode;
     NSString *_uri;                  // the track _artist is of
+    BOOL _voice;                     // or the DJ's words before it
     NSTimer *_rest, *_progress;
     UITapGestureRecognizer *_wake;
 }
@@ -176,7 +179,7 @@ static id<SPTPlayer> player(void) {
 }
 
 - (SGRGlyphButton *)button:(NSString *)symbol size:(CGFloat)size label:(NSString *)label in:(UIView *)host tap:(void (^)(SGRLandscapeLyricsController *screen))tap {
-    SGRGlyphButton *button = [SGRGlyphButton buttonWithSymbol:symbol pointSize:size title:label];
+    SGRGlyphButton *button = [SGRGlyphButton buttonWithSymbol:symbol pointSize:size title:SGL(label)];
     __weak SGRLandscapeLyricsController *weakSelf = self;
     button.onTap = ^{
         SGRLandscapeLyricsController *screen = weakSelf;
@@ -218,6 +221,8 @@ static id<SPTPlayer> player(void) {
         SGRActivate(addControl());
         [screen readButtonsLater];
     }];
+    _refuse = [self button:@"xmark" size:kAddSize label:@"Not this song" in:view tap:^(SGRLandscapeLyricsController *screen) { SGVitrineDJRefuse(); }];
+    _refuse.hidden = YES;
     _more = [self button:@"ellipsis" size:kMoreSize label:@"More" in:view tap:^(SGRLandscapeLyricsController *screen) {
         SGRActivate(spotifyControl(@"Context menu", &kMoreKey));
     }];
@@ -228,6 +233,7 @@ static id<SPTPlayer> player(void) {
     if (SGRPlayerLyricLineOn()) {
         _line = [SGRLyricLineView new];
         [_controls insertSubview:_line belowSubview:_scrubber];
+        [self holdLine];
     }
     _chorus = [SGRChorusButton new];
     [_chorus addTarget:_scrubber action:@selector(forgetSeek) forControlEvents:UIControlEventTouchUpInside];
@@ -287,14 +293,27 @@ static id<SPTPlayer> player(void) {
     [center addObserver:self selector:@selector(holdField) name:SGRPlayerMotionDidChangeNotification object:nil];
     [center addObserver:self selector:@selector(showRoute) name:SGRPlayerRouteDidChangeNotification object:nil];
     [center addObserver:self selector:@selector(wake) name:UIAccessibilityVoiceOverStatusDidChangeNotification object:nil];
-    [center addObserver:self selector:@selector(runProgress) name:UIApplicationDidBecomeActiveNotification object:nil];
-    [center addObserver:self selector:@selector(stopProgress) name:UIApplicationWillResignActiveNotification object:nil];
+    [center addObserver:self selector:@selector(becameActive) name:UIApplicationDidBecomeActiveNotification object:nil];
+    [center addObserver:self selector:@selector(willResignActive) name:UIApplicationWillResignActiveNotification object:nil];
 }
 
 - (void)dealloc {
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [_rest invalidate];
     [_progress invalidate];
+}
+
+- (void)becameActive {
+    [self runProgress];
+    [self restartRest];
+}
+
+// The buttons are there on the way back, as in the portrait player.
+- (void)willResignActive {
+    [self stopProgress];
+    [self setAlone:NO];
+    [_rest invalidate];
+    _rest = nil;
 }
 
 - (BOOL)upright {
@@ -323,9 +342,11 @@ static id<SPTPlayer> player(void) {
     [self restartRest];
 }
 
-// The sung line is not said twice: beside the lyrics it goes.
+// The sung line is not said twice: beside the lyrics it goes. It goes too while Spotify's lyrics are switched off.
 - (void)holdLine {
-    _line.held = _lines;
+    BOOL wanted = SGRPlayerLyricLineWanted();
+    _line.held = _lines || !wanted;
+    _line.alpha = wanted ? 1 : 0;
     _line.hidden = _lines && _sides.two;
 }
 
@@ -352,14 +373,21 @@ static id<SPTPlayer> player(void) {
     button.center = CGPointMake(round(x), y);
 }
 
-// The glyphs stand on the column's two edges, the 44pt squares they are touched in past them.
+// The glyphs stand on the column's two edges, the 44pt squares they are touched in past them. In a right to left language
+// ⋯ and + are on the left, as in the upright player.
 - (void)placeHead:(CGFloat)middle left:(CGFloat)left right:(CGFloat)right {
-    [self placeButton:_more x:right - kMoreSize / 2 y:middle];
-    [self placeButton:_add x:right - kMoreSize / 2 - kHeadGap y:middle];
+    BOOL rtl = SGRRightToLeft(self.view);
+    CGFloat end = rtl ? left + kMoreSize / 2 : right - kMoreSize / 2;
+    [self placeButton:_more x:end y:middle];
+    [self placeButton:_add x:rtl ? end + kHeadGap : end - kHeadGap y:middle];
     CGFloat titleHeight = ceil(_title.font.lineHeight), artistHeight = ceil(_artist.font.lineHeight);
-    CGFloat textWidth = CGRectGetMinX(_add.hidden ? _more.frame : _add.frame) - left, textTop = round(middle - (titleHeight + artistHeight) / 2);
-    _title.frame = CGRectMake(left, textTop, textWidth, titleHeight);
-    _artist.frame = CGRectMake(left, textTop + titleHeight, textWidth, artistHeight);
+    UIView *last = _add.hidden ? _more : _add;
+    [self placeButton:_refuse x:last.center.x + (rtl ? kHeadGap : -kHeadGap) y:middle];
+    CGRect beside = (_refuse.hidden ? last : _refuse).frame;
+    CGFloat textLeft = rtl ? CGRectGetMaxX(beside) : left, textWidth = (rtl ? right : CGRectGetMinX(beside)) - textLeft;
+    CGFloat textTop = round(middle - (titleHeight + artistHeight) / 2);
+    _title.frame = CGRectMake(textLeft, textTop, textWidth, titleHeight);
+    _artist.frame = CGRectMake(textLeft, textTop + titleHeight, textWidth, artistHeight);
 }
 
 - (void)placeBar:(CGFloat)y left:(CGFloat)left right:(CGFloat)right {
@@ -487,17 +515,20 @@ static id<SPTPlayer> player(void) {
 
 - (void)playerStateDidChange:(SPTPlayerState *)state {
     if (!state) return;
+    state = SGPlayerVoiceShown(state);
+    BOOL voice = SGPlayerVoice();
     NSString *uri = SGURIString(state.track.URI);
     _title.text = state.track.trackTitle;
-    if (![uri isEqualToString:_uri]) {
+    if (![uri isEqualToString:_uri] || voice != _voice) {
         _uri = uri;
+        _voice = voice;
         // Every artist, as Spotify's own line has them. An episode has none, and its show is its album.
         NSArray<NSString *> *artists = [SGArtistsOfTrack(state.track) valueForKey:SGArtistName];
         _artist.text = artists.count ? [artists componentsJoinedByString:@", "] : state.track.artistName.length ? state.track.artistName : state.track.metadata[@"album_title"];
         [self readButtonsLater];
     }
     [_play.glyph setSymbol:state.isPaused ? @"play.fill" : @"pause.fill" animated:YES];
-    _play.accessibilityLabel = _play.largeContentTitle = state.isPaused ? @"Play" : @"Pause";
+    _play.accessibilityLabel = _play.largeContentTitle = SGL(state.isPaused ? @"Play" : @"Pause");
     BOOL episode = [uri hasPrefix:@"spotify:episode:"];
     if (episode != _episode) {
         _episode = episode;
@@ -508,6 +539,11 @@ static id<SPTPlayer> player(void) {
     [self holdField];
     [self showModes];
     [self readAdd];
+    BOOL refuses = SGVitrineDJCanRefuse();
+    if (_refuse.hidden == refuses) {
+        _refuse.hidden = !refuses;
+        [self.view setNeedsLayout];
+    }
     // A pause brings the buttons back and keeps them; playing again, from here or anywhere, starts the clock.
     if (state.isPaused) [self wake];
     else if (!_rest && !_alone) [self restartRest];
@@ -524,7 +560,7 @@ static id<SPTPlayer> player(void) {
 - (void)showJump:(SGRGlyphButton *)button symbol:(NSString *)symbol label:(NSString *)label {
     button.glyph.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithPointSize:_episode ? kJumpSize : kSkipSize];
     [button.glyph setSymbol:symbol animated:NO];
-    button.accessibilityLabel = button.largeContentTitle = label;
+    button.accessibilityLabel = button.largeContentTitle = SGL(label);
     [button setNeedsLayout];
 }
 
@@ -588,7 +624,7 @@ static id<SPTPlayer> player(void) {
 
 - (void)showProgress {
     if ([self linesOverControls]) return;
-    SPTPlayerState *state = SGPlayerState();
+    SPTPlayerState *state = SGPlayerVoiceShown(SGPlayerState());
     [_scrubber showPosition:state.isPaused ? state.positionAsOfTimestamp : state.position duration:state.duration];
 }
 
@@ -663,6 +699,7 @@ static id<SPTPlayer> player(void) {
     UIView *view = self.view, *stage = _stage;
     if (lines) {
         if (!_lyrics) [self makeLyrics];
+        _lyrics.seeksBelow = _lyrics.seeksAbove = 0;   // closed on their own, they kept the limits of that
         // Out of the window while they are away, so their display link stops with them.
         [view insertSubview:stage aboveSubview:_controls];
         // In its place before it fades in, or it would grow into it.
@@ -702,7 +739,7 @@ static id<SPTPlayer> player(void) {
 
 - (void)showButtons:(BOOL)shown {
     // Keeping the title (Player.h), the title and the artist stay over the lines.
-    NSArray<UIView *> *fading = @[_add, _more, _lyricsButton, _route, _routeName, _queue];
+    NSArray<UIView *> *fading = @[_refuse, _add, _more, _lyricsButton, _route, _routeName, _queue];
     if (SGRLyricsHideMode() != SGRLyricsHideControls) fading = [fading arrayByAddingObjectsFromArray:@[_title, _artist]];
     for (UIView *view in fading) view.alpha = shown ? 1 : 0;
     // Its own mark of whether there are lyrics to open, over the alpha just written.
@@ -743,10 +780,12 @@ static id<SPTPlayer> player(void) {
 - (void)restartRest {
     [_rest invalidate];
     _rest = nil;
-    if (![self linesOverControls] || _alone || _touching || SGRLyricsHideMode() == SGRLyricsHideOff || SGPlayerState().isPaused || UIAccessibilityIsVoiceOverRunning()) return;
+    if (![self linesOverControls] || _alone || _touching || SGRLyricsHideMode() == SGRLyricsHideOff || SGPlayerState().isPaused || UIAccessibilityIsVoiceOverRunning()
+        || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     __weak SGRLandscapeLyricsController *weakSelf = self;
     _rest = [NSTimer scheduledTimerWithTimeInterval:kLandscapeRest repeats:NO block:^(NSTimer *timer) {
         SGRLandscapeLyricsController *screen = weakSelf;
+        if (!screen) return;
         // A menu or a sheet over the lines keeps the buttons up, and so does Sing getting ready: the clock runs again.
         if (SGSingCurrentState() != SGSingStatePreparing) [screen rest];
         if (!screen->_alone) [screen restartRest];
@@ -757,6 +796,7 @@ static id<SPTPlayer> player(void) {
 - (void)touching:(BOOL)touching {
     if (touching == _touching) return;
     _touching = touching;
+    if (touching) SGRPlayerLyricsStayAway();
     if (!_alone) [self restartRest];
 }
 
@@ -851,9 +891,14 @@ void SGRPlayerLandscapeLyricsChanged(void) {
 }
 
 void SGRPlayerLandscapeLyricLineChanged(void) {
-    UIView *view = shownScreen().viewIfLoaded;
-    if (!view.window) return;
+    SGRLandscapeLyricsController *screen = shownScreen();
+    UIView *view = screen.viewIfLoaded;
+    if (!view.window) {
+        [screen holdLine];
+        return;
+    }
     SGRAnimateLayout(view, ^{
+        [screen holdLine];
         [view setNeedsLayout];
         [view layoutIfNeeded];
     }, nil);

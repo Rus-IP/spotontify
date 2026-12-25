@@ -184,7 +184,7 @@ void SGRPlayerLyricsChanged(void) {
 void SGRPlayerLyricsButtonFollow(SGRGlyphButton *glyph) {
     if (!glyph) return;
     BOOL episode = playingEpisode() != nil;
-    glyph.accessibilityLabel = glyph.largeContentTitle = episode ? @"Transcript" : @"Lyrics";
+    glyph.accessibilityLabel = glyph.largeContentTitle = SGL(episode ? @"Transcript" : @"Lyrics");
     BOOL enabled = SGRPlayerLyricsAvailable() || SGRPlayerLyricsOpen() || episode, open = SGRPlayerLyricsOpen();
     BOOL wasOpen = [glyph.glyph.symbol isEqualToString:kLyricsSymbolOpen];
     if (glyph.enabled == enabled && wasOpen == open) return;
@@ -205,7 +205,7 @@ void SGRPlayerLyricsButtonFollow(SGRGlyphButton *glyph) {
 }
 
 SGRGlyphButton *SGRPlayerMakeLyricsButton(void) {
-    SGRGlyphButton *glyph = [SGRGlyphButton buttonWithSymbol:kLyricsSymbol pointSize:kLyricsGlyphSize title:@"Lyrics"];
+    SGRGlyphButton *glyph = [SGRGlyphButton buttonWithSymbol:kLyricsSymbol pointSize:kLyricsGlyphSize title:SGL(@"Lyrics")];
     glyph.glyph.tintColor = SGRSecondary();
     glyph.onTap = ^{ lyricsTapped(); };
     SGRPlayerLyricsMenuWatch(glyph);
@@ -233,6 +233,8 @@ SGRGlyphButton *SGRPlayerLyricsGlyphIn(UIView *host) {
     sg_lyricsGlyph = glyph;
     return glyph;
 }
+
+SGRGlyphButton *SGRPlayerLyricsGlyph(void) { return sg_lyricsGlyph; }
 
 #pragma mark - the Music app's glyphs
 

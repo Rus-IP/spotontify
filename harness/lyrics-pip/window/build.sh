@@ -9,7 +9,7 @@ APP=$HERE/build/LyricsPiPWindow.app
 SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
 rm -rf "$APP"; mkdir -p "$APP"
 xcrun -sdk iphonesimulator clang -target arm64-apple-ios17.0-simulator -isysroot "$SDK" -fobjc-arc -g -O0 -Wall -I"$SRC" \
-    "$HERE/main.m" "$HERE/../../scene.m" "$SRC/Shared/LyricsPiP/LyricsPiP.m" "$SRC/Shared/LyricsPiP/SGLyricsPiPFrame.m" \
+    "$HERE/main.m" "$HERE/../../scene.m" "$SRC/Shared/LyricsPiP/LyricsPiP.m" "$SRC/Shared/Player/PlayerVoice.m" "$SRC/Shared/LyricsPiP/SGLyricsPiPFrame.m" \
     "$SRC/Shared/LockScreenLyrics/SGLyricsClip.m" "$SRC/Shared/Lyrics/KaraokeTiming.m" "$SRC/Shared/Lyrics/KaraokeLines.m" \
     "$SRC/Shared/Lyrics/Romanise.m" "$SRC/Core/SGPrefs.m" "$SRC/Core/SGLog.m" \
     -framework UIKit -framework Foundation -framework AVFoundation -framework AVKit -framework CoreMedia -framework CoreVideo \
@@ -42,10 +42,16 @@ PLIST
 [ -n "$1" ] || { echo "built $APP"; exit 0; }
 codesign -f -s - "$APP" >/dev/null 2>&1
 xcrun simctl install "$1" "$APP"
-xcrun simctl launch --terminate-running-process --console-pty "$1" com.vojta.lyricspipwindow $2 | while IFS= read -r line; do
+xcrun simctl launch --terminate-running-process --console-pty "$1" com.vojta.lyricspipwindow $2 | {
+passed=
+while IFS= read -r line; do
     printf '%s\n' "$line"
     case $line in
+        *"all passed"*) passed=1 ;;
         *"> leave"*) xcrun simctl launch "$1" com.apple.Preferences >/dev/null ;;
         *"> come back"*) xcrun simctl launch "$1" com.vojta.lyricspipwindow >/dev/null ;;
     esac
 done
+# `held` and `stay` say no such line: they stay up for a person to look at.
+case $2 in held|stay) ;; *) [ -n "$passed" ] ;; esac
+}

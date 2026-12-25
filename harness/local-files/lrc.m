@@ -75,7 +75,7 @@ static BOOL delete(NSString *name) {
 }
 
 static NSURL *fileNamed(NSString *name, NSData *data) {
-    NSURL *url = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:name];
+    NSURL *url = [[NSURL fileURLWithPath:NSHomeDirectory()] URLByAppendingPathComponent:name];   // a home of its own (build.sh)
     [data writeToURL:url atomically:YES];
     return url;
 }
@@ -100,7 +100,7 @@ int main(void) {
 
         // Refusals: empty, too large, no "]".
         CHECK(!import(lrc(@"empty.lrc", @""), nil, &error) && error);
-        CHECK(!import(fileNamed(@"big.lrc", [NSMutableData dataWithLength:1024 * 1024 + 1]), nil, &error));
+        CHECK(!import(fileNamed(@"big.lrc", [NSMutableData dataWithLength:1024 * 1024 + 1]), nil, &error) && [error.localizedDescription containsString:@"1 MB"]);
         CHECK(!import(lrc(@"words.lrc", @"just some words"), nil, &error));
         CHECK(SGImportedLRCFiles().count == 0);
 

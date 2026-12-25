@@ -1,5 +1,6 @@
 #import "Core/SGCore.h"
 #import "Shared/AppIcon/AppIcon.h"
+#import "SGFontPreview.h"
 #import "Shared/Fonts/Fonts.h"
 #import "Shared/LyricsTranslation/LyricsTranslation.h"
 #import "Redesigned/Player/Player.h"
@@ -118,18 +119,17 @@ SGModRow *SGRedesignedUIRow(void) {
     return SGNeedsRestart(SGWithTile(redesign, @"sparkles", SGColorRGB(SGLookTile)));
 }
 
-// The stored look's own rows, then the font, the app icon and the AI badges, which work under either look on any iOS.
+// The stored look's own rows, then the Font card, the app icon and the AI badges, which work under either look on any iOS.
 // Redesigned UI itself leads Mod Settings' main page.
 UIViewController *SGAppearancePage(void) {
-    NSMutableArray<SGModRow *> *everywhere = [NSMutableArray arrayWithArray:SGAppFontRows()];
-    SGModRow *icon = SGAppIconRow();
-    if (icon) [everywhere addObject:icon];
     NSMutableArray<SGModSection *> *sections = [@[
         SGSection(nil, SGRedesignedUIStored() ? SGRAppearanceRows() : SGNativeAppearanceRows()),
     ] mutableCopy];
     SGModSection *glass = SGRedesignedUIStored() ? SGRGlassSection() : nil;
     if (glass) [sections addObject:glass];
-    [sections addObject:SGSection(nil, everywhere)];
+    [sections addObject:SGAppFontSection([SGFontPreview new])];
+    SGModRow *icon = SGAppIconRow();
+    if (icon) [sections addObject:SGSection(nil, @[icon])];
     [sections addObject:SGSection(nil, @[SGRWithLooks(SGAIBadgesRow(), SGRMiniatureArtists, SGRMiniatureAIBadge)])];
     return [[SGModPage alloc] initWithTitle:@"Appearance" intro:SGRestartNote sections:sections footer:nil];
 }
@@ -246,13 +246,12 @@ UIViewController *SGPlayerSettingsPage(void) {
     SGModSection *lossless = SGNotedSection(@"Lossless", @[files], @"Put FLAC or ALAC files in Files › Spotify › Lossless.");
 
     // The redesign's page leads with a card of its player and the background's control, the background's
-    // rows, the controls and the Mini player section among these.
+    // rows and the controls among these. The mini player's settings are on Tab bar & mini player.
     if (!native) return SGRPlayerSettingsPage(@[speed, sleepTimerSection()],
         SGSection(@"On the player", @[SGNeedsRestart(SGShownRow(@"Shuffle", nil, SGRKeyPlayerHideShuffle)),
                                       SGNeedsRestart(SGShownRow(@"Repeat", nil, SGRKeyPlayerHideRepeat)), video, tilt]),
         @[taps, pip, lossless]);
     NSMutableArray<SGModSection *> *sections = [NSMutableArray arrayWithObjects:speed, sleepTimerSection(), taps, SGSection(nil, @[
-        SGWithTile(SGFormerly(SGIndexedPageRow(@"Mini player", ^UIViewController *{ return SGNowPlayingBarSettingsPage(); }), @"Now playing bar"), @"rectangle.bottomthird.inset.filled", UIColor.systemPinkColor),
         SGWithTile(SGIndexedPageRow(@"Queue & devices", ^UIViewController *{ return SGQueueSettingsPage(); }), @"text.line.first.and.arrowtriangle.forward", UIColor.systemIndigoColor),
     ]), nil];
     // The native look's own parts, Shuffle and Repeat among them, have their own keys and come before the shared two.

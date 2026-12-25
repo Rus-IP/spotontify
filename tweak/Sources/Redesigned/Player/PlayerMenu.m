@@ -9,7 +9,7 @@
 //     Customize Player        the player's look in a sheet under the cover (PlayerCustomize.m)
 //     Lyrics Source           a song's lyrics from another source than the one the order chose (issue #67), in a
 //                             popover from the ⋯ that asks every source and lists each as it answers
-//     Lyrics timing           this song's lyrics earlier or later than the Lyrics page's Delay has them, in steps
+//     Lyrics Timing           this song's lyrics earlier or later than the Lyrics page's Delay has them, in steps
 //                             of 0.1 and 0.5 s that leave the menu open, shown only for a song with timed lyrics
 //     Lyrics in Picture in Picture   the song's lyrics in the system's small window over other apps
 //                             (Shared/LyricsPiP), shown only for a song with timed lyrics
@@ -144,7 +144,7 @@ static NSNotificationName const kLiveLyricsRowsChanged = @"Vitrine.LiveLyricsRow
 @end
 @implementation SGRLiveLyricsWatcher
 - (void)playerStateDidChange:(SPTPlayerState *)state {
-    NSString *track = SGKaraokePlayingTrack();
+    NSString *track = SGKaraokeTrackIn(state);
     if (track == self.track || [track isEqualToString:self.track]) return;
     self.track = track;
     [NSNotificationCenter.defaultCenter postNotificationName:kLiveLyricsRowsChanged object:nil];
@@ -160,7 +160,7 @@ static void watchLiveLyrics(void) {
         SGAddPlayerStateObserver(watcher);
         // posted on main: Shared/LyricsSources/LyricsPick.m posts it from a dispatch_async to the main queue.
         offers = [NSNotificationCenter.defaultCenter addObserverForName:SGLyricsOffersDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
-            if ([note.object isEqual:SGKaraokePlayingTrack()])
+            if ([note.object isEqual:SGKaraokeTrackIn(SGPlayerState())])
                 [NSNotificationCenter.defaultCenter postNotificationName:kLiveLyricsRowsChanged object:nil];
         }];
         (void)offers;
@@ -214,7 +214,8 @@ static const CGFloat kSourcePanelWidth = 300, kSourcePanelMaxHeight = 440;
     UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, kSourcePanelWidth, CGRectGetMaxY(title.frame) + 6)];
     [header addSubview:title];
     self.tableView.tableHeaderView = header;
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(offersChanged:) name:SGLyricsOffersDidChangeNotification object:nil];
+    watchLiveLyrics();
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(rowsChanged) name:kLiveLyricsRowsChanged object:nil];
     if (_track.length) SGLyricsAskOffers(_track);
     [self rebuild];
 }
@@ -230,8 +231,14 @@ static const CGFloat kSourcePanelWidth = 300, kSourcePanelMaxHeight = 440;
     SGPlayerStylePanel(self.view);
 }
 
-- (void)offersChanged:(NSNotification *)note {
-    if ([note.object isEqual:_track]) [self rebuild];
+// An answer for the song playing, or the next song, whose sources the panel then lists.
+- (void)rowsChanged {
+    NSString *track = SGKaraokeTrackIn(SGPlayerState());
+    if (track != _track && ![track isEqualToString:_track]) {
+        _track = [track copy];
+        if (track.length) SGLyricsAskOffers(track);
+    }
+    [self rebuild];
 }
 
 // Automatic, checked while nothing is picked and naming what the order chose, then the sources in the order:
@@ -343,6 +350,10 @@ static UIMenu *lyricsTimingItem(UIView *more, UIContextMenuInteraction *hold) {
     void (^change)(NSInteger) = ^(NSInteger ms) {
         if (![track isEqualToString:SGKaraokePlayingTrack()]) return;
         SGLyricsSetTrackOffsetMs(track, ms);
+        if (!held && SGBelowiOS26()) {
+            SGRSystemMenuRefresh(weakMore);
+            return;
+        }
         UIContextMenuInteraction *shown = held ? weakHold : SGRSystemMenuFront(weakMore).contextMenuInteraction;
         [shown updateVisibleMenuWithBlock:^UIMenu *(UIMenu *visible) {
             return [visible.identifier isEqualToString:kTimingMenu] ? lyricsTimingItem(weakMore, weakHold) ?: visible : visible;
@@ -361,7 +372,7 @@ static UIMenu *lyricsTimingItem(UIView *more, UIContextMenuInteraction *hold) {
                                         handler:^(__unused UIAction *selected) { change(0); }];
     reset.attributes = UIMenuElementAttributesKeepsMenuPresented | (SGLyricsTrackOffsetMs(track) ? 0 : UIMenuElementAttributesDisabled);
     [actions addObject:reset];
-    UIMenu *menu = [UIMenu menuWithTitle:@"Lyrics timing" image:symbol(@"timer") identifier:kTimingMenu options:0 children:actions];
+    UIMenu *menu = [UIMenu menuWithTitle:@"Lyrics Timing" image:symbol(@"timer") identifier:kTimingMenu options:0 children:actions];
     menu.subtitle = offsetText(SGLyricsTrackOffsetMs(track));
     return menu;
 }
@@ -377,7 +388,7 @@ static UIMenuElement *downloadItem(void) {
             if (state == SGPixieTrackDownloaded || state == SGPixieTrackDownloading) {
                 BOOL done = state == SGPixieTrackDownloaded;
                 UIAction *shown = [UIAction actionWithTitle:done ? SGL(@"Downloaded") : SGL(@"Downloading…")
-                                                      image:symbol(done ? @"arrow.down.circle.fill" : @"arrow.down.circle.dotted")
+                                                      image:symbol(done ? @"arrow.down.circle.fill" : @"arrow.down.circle")
                                                  identifier:nil handler:^(__unused UIAction *action) {}];
                 shown.attributes = UIMenuElementAttributesDisabled;
                 completion(@[shown]);
@@ -600,10 +611,21 @@ static UIMenu *sleepTimerMenu(void) {
     return menu;
 }
 
+// Spotify's switch for lyrics in the player, which the line over the progress bar obeys. The menu passes a pick on to
+// Spotify's own row (ContextMenu.h).
+static UIAction *lyricsSwitchItem(void) {
+    if (!SGRPlayerLyricLineOn()) return nil;
+    UIAction *item = [UIAction actionWithTitle:SGL(@"Lyrics Line") image:symbol(@"captions.bubble") identifier:SGRMenuLyricsSwitch handler:^(__unused UIAction *action) {}];
+    item.subtitle = SGRPlayerLyricsSwitchedOff() ? SGL(@"Off") : SGL(@"On");
+    return item;
+}
+
 static NSArray<UIMenuElement *> *playerItems(UIView *more) {
     NSMutableArray<UIMenuElement *> *items = [NSMutableArray arrayWithObject:soundMenu(more)];
     [items addObject:sleepTimerMenu()];
     [items addObject:SGRPlayerCustomizeItem(more)];
+    UIAction *line = lyricsSwitchItem();
+    if (line) [items addObject:line];
     UIAction *lyrics = lyricsSourceItem(more);
     if (lyrics) [items addObject:lyrics];
     UIMenu *timing = lyricsTimingItem(more, nil);

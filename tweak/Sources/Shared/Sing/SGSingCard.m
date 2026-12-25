@@ -99,7 +99,7 @@ static CGFloat height(float rms) {
 }
 
 - (void)setAndSend:(float)level {
-    level = roundf(level / kLevelStep) * kLevelStep;
+    level = fmaxf(0, fminf(2, roundf(level / kLevelStep) * kLevelStep));
     if (level == _level) return;
     // A tick at each stop the segments below name.
     if (floorf(level) != floorf(_level) || level == 2) [_feedback selectionChanged];
@@ -172,7 +172,7 @@ static CGFloat height(float rms) {
     if (!(self = [super initWithFrame:frame])) return nil;
     _card = [UIView new];
     _card.backgroundColor = SGCardBackground();
-    _card.layer.cornerRadius = 26;
+    _card.layer.cornerRadius = SGCardRadius;
     _card.layer.cornerCurve = kCACornerCurveContinuous;
     _card.clipsToBounds = YES;
     [self addSubview:_card];
@@ -463,13 +463,14 @@ static CGFloat height(float rms) {
     NSString *detail = SGSingStatusDetail();
     if (!detail) return;
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Karaoke") message:detail preferredStyle:UIAlertControllerStyleAlert];
-    if (SGSingCurrentState() == SGSingStateFailed) {
+    BOOL retries = SGSingCanRetry();
+    if (retries) {
         [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Try again") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
             SGSetSingOn(NO);
             SGSetSingOn(YES);
         }]];
     }
-    [alert addAction:[UIAlertAction actionWithTitle:SGL(SGSingCurrentState() == SGSingStateFailed ? @"Cancel" : @"OK") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:SGL(retries ? @"Cancel" : @"OK") style:UIAlertActionStyleCancel handler:nil]];
     SGPresentDark(alert);
     [SGTopController() presentViewController:alert animated:YES completion:nil];
 }

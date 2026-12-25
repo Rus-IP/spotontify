@@ -3,6 +3,7 @@
 // class names, with Spotify's message bar (Offline, Private Session) able to come in under the tab bar.
 #import <UIKit/UIKit.h>
 #import <objc/message.h>
+#import <objc/runtime.h>
 #import "Core/SGPrefs.h"
 #import "Core/SGViewTree.h"
 #import "Redesigned/Navbar/Navbar.h"
@@ -528,7 +529,7 @@ static void report(SGHarnessChrome *chrome, NSString *moment) {
 }
 
 // The tint of the glass under each bar that shows, and the color its tabs were given: `rgb` and black or white, or with
-// -1 neither. The glass is asked for the way UIKit draws it, so a tint UIKit dropped on its own pass is seen.
+// -1 the bar's own dark and white. The glass is asked for the way UIKit draws it, so a tint UIKit dropped on its own pass is seen.
 static void checkColor(SGHarnessChrome *chrome, NSInteger rgb, NSString *moment) {
     for (UITabBar *bar in systemBarsIn(chrome.tabs.bar)) {
         if (bar.hidden) continue;
@@ -540,9 +541,10 @@ static void checkColor(SGHarnessChrome *chrome, NSInteger rgb, NSString *moment)
         // The appearance the bar is in decides what the tabs that are not open are drawn in, whatever their labels' own
         // textColor says; pictures (`show=`) prove that UIKit draws them so.
         UIUserInterfaceStyle style = bar.traitCollection.userInterfaceStyle;
+        BOOL tinted = rgb < 0 ? (tint == SGRTabBarGlassTint(platterIn(bar)) || [tint isEqual:SGRTabBarGlassTint(platterIn(bar))]) : got == rgb;
         BOOL ink = rgb < 0 ? style == UIUserInterfaceStyleDark
             : [bar.tintColor isEqual:SGRTabBarInk()] && style == (SGRTabBarInk() == UIColor.blackColor ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark);
-        NSLog(@"[harness] %@ %@: glass %@, tabs %@", got == rgb && ink ? @"  ok  " : @"FAILED", moment,
+        NSLog(@"[harness] %@ %@: glass %@, tabs %@", tinted && ink ? @"  ok  " : @"FAILED", moment,
               tint ? [NSString stringWithFormat:@"#%06lX", (long)got] : @"untinted", style == UIUserInterfaceStyleLight ? @"black" : @"white");
     }
 }
@@ -610,6 +612,30 @@ static void check(SGHarnessChrome *chrome, NSString *moment) {
     NSLog(@"[harness] %@ check: %@ | circle %@ (shown %@) | card %@ (shown moved %.0f) | %lu animations | %@", moment,
           minimized ? @"minimized" : @"expanded", NSStringFromCGRect(circle), NSStringFromCGRect(shownCircle), NSStringFromCGRect(card),
           shownCard ? shownCard.transform.m42 : 0, (unsigned long)running, inStep ? @"IN STEP" : @"OUT OF STEP");
+}
+
+// The most layout passes of the glass bar in one turn of the run loop. Anything on the platter that asks the bar for
+// another pass as the platter moves never lets a turn end once the bar is minimized: Spotify hung (#602). About 10 is usual.
+static const NSUInteger kMostPasses = 40;
+static NSUInteger sgPasses, sgMostPasses;
+
+static void watchPasses(void) {
+    Method layout = class_getInstanceMethod(NSClassFromString(@"SGRSystemTabBar"), @selector(layoutSubviews));
+    void (*was)(id, SEL) = (void (*)(id, SEL))method_getImplementation(layout);
+    method_setImplementation(layout, imp_implementationWithBlock(^(UIView *bar) {
+        if (++sgPasses > kMostPasses) {
+            // The main thread would never get to log it.
+            NSLog(@"[harness] passes: FAILED, more than %lu layout passes of the bar in one turn, %@", (unsigned long)kMostPasses, SGRTabBarMinimized() ? @"minimized" : @"expanded");
+            exit(1);
+        }
+        was(bar, @selector(layoutSubviews));
+    }));
+    CFRunLoopObserverRef turn = CFRunLoopObserverCreateWithHandler(NULL, kCFRunLoopBeforeWaiting, true, LONG_MAX, ^(CFRunLoopObserverRef observer, CFRunLoopActivity activity) {
+        sgMostPasses = MAX(sgMostPasses, sgPasses);
+        sgPasses = 0;
+    });
+    CFRunLoopAddObserver(CFRunLoopGetMain(), turn, kCFRunLoopCommonModes);
+    CFRelease(turn);
 }
 
 // The list from its top, `drag` points up (a scroll down) or down (a scroll back up), let go moving.
@@ -749,6 +775,7 @@ static void after(double seconds, dispatch_block_t block) {
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
     self.window.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    watchPasses();
     SGHarnessChrome *chrome = [SGHarnessChrome new];
     self.window.rootViewController = chrome;
     [self.window makeKeyAndVisible];
@@ -771,7 +798,10 @@ static void after(double seconds, dispatch_block_t block) {
     if ([mode isEqualToString:@"mini"]) {
         after(1.0, ^{ SGRSetTabBarMinimized(YES, YES); });
         after(3.5, ^{ SGRSetTabBarMinimized(NO, YES); });
-        after(5.0, ^{ report(chrome, @"expanded again"); });
+        after(5.0, ^{
+            report(chrome, @"expanded again");
+            NSLog(@"[harness] passes: ok, at most %lu layout passes of the bar in one turn", (unsigned long)sgMostPasses);
+        });
     }
     // `tap`: the bar minimized at 1 s, then what a finger on the leading circle lands on, and that tap played.
     if ([mode isEqualToString:@"tap"]) {

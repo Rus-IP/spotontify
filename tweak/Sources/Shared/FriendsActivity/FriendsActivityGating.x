@@ -525,6 +525,7 @@ static void updatePollingTimer(void) {
         && hasWindowedPulseView();
     if (shouldPoll) {
         if (!sg_pollTimer) {
+            // repeats: Spotify's friend listening feed has no push/notification when friends start or stop playing; ends when the pulse view leaves its window, the app leaves active state, or the preference is turned off.
             sg_pollTimer = [NSTimer scheduledTimerWithTimeInterval:kFeedPollInterval
                                                            repeats:YES
                                                              block:^(NSTimer *timer) {

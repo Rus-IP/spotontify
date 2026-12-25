@@ -376,11 +376,7 @@ static NSAttributedString *titleWithCapsule(SGModRow *row, UITableView *table, B
 // when it has one, rounded like the cards and edged with a hairline so a dark color still shows on them.
 // The swatch is drawn into an image, past the accent hooks on layer backgrounds (see SGColorRGB).
 static UIView *valueView(SGModRow *row) {
-    UILabel *label = [UILabel new];
-    label.font = SGTitleFont();
-    label.textColor = SGGrey();
-    label.text = shownValue(row);
-    [label sizeToFit];
+    UILabel *label = SGValueLabel(shownValue(row));
     if (!row.swatch) return label;
     CGFloat side = 16, height = MAX(side, label.bounds.size.height);
     UIColor *fill = row.swatch();
@@ -881,7 +877,28 @@ static void markRestartRows(NSArray<SGModSection *> *sections, BOOL page) {
 
 - (NSArray<SGModSection *> *)settingsSections { return _sections; }
 
-- (void)replaceSettingsSections:(NSArray<SGModSection *> *)sections {
+- (void)replaceSettingsSections:(NSArray<SGModSection *> *)sections { [self replaceSettingsSections:sections keeping:0]; }
+
+- (void)replaceSettingsSections:(NSArray<SGModSection *> *)sections keeping:(NSUInteger)kept {
+    UITableView *table = self.tableView;
+    // Nothing is in use on a page that is not on screen yet.
+    if (!kept || !self.viewIfLoaded.window) {
+        [self takeSections:sections];
+        [table reloadData];
+    } else {
+        // The new sections are taken inside the update: the table may first count the old ones there.
+        [UIView performWithoutAnimation:^{
+            [table performBatchUpdates:^{
+                [table deleteSections:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(kept, self->_sections.count - kept)] withRowAnimation:UITableViewRowAnimationNone];
+                [table insertSections:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(kept, sections.count - kept)] withRowAnimation:UITableViewRowAnimationNone];
+                [self takeSections:sections];
+            } completion:nil];
+        }];
+    }
+    if (self.viewIfLoaded.window) [self startTicker];   // the settings back after a search may be the first rows that tick
+}
+
+- (void)takeSections:(NSArray<SGModSection *> *)sections {
     _sections = [sections copy];
     _shown = [self rowsToShow];
     _nudgeAfterScroll = nil;
@@ -891,8 +908,6 @@ static void markRestartRows(NSArray<SGModSection *> *sections, BOOL page) {
         _live |= row.value || row.visible || row.number || row.segments.count > 0;
         _hasVisiblePredicates |= (row.visible != nil);
     }
-    [self.tableView reloadData];
-    if (self.viewIfLoaded.window) [self startTicker];   // the settings back after a search may be the first rows that tick
 }
 
 - (void)showSearchFocus {
@@ -1454,8 +1469,10 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
     [cell setNeedsLayout];
 }
 
+// Nil past a section's rows: a subclass draws sections of its own over empty ones here (the Tab bar pages).
 - (SGModRow *)rowAt:(NSIndexPath *)path {
-    return _shown[(NSUInteger)path.section][(NSUInteger)path.row];
+    NSArray<SGModRow *> *rows = _shown[(NSUInteger)path.section];
+    return (NSUInteger)path.row < rows.count ? rows[(NSUInteger)path.row] : nil;
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table {
@@ -1535,8 +1552,9 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
         showWaiting(cell, [self isWaiting:row], [self switchFor:row].title);
         return cell;
     }
-    // A checked row's cells set their own accessory and traits, which no other row resets.
-    UITableViewCell *cell = SGDequeueCell(table, row.checked ? @"checked" : @"row");
+    // A checked row's cells set their own accessory and traits, which no other row resets, and a row to tap is a button.
+    BOOL button = !row.key && !row.checked && !row.menu && (row.page || row.action);
+    UITableViewCell *cell = SGDequeueCell(table, row.checked ? @"checked" : button ? @"button" : @"row");
     NSString *busyLine = row.busy ? row.busy() : nil;
     NSNumber *fraction = busyLine && row.progress ? row.progress() : nil;
     BOOL off = row.enabled && !row.enabled();
@@ -1614,6 +1632,7 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
     if (row.checked) SGCheckCell(cell, row.checked(), SGAccentMark());
     BOOL waiting = [self isWaiting:row];
     showWaiting(cell, waiting, [self switchFor:row].title);
+    if (button) cell.accessibilityTraits = UIAccessibilityTraitButton | (waiting ? UIAccessibilityTraitNotEnabled : 0);
     if (waiting) cell.selectionStyle = UITableViewCellSelectionStyleNone;
     else if (flagRowLocked(row) || [self isDimmed:row]) showDim(cell, YES);
     showBusy(cell, busyLine != nil, fraction);
@@ -1663,7 +1682,7 @@ static void showBusy(UITableViewCell *cell, BOOL busy, NSNumber *fraction) {
             ]];
         }
         bar.progress = (float)MAX(0, MIN(1, fraction.doubleValue));
-        bar.accessibilityLabel = @"Progress";
+        bar.accessibilityLabel = SGL(@"Progress");
     } else {
         [bar removeFromSuperview];
     }

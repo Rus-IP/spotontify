@@ -21,6 +21,7 @@ NSString *SGL(NSString *english) { return english; }
 void SGLyricsNoteReply(NSURLResponse *response, NSError *error) {}
 void SGLyricsNoteRefusal(NSString *source) {}
 SGLyricsResult *SGLyricsPlainResult(NSArray<NSString *> *rows) { return nil; }
+SGLyricsQuery *SGLyricsQueryFor(NSString *trackID) { return nil; }
 NSString *SGLyricsTranslationLanguage(void) { return nil; }
 SGModRow *SGStatActionRow(NSString *t, NSString *s, NSString *(^v)(void), void (^a)(void)) { return [SGModRow new]; }
 SGModRow *SGFormerly(SGModRow *row, NSString *name) { return row; }
@@ -60,6 +61,8 @@ void SGLyricsCacheSaveTranslations(NSString *track, NSString *language, NSDictio
 // Musixmatch without the network: every request but the translations' is answered as it wants, and those with sg_status.
 static NSInteger sg_status;
 static NSUInteger sg_requests;
+static BOOL sg_offline;   // the requests are lost on the way
+static BOOL sg_captcha;   // the requests are answered with a page
 @interface SGFakeMusixmatch : NSURLProtocol
 @end
 @implementation SGFakeMusixmatch
@@ -68,6 +71,10 @@ static NSUInteger sg_requests;
 - (void)stopLoading {}
 - (void)startLoading {
     sg_requests++;
+    if (sg_offline) {
+        [self.client URLProtocol:self didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorNotConnectedToInternet userInfo:nil]];
+        return;
+    }
     NSString *method = self.request.URL.lastPathComponent;
     BOOL lines = [method isEqualToString:@"crowd.track.translations.get"];
     id body = lines ? @{@"translations_list": sg_status == 200 ? @[@{@"translation": @{@"snippet": @"Rien", @"description": @"None"}}] : @[]}
@@ -75,7 +82,7 @@ static NSUInteger sg_requests;
     id reply = @{@"message": @{@"header": @{@"status_code": @(lines ? sg_status : 200)}, @"body": body}};
     [self.client URLProtocol:self didReceiveResponse:[[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:200 HTTPVersion:nil headerFields:nil]
           cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-    [self.client URLProtocol:self didLoadData:[NSJSONSerialization dataWithJSONObject:reply options:0 error:nil]];
+    [self.client URLProtocol:self didLoadData:sg_captcha ? [@"<html>" dataUsingEncoding:NSUTF8StringEncoding] : [NSJSONSerialization dataWithJSONObject:reply options:0 error:nil]];
     [self.client URLProtocolDidFinishLoading:self];
 }
 @end
@@ -108,7 +115,7 @@ static NSDictionary *bodyOf(NSURLRequest *request) {
     return [NSJSONSerialization JSONObjectWithData:request.HTTPBody options:0 error:nil];
 }
 
-int main(void) {
+int main(int argc, const char *argv[]) {
     @autoreleasepool {
         // Musixmatch's translations go on copies of the lines they match, by the folded text.
         NSArray<SGKaraokeLine *> *lines = SGKaraokeEstimatedLines(@[@0, @2000, @4000, @6000],
@@ -130,6 +137,11 @@ int main(void) {
         [NSURLProtocol registerClass:SGFakeMusixmatch.class];
         sg_savedLines = [NSMutableArray array];
         sg_status = 200;
+        // A token request lost on the way is no refusal: the next song asks for one again.
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"spotifyglass.musixmatch.token"];
+        sg_offline = YES;
+        CHECK(!translationsOf(@"m0") && sg_requests == 1);
+        sg_offline = NO;
         CHECK([translationsOf(@"m1") isEqualToDictionary:@{@"rien": @"None"}] && sg_requests && [sg_savedLines isEqualToArray:@[@{@"rien": @"None"}]]);
         sg_onDisk = @{@"rien": @"Saved"};
         CHECK([translationsOf(@"m2") isEqualToDictionary:sg_onDisk] && !sg_requests && sg_savedLines.count == 1);
@@ -150,12 +162,14 @@ int main(void) {
         CHECK(!translationsOf(@"m5") && sg_savedLines.count == 2);
         sg_status = 404;
         CHECK(!translationsOf(@"m6") && sg_savedLines.count == 3 && !sg_savedLines.lastObject.count);
+        // A token request answered with a captcha is a refusal: the next song asks for none.
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"spotifyglass.musixmatch.token"];
+        sg_captcha = YES;
+        CHECK(!translationsOf(@"m7") && sg_requests == 1);
+        sg_captcha = NO;
+        CHECK(!translationsOf(@"m8") && !sg_requests);
         [NSURLProtocol unregisterClass:SGFakeMusixmatch.class];
         [NSUserDefaults.standardUserDefaults removeObjectForKey:@"spotifyglass.musixmatch.token"];
-
-        // Gemini's language by the whole tag, so the script survives.
-        NSLocale *english = [NSLocale localeWithLocaleIdentifier:@"en"];
-        CHECK(![[english localizedStringForLocaleIdentifier:@"zh-Hant"] isEqualToString:[english localizedStringForLocaleIdentifier:@"zh-Hans"]]);
 
         // Gemini's reply: lines, or why there are none.
         NSString *problem;
@@ -176,6 +190,12 @@ int main(void) {
         CHECK(!readReply(@"{\"error\":{}}", 429, 2, &problem) && [problem containsString:@"limit"]);
         CHECK(!readReply(@"{}", 200, 2, &problem) && [problem containsString:@"could not be read"]);
         // Gemini's errors name Gemini; a request that never arrived is not the key's fault.
+        // The alert's title names the fault, not the settings page the reason ends with.
+        NSDictionary<NSNumber *, NSString *> *titles = @{@401: @"Invalid API Key", @404: @"Model Unavailable", @429: @"Rate Limit Exceeded", @503: @"Service Busy", @500: @"Service Busy"};
+        for (NSNumber *status in titles) {
+            SGAITranslationsIn(@"gemini", nil, status.integerValue, nil, 2, &problem);
+            CHECK([SGLyricsErrorTitle(problem) isEqualToString:titles[status]]);
+        }
         CHECK(!SGAITranslationsIn(@"gemini", nil, 0, [NSError errorWithDomain:NSURLErrorDomain code:-1009 userInfo:nil], 2, &problem)
               && [problem isEqualToString:@"Gemini could not be reached."]);
 
@@ -254,7 +274,7 @@ int main(void) {
         };
         void (^save)(NSArray<SGKaraokeLine *> *) = ^(NSArray<SGKaraokeLine *> *made) {
             made[0].translation = @"une lampe verte";
-            SGLyricsSaveTranslation(@"vitrineharness", @"fr", made, source);
+            SGLyricsSaveTranslation(@"vitrineharness", @"fr", made, source, nil);
             for (NSUInteger i = 0; i < 100 && !SGLyricsHasSavedTranslation(@"vitrineharness", @"fr"); i++) usleep(20000);
         };
         void (^forget)(void) = ^{
@@ -272,6 +292,13 @@ int main(void) {
         save(song(@"a green lamp", @"a gr**n lamp"));
         NSArray<SGKaraokeLine *> *starred = song(@"a gr**n lamp", nil);
         SGLyricsSyncSavedTranslation(@"vitrineharness", @"fr", starred);
+        // A line still in the language chosen before takes this one's; one the source translated keeps the source's.
+        NSArray<SGKaraokeLine *> *before = song(@"a green lamp", @"a green lamp");
+        before[0].translation = @"eine grüne Lampe";
+        before[0].translationMade = YES;
+        before[1].translation = @"une lampe de la source";
+        SGLyricsSyncSavedTranslation(@"vitrineharness", @"fr", before);
+        CHECK([before[0].translation isEqualToString:@"une lampe verte"] && [before[1].translation isEqualToString:@"une lampe de la source"]);
         forget();
         CHECK(kept);
         CHECK([starred[0].translation isEqualToString:@"une lampe verte"]);
@@ -289,16 +316,52 @@ int main(void) {
         }];
         CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.2, false);   // the deletions above tell of themselves too
         told = NO;
-        for (NSUInteger i = 0; i < 230; i++) SGLyricsSaveTranslation(numbered(i), @"fr", one, source);
-        SGLyricsTranslationsSaved();
+        for (NSUInteger i = 0; i < 230; i++) SGLyricsSaveTranslation(numbered(i), @"fr", one, source, nil);
+        SGLyricsWhenTranslationsSaved(^{ [NSNotificationCenter.defaultCenter postNotificationName:SGLyricsTranslationsDidChangeNotification object:nil]; });
         for (NSUInteger i = 0; i < 100 && !told; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
         [NSNotificationCenter.defaultCenter removeObserver:observer];
         for (NSUInteger i = 0; i < 230; i++) SGLyricsDeleteSavedTranslation(numbered(i), @"fr");
         for (NSUInteger i = 0; i < 100 && SGLyricsHasSavedTranslation(numbered(229), @"fr"); i++) usleep(20000);
         CHECK(told && allThere);   // told once the last is on disk, and none pushed out
 
+        // A local file's address, as long as the disk takes with the ending (".fr.json"), a byte longer, and one of 60
+        // characters in Japanese. The first keeps the name it always had.
+        NSString *(^local)(NSUInteger) = ^(NSUInteger bytes) { return [@"spotify:local:vitrineharness:" stringByPaddingToLength:bytes withString:@"%E3%81%82" startingAtIndex:0]; };
+        NSURL *folder = [[NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"Vitrine/Translations"];
+        for (NSNumber *bytes in @[@247, @248, @570]) {
+            NSString *track = local(bytes.unsignedIntegerValue);
+            __block BOOL written = NO, done = NO;
+            SGLyricsSaveTranslation(track, @"fr", one, source, ^(BOOL ok) { written = ok; });
+            SGLyricsWhenTranslationsSaved(^{ done = YES; });
+            for (NSUInteger i = 0; i < 100 && !done; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+            BOOL there = SGLyricsHasSavedTranslation(track, @"fr");
+            BOOL named = [NSFileManager.defaultManager fileExistsAtPath:[folder URLByAppendingPathComponent:[track stringByAppendingString:@".fr.json"]].path];
+            NSArray<SGKaraokeLine *> *again = song(@"a green lamp", nil);
+            SGLyricsSyncSavedTranslation(track, @"fr", again);
+            SGLyricsDeleteSavedTranslation(track, @"fr");
+            for (NSUInteger i = 0; i < 100 && SGLyricsHasSavedTranslation(track, @"fr"); i++) usleep(20000);
+            CHECK(written && there && [again[0].translation isEqualToString:@"une lampe verte"]);
+            CHECK(named == (bytes.integerValue == 247));
+        }
+        // One that cannot be written says so, and the lines that show the translation keep it.
+        {
+            NSString *track = @"vitrineharness/no such folder";
+            __block BOOL written = YES, done = NO;
+            NSArray<SGKaraokeLine *> *shown = song(@"a green lamp", nil);
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.2, false);   // the deletions above have lines synced again
+            SGLyricsSyncSavedTranslationOnce(track, shown);
+            shown[0].translation = @"une lampe verte";
+            shown[0].translationMade = YES;
+            SGLyricsSaveTranslation(track, @"fr", shown, source, ^(BOOL ok) { written = ok; });
+            SGLyricsWhenTranslationsSaved(^{ done = YES; });
+            for (NSUInteger i = 0; i < 100 && !done; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+            SGLyricsSyncSavedTranslationOnce(track, shown);
+            CHECK(done && !written);
+            CHECK(shown[0].translation.length);
+        }
+
         // Past the cap the oldest go, by size.
-        NSURL *kept10 = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"vitrine-keep-newest"] isDirectory:YES];
+        NSURL *kept10 = [NSURL fileURLWithPath:[[@(argv[0]) stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"keep-newest"] isDirectory:YES];
         [NSFileManager.defaultManager removeItemAtURL:kept10 error:nil];
         [NSFileManager.defaultManager createDirectoryAtURL:kept10 withIntermediateDirectories:YES attributes:nil error:nil];
         for (NSUInteger i = 0; i < 10; i++) {
@@ -312,6 +375,7 @@ int main(void) {
         [NSFileManager.defaultManager removeItemAtURL:kept10 error:nil];
 
         // A batch's answer: by the model's key, and by place when the key is no text.
+        CHECK([SGAITextsIn(SGAIBatchSongsIn(@"{\"a\":[\"x\",null]}")[@"a"]) isEqualToArray:(@[@"x", @""])]);   // not "<null>"
         CHECK([SGAIBatchSongsIn(@"{\"songs\":{\"a\":[\"x\"]}}") isEqualToDictionary:(@{@"a": @[@"x"]})]);
         CHECK([SGAIBatchSongsIn(@"[{\"id\":7,\"lines\":[\"x\"]},{\"id\":null,\"lines\":[\"y\"]},{\"id\":\"b\",\"lines\":[\"z\"]}]")
                isEqualToDictionary:(@{@"0": @[@"x"], @"1": @[@"y"], @"b": @[@"z"]})]);

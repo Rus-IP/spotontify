@@ -281,6 +281,7 @@ NSArray<SGLyricsProvider *> *SGLyricsAllProviders(void) {
             provider.needsName = ![key isEqualToString:@"musixmatch"] && ![key isEqualToString:@"amll"] && ![key isEqualToString:SGSpicyLyricsKey];
             provider.untimed = [key isEqualToString:@"genius"];
             provider.ask = ask;
+            if (ask == SGLrcLibAsk) provider.askCopies = SGLrcLibCopiesAsk;
             return provider;
         };
         all = @[
@@ -336,11 +337,17 @@ NSArray<NSString *> *SGLyricsOrder(void) {
     return order;
 }
 
+@class SGLyricsAsked;
+static SGLRU<NSString *, SGLyricsAsked *> *sg_askedAs;   // by track, of its newest walk
+
 void SGLyricsSetOrder(NSArray<NSString *> *keys) {
     // The order is read as each song's lyrics are asked for, but whether any source is on is read at launch: the hooks
     // on Spotify's lyrics requests go in only then (LyricsHook.x).
     SGRestartWillChange(SGKeyLyricsProviders, ^id { return @(SGLyricsOrder().count > 0); });
+    NSArray<NSString *> *before = SGLyricsOrder();
     [NSUserDefaults.standardUserDefaults setObject:keys ?: @[] forKey:SGKeyLyricsProviders];
+    // What the sources answered in the old order is asked for again in the new one, a song they had nothing for too.
+    if (sg_askedAs.count && ![SGLyricsOrder() isEqualToArray:before]) SGLyricsAskEverythingAgain();
 }
 
 // With EeveeSpotify injected, its own lyrics answer Spotify's requests and the mod's stand aside: two
@@ -356,15 +363,13 @@ BOOL SGLyricsEnabled(void) {
 // request often lands a beat before the player moves on to its track, and comparing then left the
 // query nameless. A track the player has not reported starts with nothing, and the first source
 // that matches by id fills the rest in.
-// Main queue. Small: a name is only needed until the track's walk has started.
-static NSCache<NSString *, NSArray<NSString *> *> *sg_names;
+// Main queue. Small: a name is only needed until the track's walk has started. Not an NSCache, which iOS empties when
+// Spotify goes to the background, with songs of a playlist still waiting for their walk.
+static SGLRU<NSString *, NSArray<NSString *> *> *sg_names;
 
 void SGLyricsNoteTrackNames(NSString *trackID, NSString *title, NSString *artist) {
     if (!trackID.length || !title.length || !artist.length) return;
-    if (!sg_names) {
-        sg_names = [NSCache new];
-        sg_names.countLimit = 64;
-    }
+    if (!sg_names) sg_names = [[SGLRU alloc] initWithLimit:64];
     [sg_names setObject:@[title, artist] forKey:trackID];
 }
 
@@ -382,6 +387,7 @@ static SGLyricsQuery *queryFrom(NSString *trackID, SPTPlayerTrack *track) {
     id length = metadata[@"duration"];
     if ([album isKindOfClass:NSString.class]) query.album = album;
     if ([length respondsToSelector:@selector(integerValue)]) query.seconds = [length integerValue] / 1000;
+    query.video = [@"video" isEqual:metadata[@"media.type"]];
     return query;
 }
 
@@ -432,8 +438,6 @@ static NSMutableDictionary<NSString *, NSMutableArray *> *sg_waiting;
 static NSMutableSet<NSString *> *sg_missing;
 static _Atomic uint64_t sg_missingEpoch = 1;
 static SGLRU<NSString *, NSString *> *sg_credits;
-@class SGLyricsAsked;
-static SGLRU<NSString *, SGLyricsAsked *> *sg_askedAs;   // by track, of its newest walk
 // Spotify's own has_lyrics per track, as its metadata said. The player's metadata is read many
 // times a second while a list scrolls, so a value already noted costs one lookup and no write. A dictionary, not
 // an NSCache: the metadata hook notes a track again only after SGLyricsNotesEmptied, which a silent
@@ -929,8 +933,8 @@ static BOOL askNext(SGLyricsWalk *walk) {
             // A source that matches by id named the track partway down: the ones passed over ask now,
             // in the order they came in. Once, since they cannot be passed over again with a name.
             if (!walk.passedOver.count || !named(query)) return NO;
-            SGLog(@"lyrics: %@ named partway as \"%@\" by \"%@\", asking %@ after all", query.trackID,
-                  query.title, query.artist, [walk.passedOver componentsJoinedByString:@", "]);
+            SGLog(@"lyrics: %@ named partway as \"%@\", asking %@ after all", query.trackID,
+                  SGLyricsLogName(query), [walk.passedOver componentsJoinedByString:@", "]);
             walk.order = walk.passedOver;
             walk.index = 0;
             walk.passedOver = [NSMutableArray array];
@@ -1043,8 +1047,8 @@ static void runWalk(SGLyricsWalk *walk, SGLyricsResult *old, NSString *source, S
     walk.order = order;
     walk.picked = chosen;
     void (^ask)(void) = ^{
-        SGLog(@"lyrics: asking %@ for %@ as \"%@\" by \"%@\", album \"%@\", %lds",
-              [order componentsJoinedByString:@", "], trackID, query.title, query.artist, query.album, (long)query.seconds);
+        SGLog(@"lyrics: asking %@ for %@ as \"%@\", album \"%@\", %lds",
+              [order componentsJoinedByString:@", "], trackID, SGLyricsLogName(query), SGLogName(trackID, query.album), (long)query.seconds);
         after(kWalkLimit, ^{
             if (walk.over) return;
             SGLog(@"lyrics: %@ took %.0fs, ends with what there is", trackID, kWalkLimit);
@@ -1086,7 +1090,8 @@ static void runWalk(SGLyricsWalk *walk, SGLyricsResult *old, NSString *source, S
         ask();
         return;
     }
-    walk.saveAs = cacheOrder();
+    // Lyrics saved for a video before its length was looked at can have the song's times (Musixmatch.m).
+    walk.saveAs = query.video ? [cacheOrder() stringByAppendingString:@"+video"] : cacheOrder();
     if (old) {
         walk.expired = old;
         ask();
@@ -1166,7 +1171,7 @@ static void askUnderOwnNames(NSString *trackID, SGLyricsQuery *query) {
     if (!asked || asked.again >= kAskedAgainMost || !(kept || waiting)
         || !otherNames(asked.title, asked.artist, asked.seconds, query)) return;
     SGLog(@"lyrics: %@ plays as \"%@\", %lds, and was asked for as \"%@\", %lds; asking again", trackID,
-          query.title, (long)query.seconds, asked.title, (long)asked.seconds);
+          SGLogName(trackID, query.title), (long)query.seconds, SGLogName(trackID, asked.title), (long)asked.seconds);
     asked.walk.over = YES;
     if (!waiting) {
         // The answer under the other names may show already. Who waits for a walk still running gets the new one's.
@@ -1327,7 +1332,7 @@ NSString *SGLyricsTranslationLanguage(void) {
 
 NSString *SGLyricsCreditFor(NSString *trackID) {
     setUp();
-    return trackID ? [sg_credits objectForKey:trackID] : nil;
+    return trackID ? [sg_credits objectForKey:SGKaraokeLinesTrack(trackID)] : nil;
 }
 
 void SGLyricsSetCredit(NSString *trackID, NSString *name) {

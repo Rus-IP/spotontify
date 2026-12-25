@@ -38,6 +38,24 @@ static NSArray<NSString *> *userPresetNames(void) {
     return self;
 }
 
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(outputsChanged) name:SGAutoEqOutputsChangedNotification object:nil];
+}
+
+// Another output's own preset saves Before presets as it loads, so the list can have one more. The table must know
+// before a row is deleted from it.
+- (void)outputsChanged {
+    NSArray<NSString *> *names = userPresetNames();
+    if ([names isEqualToArray:_mine]) return;
+    if (_picked.section == 1) {
+        NSUInteger row = [names indexOfObject:_mine[(NSUInteger)_picked.row]];
+        _picked = row == NSNotFound ? nil : [NSIndexPath indexPathForRow:(NSInteger)row inSection:1];
+    }
+    _mine = names;
+    [self.tableView reloadData];
+}
+
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     SGInsetForBars(self.tableView);
@@ -381,6 +399,7 @@ static NSString *correctionName(NSString *path) {
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
     UITableViewCell *cell = SGDequeueCell(table, @"headphone");
     cell.accessoryView = nil;
+    cell.accessibilityValue = cell.accessibilityHint = nil;
     if (path.section == SGDSPHeadphoneOutput) {
         NSString *uid = SGAutoEqOutputUID();
         BOOL remembered = SGAutoEqOutputRemembered(uid);
@@ -408,13 +427,11 @@ static NSString *correctionName(NSString *path) {
         cell.accessibilityHint = SGL(@"Swipe left to remove");
         return cell;
     }
-    cell.accessibilityHint = nil;
     if (path.section == SGDSPHeadphoneMessage) {
         SGFillCell(cell, _message, nil, _failed ? SGRed() : SGGrey(), _failed ? @"exclamationmark.triangle.fill" : nil);
         cell.selectionStyle = _failed ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
         return cell;
     }
-    cell.accessibilityValue = nil;
     if (path.section == SGDSPHeadphoneNone) {
         SGFillCell(cell, SGL(@"None"), nil, nil, nil);
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;

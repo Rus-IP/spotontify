@@ -61,8 +61,9 @@ typedef NS_ENUM(NSInteger, SGMotionShape) {
 };
 
 // Apple Music's animated cover for an album, as a local file, or nil. `done` runs on the main queue.
-// `pixels` is the width it is shown at; the closest stream at or above it is downloaded. ahead: as SGMotionFile's.
-void SGMotionAlbumCover(NSString *artist, NSString *album, SGMotionShape shape, CGFloat pixels, BOOL ahead,
+// `pixels` is the width it is shown at; the closest stream at or above it is downloaded. ahead: as SGMotionFile's. `uri`
+// is the song it is for, nil for an album's: the log leaves out the names of a local file.
+void SGMotionAlbumCover(NSString *uri, NSString *artist, NSString *album, SGMotionShape shape, CGFloat pixels, BOOL ahead,
                         void (^done)(NSURL *file));
 
 // The same small, for a cover the size of a card's or less: square, in the catalog's smallest stream (360 pixels wide,
@@ -70,10 +71,11 @@ void SGMotionAlbumCover(NSString *artist, NSString *album, SGMotionShape shape, 
 // album has one is not known. Main queue.
 void SGMotionSmallCover(NSString *artist, NSString *album, void (^done)(NSURL *file, BOOL answered));
 
-// The album's genre and Apple Music's note about it (SGAlbumAbout.h), or nil. Asked in one
-// pass with SGMotionAlbumCover, the two share one search. Kept for a week. `done` runs on the main queue.
+// The album's genre and Apple Music's note about it (SGAlbumAbout.h), or nil; `answered` is NO when the catalog could not be
+// asked, so whether there is a note is not known. Asked in one pass with SGMotionAlbumCover, the two share one search.
+// Kept for a week. `done` runs on the main queue.
 @class SGAlbumAbout;
-void SGMotionAlbumAbout(NSString *artist, NSString *album, void (^done)(SGAlbumAbout *about));
+void SGMotionAlbumAbout(NSString *artist, NSString *album, void (^done)(SGAlbumAbout *about, BOOL answered));
 
 // The editions of the album that have an animated cover of their own, by the catalog's names (Midnights, Midnights
 // (3am Edition)), or nil when the catalog could not be asked. One search each call, so call it for a person's choice
@@ -127,6 +129,10 @@ void SGMotionClipFor(NSString *uri, NSURL *canvas, NSString *artist, NSString *a
                         found:(void (^)(NSString *uri, NSURL *file))found;
 // The track is walked again from the player's last state: a setting it depends on changed.
 - (void)restart;
+// Both can be left out. `waiting` runs when a walk did not end in the turn it began: `found` comes later.
+@property (nonatomic, copy) void (^waiting)(NSString *uri);
+// The next track's clip was fetched ahead, nil when none was kept; not for a track that is no longer the one fetched last.
+@property (nonatomic, copy) void (^fetchedAhead)(NSString *uri, NSURL *file);
 @end
 // The row that opens the ordered list, for the Player page and the lock screen's.
 @class SGModRow;

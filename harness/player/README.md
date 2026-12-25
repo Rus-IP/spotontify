@@ -51,14 +51,24 @@ come late, out of order, or not at all.
   lyrics, a smaller cover over the lyric preview, and must take its room back as a centered square the
   Kit also reports. The log ends with `cover checks: n of 5 right -- PASS` or `FAIL`.
   The fifth is large text, where the cover is smaller than its tilt view from its first pass.
-- `immersive` opens the lyrics and waits past the rest: only the bottom stack under the title row
-  (progress bar, buttons, volume row, footer) fades, the lines grow down only, a touch where the buttons
-  were lands on the lines, the thumbnail takes its own, and the lines' tap is off. Then the tap that
-  wakes them (fired in code), a scroll that hides them again and the thumbnail closing the lyrics. Then,
+- `height` gives a music video's player, which Spotify makes only as high as its parts, twice with a song between, and
+  checks that it takes the screen's height each time. The log ends with `height checks: n of 3 right`, PASS or FAIL.
+- `video` is the player of a music video: no large cover, a small one before the title. Opening the lyrics must hide the
+  video's band and the small cover, with the 72 pt thumbnail and the title where a song's stand, and closing them must
+  bring both back. The log ends with `video checks: n of 4 right -- PASS` or `FAIL`.
+- `voice` shows the DJ in the song's place and then the song again (`PlayerVoice.h`). Open lyrics must go for the DJ and come back with the song,
+  also after two sentences and in landscape, and must stay closed after a touch on the player, after the player was closed, and under a sheet.
+  The log ends with `voice checks: n of 8 right -- PASS` or `FAIL`.
+- `immersive` opens the lyrics and waits past the rest: everything but the lines fades and they grow up and down, or,
+  with `HARNESS_KEEP_TITLE=1` (Hide controls at Keep the title), only the bottom stack under the title row (progress
+  bar, buttons, volume row, footer) fades and they grow down. A touch where the buttons were lands on the lines, the
+  thumbnail takes its own only while it is shown, and a tap seeks only where the lines were with the controls up. Then
+  the tap that wakes them (fired in code), a scroll that hides them again and the thumbnail, which closes the lyrics
+  only once they are awake and leaves the footer's lyrics button the only one. Then,
   opened again, a sheet over the player keeps the controls up past the rest and they fade once it has
   gone, Sing's mic stays with the lines and takes its own touch, and a finger held on the player (its
   touch watcher driven in code) keeps the controls up until it lifts. The log ends with
-  `immersive checks: n of 15 right -- PASS` or `FAIL`.
+  `immersive checks: n of 17 right -- PASS` or `FAIL`.
 - `badge` shows the hold's 2× badge on the cover by hand, holds again while it fades out and lets go.
   The log ends with `badge checks: n of 3 right -- PASS` or `FAIL`.
 
@@ -92,15 +102,23 @@ come late, out of order, or not at all.
   each, the Standard player style's card drawn again and the header the same height throughout. The log ends with `settings checks: n of 8 right -- PASS` or
   `FAIL`.
 - `taps` taps five of the Background row's swatches with a finger's touches and follows the green ring on every frame:
-  it stays within 1 pt of its place and on its picture. The log ends with `taps checks: n of 5 right -- PASS` or
+  it stays within 1 pt of its place in the row and on its picture. The log ends with `taps checks: n of 5 right -- PASS` or
   `FAIL`; with the cards placed by their frame it read 0 of 5, the ring 2.3 pt up for half a second after each tap.
 - `preview` opens the Player page with the background Still at launch, so the player looks up no clip, and picks
   Animated on it. The card looks the track's clip up itself: nothing is asked for before the page or while Still
   shows, the card is Fluid while the clip comes (`HARNESS_CANVAS_DELAY`, 2 s), then the clip is in it with its
-  poster and the field held, the player still without one, and the file in the store, where `SGMotionFile` finds
+  poster and the field held, the player behind the page has it too, and the file in the store, where `SGMotionFile` finds
   it without asking the server again. Fluid and then Animated again bring it back at once. The clip's address is
   the run's own, so the store never has it from a run before. The log ends with
   `preview checks: n of 7 right -- PASS` or `FAIL`; on the sources before the fix it read 5 of 7.
+- `next` begins songs whose lines are kept already, while the player itself still names the song before, and looks at
+  the lines of a player style (`Theme/SkinView.m`), the player's own line (`SGRLyricLine.m`) and at whether there are lyrics to open. The log ends with
+  `next checks: n of 4 right -- PASS` or `FAIL`.
+- `switch` turns Spotify's own switch for lyrics in the player off and on (the bool its "Hide lyrics" chip writes) and
+  follows the line over the progress bar on every frame (`PlayerLyricLine.x`): it fades out and in, stays away on the next
+  song and sideways, the title never moves, and the lyrics button keeps its lyrics. At a change of line the
+  two are never seen together. The log ends with `switch checks: n of 10 right -- PASS` or `FAIL`; with
+  `HARNESS_SWITCH=off` it launches with the switch off, `3 of 3`.
 - `styled` opens and closes the lyrics as if a player style (`Theme/PlayerSkin.x`, a stub here) were on, and looks 60
   times a second: the thumbnail and the lines fade at one size and the title is never between its two places. The log
   ends with `styled checks: n of 2 right -- PASS` or `FAIL`; `HARNESS_STYLED=0` is the Standard player, which fails both.
@@ -126,6 +144,18 @@ come late, out of order, or not at all.
   button, that a faded header takes no touch, and that both keep their places when Spotify puts the header back on top
   and lays the title row out at another width. The log ends with `header checks: n of 16 right -- PASS` or `FAIL`.
   The menu's own button over the ⋯ is `harness/system-menu`'s.
+- `dj`, with `HARNESS_DJ=1` and a `HARNESS_REASON`, is the DJ's name in the header (`Shared/VitrineDJ/DJLabels.x`, moved by `PlayerHeader.x`). It checks one line,
+  level with the ordinary name and in the middle with its mark, the mark before the name in a right to left launch, the reason for
+  VoiceOver, where a finger reaches it and that a tap at its lower edge opens the menu. The log ends with
+  `dj checks: n of 9 right -- PASS` or `FAIL`, 8 in the native look (`-spotifyglass.redesign 0` after the bundle's name).
+- `refuse`, with `HARNESS_DJ=1`, is the DJ's X in the title row (`PlayerHeader.x`). It checks its place between the title and the add
+  button, that the title ends before it, its 44 pt of touch and a tap, closed and with the lyrics open, and that it goes and the title
+  gets its room back on a song the listener asked for. Launch it with `-AppleTextDirection YES -NSForceRightToLeftWritingDirection YES`
+  for right to left. `HARNESS_PLAIN=1` is the Plain checkmark option and `HARNESS_ASKED=1` a song that was asked for, in every scenario.
+  The log ends with `refuse checks: n of 12 right -- PASS` or `FAIL`.
+- `still` does nothing to the player, for a picture of it. `HARNESS_TOP` is where the header begins (59 on an iPhone 15 Pro, 62 if unset),
+  `HARNESS_SONG`, `HARNESS_BY` and `HARNESS_NAME` the title, the artist and what plays (Spotify writes "Queue" or nothing over the DJ's songs), `HARNESS_REASON` why the DJ picked the set,
+  `HARNESS_COVER=light` a light cover and `HARNESS_LYRICS=0` a song without lyrics. They work in every scenario.
 - `title` is the title's and the artist's type (`PlayerTitle.x`) over a mock of Encore's marquee label, which writes a new
   text in a font of its own only when it is asked for its height or laid out. It checks SF 20 semibold and regular with
   the labels as wide as that type, again after a new song, a higher

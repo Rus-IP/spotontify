@@ -1,6 +1,7 @@
 #import "SGDJTaste.h"
 #import "SGDJOrder.h"
 #import "SGDJMoment.h"
+#import "SGDJSets.h"
 
 double SGDJSkipSays(double heard, double length) { return heard < SGDJQuick ? 0.3 : length > 0 && heard >= length / 2 ? 0.1 : 1; }
 
@@ -74,7 +75,11 @@ enum { kThoughtSongs = 5, kAlone = 3 };
     NSMutableDictionary<NSString *, NSNumber *> *_forgot;
     SGDJScore *_overall;
     NSMutableDictionary<NSString *, SGDJScore *> *_scores;   // by subject
-    NSMutableSet<NSString *> *_hidden, *_played;
+    NSMutableDictionary<NSString *, SGDJNote *> *_hidden;      // by song
+    NSMutableSet<NSString *> *_played;
+    NSMutableDictionary<NSString *, NSNumber *> *_finds;       // when a good find ended last
+    NSMutableSet<NSString *> *_returned;                       // those that came back once
+    NSMutableSet<NSString *> *_met;                            // every song that something was written down of
     NSMutableArray<SGDJNote *> *_quick;   // skips in a row that can turn out to be a search, which counts for nothing
     BOOL _searches;
 }
@@ -86,13 +91,19 @@ enum { kThoughtSongs = 5, kAlone = 3 };
     _forgot = [NSMutableDictionary dictionaryWithDictionary:forgot];
     _overall = [SGDJScore start:0.3 deviation:0.7 days:90];
     _scores = [NSMutableDictionary dictionary];
-    _hidden = [NSMutableSet set];
+    _hidden = [NSMutableDictionary dictionary];
     _played = [NSMutableSet set];
+    _finds = [NSMutableDictionary dictionary];
+    _returned = [NSMutableSet set];
+    _met = [NSMutableSet set];
     _quick = [NSMutableArray array];
     return self;
 }
 
-- (NSSet<NSString *> *)hidden { return _hidden; }
+- (NSSet<NSString *> *)hidden { return [NSSet setWithArray:_hidden.allKeys]; }
+- (NSArray<SGDJNote *> *)hiddenNotes {
+    return [_hidden.allValues sortedArrayUsingComparator:^NSComparisonResult(SGDJNote *a, SGDJNote *b) { return [@(b.at) compare:@(a.at)] ?: [a.song compare:b.song]; }];
+}
 - (void)forget:(NSString *)subject at:(double)now {
     _scores[subject] = nil;
     if (SGDJIsTrait(subject)) _scores[lateOf(subject)] = nil;   // the page shows one for both
@@ -195,17 +206,51 @@ static void learn(BOOL heard, double weight, NSArray<SGDJScore *> *scores, NSArr
     for (SGDJScore *score in traits) move(score, score->doubt / traits.count);
 }
 
+// Only the first thing written down of a song makes it a find.
+- (void)find:(SGDJNote *)note {
+    BOOL known = !_finds[note.song] && [_met containsObject:note.song], plays = note.what == SGDJNotePlayed && !note.asked;
+    BOOL new = note.kind == SGDJKindNew || note.kind == SGDJKindMix || note.kind == SGDJKindPopular || note.kind == SGDJKindRadio || note.kind == SGDJKindYear;
+    // A song's radio starts with that song, which the listener knows. After a relaunch nothing says where a song of a search came from.
+    if ([note.source isEqualToString:SGDJStation(note.song)] || [note.source isEqualToString:SGDJTasters]) new = NO;
+    BOOL ends = note.end == SGDJEndSkipped || note.end == SGDJEndSearched;
+    if (known || !plays || ends || [_returned containsObject:note.song]) _finds[note.song] = nil;
+    else if (_finds[note.song]) {
+        [_returned addObject:note.song];
+        _finds[note.song] = @(note.at);
+    }
+    else if (new && note.end == SGDJEndFinished && note.alone < kAlone) _finds[note.song] = @(note.at);
+    [_met addObject:note.song];
+}
+
+- (NSSet<NSString *> *)finds { return [NSSet setWithArray:_finds.allKeys]; }
+
+- (NSArray<NSString *> *)findsDueAt:(double)now {
+    enum { kFirst = 5, kAgain = 14, kLost = 60 };   // days
+    NSArray<NSString *> *due = [_finds.allKeys filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSString *song, NSDictionary *bindings) {
+        double days = (now - self->_finds[song].doubleValue) / 86400;
+        return days >= ([self->_returned containsObject:song] ? kAgain : kFirst) && days < kLost;
+    }]];
+    // More finds come than can return. With the oldest first, each would wait until it is nearly given up.
+    return [due sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        BOOL again = [self->_returned containsObject:a];
+        if (again != [self->_returned containsObject:b]) return again ? NSOrderedAscending : NSOrderedDescending;
+        return [self->_finds[b] compare:self->_finds[a]] ?: [a compare:b];
+    }];
+}
+
 - (void)take:(SGDJNote *)note {
+    [self find:note];
     switch (note.what) {
         case SGDJNoteLiked:
         case SGDJNoteAdded: [self save:note up:YES counts:YES]; return;
         case SGDJNoteUnliked: [self save:note up:NO counts:YES]; return;
         case SGDJNoteHidden:
-            [_hidden addObject:note.song];
+            if (_hidden[note.song]) return;   // one tap can come as two calls of Spotify's
+            _hidden[note.song] = note;
             [self save:note up:NO counts:NO];
             return;
         case SGDJNoteUnhidden:
-            [_hidden removeObject:note.song];
+            [_hidden removeObjectForKey:note.song];
             [self save:note up:YES counts:NO];
             return;
         case SGDJNoteQueued:

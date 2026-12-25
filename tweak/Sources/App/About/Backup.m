@@ -4,8 +4,10 @@
 #import "Core/SGCore.h"
 #import "Shared/AdBlock/AdBlock.h"
 #import "Shared/AudioEffects/AudioEffectsPresets.h"
+#import "Shared/AutoMix/AutoMix.h"
 #import "Shared/Lyrics/Lyrics.h"
 #import "Shared/Player/PodcastChapters.h"
+#import "Shared/SpotifyPrefs/SpotifyPrefs.h"
 #import "Settings/SGPageStyle.h"
 #import "About.h"
 #import "Diagnostics/SGBugMark.h"
@@ -104,15 +106,17 @@ BOOL SGPreparingDiagnostics(void) {
 }
 
 // The log is read off the main thread: a launch hours long has seconds of it.
-void SGShareDiagnostics(void (^changed)(void)) {
+void SGShareDiagnostics(UIViewController *page, void (^changed)(void)) {
     if (sg_preparingDiagnostics) return;
     sg_preparingDiagnostics = YES;
     changed();
+    __weak UIViewController *weakPage = page;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSURL *url = SGWriteDiagnosticsFile();
         dispatch_async(dispatch_get_main_queue(), ^{
             sg_preparingDiagnostics = NO;
             changed();
+            if (!weakPage.viewIfLoaded.window) return;   // the listener has gone on to something else
             if (url) SGShareFile(url, nil);
             else showAlert(SGL(@"Share diagnostics"), SGL(@"The diagnostics file could not be written."), nil);
         });
@@ -210,11 +214,23 @@ static void importSettings(NSDictionary *settings) {
 @interface SGSettingsPicker : NSObject <UIDocumentPickerDelegate>
 @end
 
+static const unsigned long long kMostSettings = 16 << 20;   // an export holds settings only
+
 @implementation SGSettingsPicker
 
 - (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    NSData *data = [NSData dataWithContentsOfURL:urls.firstObject];
-    id file = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    NSURL *url = urls.firstObject;
+    // Any JSON file can be picked, whatever its size: read off the main thread, and only one that can be ours.
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSNumber *size = nil;
+        [url getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
+        NSData *data = size.unsignedLongLongValue <= kMostSettings ? [NSData dataWithContentsOfURL:url] : nil;
+        id file = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{ [self offer:file]; });
+    });
+}
+
+- (void)offer:(id)file {
     NSDictionary *settings = [file isKindOfClass:NSDictionary.class] ? file[@"settings"] : nil;
     if (![settings isKindOfClass:NSDictionary.class]) {
         showAlert(SGL(@"Not a settings file"), SGL(@"Pick a file made by Export settings."), nil);
@@ -223,7 +239,12 @@ static void importSettings(NSDictionary *settings) {
     NSString *mod = [file[@"mod"] isKindOfClass:NSString.class] ? file[@"mod"] : @"unknown";
     NSString *message = [NSString stringWithFormat:SGL(@"Your settings are replaced by the file's, exported from version %@. Anything it does not have goes back to its default, and Spotify restarts."), mod];
     showAlert(SGL(@"Import settings?"), message, [UIAlertAction actionWithTitle:SGL(@"Import and restart") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
-        importSettings(settings);
+        // Spotify goes back to its own transitions first: with them kept as saved, the next launch would take the file's
+        // AutoMix style as applied already.
+        dispatch_async(SGSpotifyPreferencesQueue(), ^{
+            SGAutoMixApply(NO);
+            dispatch_async(dispatch_get_main_queue(), ^{ importSettings(settings); });
+        });
     }]);
 }
 

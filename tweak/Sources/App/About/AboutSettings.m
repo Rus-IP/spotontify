@@ -6,6 +6,7 @@
 #import "Shared/SponsorBlock/SGSponsorBlockContribute.h"
 #import "Shared/AutoMix/AutoMix.h"
 #import "Shared/Lossless/LosslessQuality.h"
+#import "Shared/SpotifyPrefs/SpotifyPrefs.h"
 #import "Shared/LyricsSources/LyricsSources.h"
 #import "Shared/LyricsTranslation/LyricsTranslation.h"
 
@@ -17,11 +18,9 @@
 #endif
 
 // Every key of the mod's is under one prefix, so a reset is a sweep of the defaults with the stock
-// marker of SGPrefs.h left behind; the hooks read them at launch, so it ends in a restart.
-static void resetAll(void) {
-    // Spotify's own settings that AutoMix and Lossless changed go back first, while the keys that hold them are there.
-    SGAutoMixApply(NO);
-    SGLosslessLowerQuality(NO);
+// marker of SGPrefs.h left behind; the hooks read them at launch, so it ends in a restart. Run last, or what saves at a
+// restart would put its keys back.
+static void sweep(void) {
     NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
     NSUInteger removed = 0;
     for (NSString *key in [store persistentDomainForName:NSBundle.mainBundle.bundleIdentifier].allKeys) {
@@ -31,7 +30,15 @@ static void resetAll(void) {
     }
     [store setBool:YES forKey:SGKeyStock];
     SGLog(@"reset: removed %lu keys", (unsigned long)removed);
-    SGRestartSpotify();
+}
+
+static void resetAll(void) {
+    // Spotify's own settings that AutoMix and Lossless changed go back first, while the keys that hold them are there.
+    dispatch_async(SGSpotifyPreferencesQueue(), ^{
+        SGAutoMixApply(NO);
+        SGLosslessQualityEnd();
+        dispatch_async(dispatch_get_main_queue(), ^{ SGRestartSpotifyAfter(^{ sweep(); }); });
+    });
 }
 
 static void confirmReset(void) {
@@ -155,11 +162,11 @@ static void shareBugMarks(void) {
         sg_zipStep = nil;
         refreshZipRows();
         if (!zip) {
-            UIAlertController *alert = [UIAlertController alertControllerWithTitle:files ? @"Couldn't make the zip" : @"No marks yet"
-                                                                          message:files ? @"Try again in a moment."
-                                                                                        : @"Double-tap the flag button floating over Spotify to make one."
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:files ? SGL(@"Couldn't make the zip") : SGL(@"No marks yet")
+                                                                          message:files ? SGL(@"Try again in a moment.")
+                                                                                        : SGL(@"Double-tap the flag button floating over Spotify to make one.")
                                                                    preferredStyle:UIAlertControllerStyleAlert];
-            [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+            [alert addAction:[UIAlertAction actionWithTitle:SGL(@"OK") style:UIAlertActionStyleCancel handler:nil]];
             presentSafely(alert, @"no-zip-alert", nil);
             return;
         }
@@ -177,14 +184,14 @@ static void refreshBugMarkPages(void) {
 }
 
 static void confirmResetBugMarks(void) {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Reset bug marks?"
-                                                                  message:@"Every mark's screenshot, view tree and log is deleted from this iPhone, with the zips made to share them. The next mark is number 1."
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Reset bug marks?")
+                                                                  message:SGL(@"Every mark's screenshot, view tree and log is deleted from this iPhone, with the zips made to share them. The next mark is number 1.")
                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Reset") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         // Share and Reset go once there is nothing left to share or delete.
         SGBugMarkReset(^(NSUInteger files) { refreshBugMarkPages(); });
     }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     SGPresentDark(alert);
     [SGTopController() presentViewController:alert animated:YES completion:nil];
 }
@@ -286,7 +293,7 @@ UIViewController *SGAboutPage(void) {
             withSymbol(SGActionRow(@"Import settings", nil, ^{ SGImportSettings(); }), @"square.and.arrow.down"),
             withSymbol(SGStatActionRow(@"Share diagnostics", @"For a bug report: versions, ad counts, this launch's log and Spotify's config. Song names can show.",
                                        ^NSString *{ return SGPreparingDiagnostics() ? @"Preparing…" : nil; },
-                                       ^{ SGShareDiagnostics(^{ [weakPage readValues]; }); }), @"stethoscope"),
+                                       ^{ SGShareDiagnostics(weakPage, ^{ [weakPage readValues]; }); }), @"stethoscope"),
             withSymbol(SGActionRow(@"Share full log", @"For a bug report: Spotify's whole log of the last 10 minutes, and what the last launch left if Spotify froze or was closed. Song names, links and account or device IDs can show.",
                                    ^{ SGShareFullLog(); }), @"doc.text.magnifyingglass"),
         ]),

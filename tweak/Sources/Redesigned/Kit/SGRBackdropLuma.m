@@ -13,7 +13,7 @@ typedef struct { double minimum, maximum; } SGRLumaBounds;
 
 static const NSUInteger kLight = 1, kDark = 2;
 // Of the mean over one tracker's area. Wider hysteresis keeps bright covers from chattering across gutters.
-static const SGRLumaBounds kBounds = {0.06, 0.14};
+static const SGRLumaBounds kBounds = {0.05, 0.10};
 // Asymmetric debounce: light turns on quickly so text stays legible, dark waits past black card gutters.
 static const NSTimeInterval kBrightDebounce = 0.05, kDarkDebounce = 0.30;
 // Text takes light from this far around it, as glass blurs what is behind. A tracker tells a mean, in which one cover under
@@ -155,10 +155,17 @@ static BOOL canDriveBottomBright(UIView *target) {
 
 - (void)applySyncedBright:(BOOL)bright {
     if (_frozen || bright == _bright) return;
+    // Never force a narrow sibling dark while its own trackers still see bright content.
+    if (!bright && _lit.anyObject != nil) return;
     UIView *target = _target;
     if (!target || target.hidden || target.alpha < 0.01) return;
     [self cancelPending];
     _bright = bright;
+    for (UIView *tracker in _trackers) {
+        if (bright) [_lit addObject:tracker];
+        else [_lit removeObject:tracker];
+        if (self.window) [self start:tracker];
+    }
     if (_changed) _changed(target);
 }
 

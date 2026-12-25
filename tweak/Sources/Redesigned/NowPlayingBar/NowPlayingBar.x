@@ -101,9 +101,9 @@ static const CGFloat kCompactArtShiftX = 2.0;          // 14 pt leading inset in
 static const CGFloat kNonCompactSquareArtScale = 0.85; // 40 pt -> 34 pt inside the 56 pt non-compact capsule
 static const CGFloat kNonCompactSquareArtShiftX = 3.0; // 14 pt leading inset inside the 56 pt capsule
 static const CGFloat kSquareArtCornerRadius = 6.5;     // visual continuous corner radius for rounded-square artwork
-// How far the progress line of the 48 pt card stands in from each end, past the curve of the capsule.
-static const CGFloat kProgressInset = 24;
-static const CGFloat kProgressLift = 2;   // and over its lower edge, so the glass keeps its rim
+// Progress bar runs edge-to-edge along the lower edge of the mini-player pill, clipped by the pill mask.
+static const CGFloat kProgressInset = 0;
+static const CGFloat kProgressLift = 0;
 // The strip's pane is this much smaller than the strip at each end, so a gap parts it from the card's glass.
 static const CGFloat kStripInset = 4;
 static NSString *const kUnitId = @"Components.UI.PageInformationUnitNowPlayingBar";
@@ -613,7 +613,7 @@ static void restyleSystemCardContent(UIView *card, CGRect pillRect, BOOL nativeD
         return;
     }
 
-    if (progress.superview && !CGRectIsNull(pillRect) && pillRect.size.width > 3 * kProgressInset) {
+    if (progress.superview && !CGRectIsNull(pillRect) && pillRect.size.width > 40) {
         CGSize pBounds = progress.bounds.size;
         CGRect rawInSuper = CGRectMake(progress.center.x - pBounds.width / 2.0,
                                        progress.center.y - pBounds.height / 2.0,
@@ -633,6 +633,21 @@ static void restyleSystemCardContent(UIView *card, CGRect pillRect, BOOL nativeD
             if (!CGAffineTransformEqualToTransform(progress.transform, target)) {
                 progress.transform = target;
             }
+            CGFloat radius = MIN(kCardRadius, pillRect.size.height / 2);
+            CALayer *maskHost = progress.superview.subviews.count == 1 ? progress.superview.layer : progress.layer;
+            CAShapeLayer *mask = [maskHost.mask isKindOfClass:CAShapeLayer.class] && [maskHost.mask.name isEqualToString:@"sgr.pill.mask"]
+                ? (CAShapeLayer *)maskHost.mask : nil;
+            if (!mask) {
+                mask = [CAShapeLayer layer];
+                mask.name = @"sgr.pill.mask";
+                maskHost.mask = mask;
+            }
+            CGRect clipRect = [maskHost convertRect:pillRect fromLayer:card.layer];
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            mask.frame = maskHost.bounds;
+            mask.path = [UIBezierPath bezierPathWithRoundedRect:clipRect cornerRadius:radius].CGPath;
+            [CATransaction commit];
         }
     }
 }
@@ -705,10 +720,9 @@ static void restyleCardContent(UIView *card, BOOL nativeDuration) {
     if (!isfinite(CGRectGetMidX(pane)) || !isfinite(CGRectGetMidY(pane)) ||
         !isfinite(nativeWidth) || !isfinite(stroke) || !isfinite(height) || !isfinite(width) ||
         nativeWidth <= 0 || stroke <= 0 || height < 20 || width < 40) return NO;
-    const CGFloat clearance = SGRIsEffectiveCompact() ? kProgressLift : 1.0;
+    const CGFloat clearance = kProgressLift;
     CGFloat radius = MIN(kCardRadius, height / 2);
-    CGFloat inset = SGRIsEffectiveCompact() ? kProgressInset : MAX(8, SGRTabProgressInset(radius, clearance));
-    CGFloat visibleWidth = MIN(nativeWidth, MAX(1, width - 2 * inset));
+    CGFloat visibleWidth = width;
     CGPoint center = CGPointMake(CGRectGetMidX(pane), CGRectGetMaxY(pane) - clearance - stroke / 2);
     CGAffineTransform placement = CGAffineTransformMake(visibleWidth / nativeWidth, 0, 0, 1,
         center.x - t.position.x, center.y - t.position.y);
@@ -717,6 +731,19 @@ static void restyleCardContent(UIView *card, BOOL nativeDuration) {
         // correction again, including on an intervening native layout pass.
         [UIView performWithoutAnimation:^{ track.transform = placement; }];
     }
+    // Clip the edge-to-edge bar to the glass pill's capsule contour without clipping the glass layer itself.
+    CAShapeLayer *mask = [duration.layer.mask isKindOfClass:CAShapeLayer.class] && [duration.layer.mask.name isEqualToString:@"sgr.pill.mask"]
+        ? (CAShapeLayer *)duration.layer.mask : nil;
+    if (!mask) {
+        mask = [CAShapeLayer layer];
+        mask.name = @"sgr.pill.mask";
+        duration.layer.mask = mask;
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    mask.frame = duration.layer.bounds;
+    mask.path = [UIBezierPath bezierPathWithRoundedRect:pane cornerRadius:radius].CGPath;
+    [CATransaction commit];
     return YES;
 }
 - (void)tick:(CADisplayLink *)link {

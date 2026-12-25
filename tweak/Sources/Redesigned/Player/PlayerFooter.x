@@ -75,7 +75,7 @@ static NSString *const kConnectSymbol = @"airplayaudio", *const kQueueSymbol = @
 static NSString *const kSharedAudioSymbol = @"person.2.fill";
 
 static char kEncoreKey, kEncoreNameKey;
-static char kConnectKey, kShareKey, kTrimmerKey, kSharedByKey, kAgentKey, kQueueKey, kQueueIconKey, kLyricsGlyphKey, kReachKey, kOuterRowKey, kRowKey, kGlyphRowYKey;
+static char kConnectKey, kShareKey, kTrimmerKey, kSharedByKey, kQueueKey, kQueueIconKey, kLyricsGlyphKey, kReachKey, kOuterRowKey, kRowKey, kGlyphRowYKey;
 static __weak SGRGlyphButton *sg_lyricsGlyph;
 
 // The view the footer's stack view arranges around `view`.
@@ -990,13 +990,13 @@ static SGRQueueBadgeWatcher *sg_badgeWatcher;
     // Share; Spotify's clip button, hidden in every clean tree, which would turn up where the queue moves to; and
     // "From <friend>" on a track a friend shared, which sits in the middle of the row, over Connect, which the row
     // moves there (the Music app has no such chip). Found in one walk: nothing between them touches the tree.
-    static const void *const goneKeys[] = {&kShareKey, &kTrimmerKey, &kSharedByKey, &kAgentKey};
-    UIView *gone[4];
+    static const void *const goneKeys[] = {&kShareKey, &kTrimmerKey, &kSharedByKey};
+    UIView *gone[3];
     static NSArray<NSString *> *goneIdentifiers;
-    if (!goneIdentifiers) goneIdentifiers = @[@"ShareButtonNowPlayingView", @"nowplaying-npv-media-trimmer-navigation-button", @"Components.UI.SharedByChip", @"npv_agent_button"];
+    if (!goneIdentifiers) goneIdentifiers = @[@"ShareButtonNowPlayingView", @"nowplaying-npv-media-trimmer-navigation-button", @"Components.UI.SharedByChip"];
     SGRFindByIdentifiers(host, goneIdentifiers, goneKeys, gone);
     UIView *share = gone[0];
-    for (NSUInteger i = 0; i < 4; i++) {
+    for (NSUInteger i = 0; i < 3; i++) {
         SGRPlayerVanish(gone[i]);
         // The arranged view goes too: a view that takes touches swallows them even with nothing on it.
         SGRPlayerVanish(arrangedAround(gone[i], host));

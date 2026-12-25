@@ -153,9 +153,12 @@ static void capturePlaylistLayout(UIView *page, NSString *uri) {
             buttonCount++;
         }
     });
-    BOOL hasCuration = (SGRPlaylistCurationIn(page) != nil)
-        || (SGRFindByIdentifier(page, @"PlaylistCuration.AddButton", NULL) != nil)
-        || (SGFirstView(page, ^BOOL(UIView *v) { return SGClassNamed(v.class, @"ActionsBarChipCollectionView"); }) != nil);
+    BOOL hasCuration = (SGRFindByIdentifier(page, @"PlaylistCuration.AddButton", NULL) != nil)
+        || (SGFirstView(page, ^BOOL(UIView *v) {
+                return [v.accessibilityIdentifier isEqualToString:SGRPlaylistCurationIdentifier]
+                    || SGClassNamed(v.class, @"ActionsBarChipCollectionView")
+                    || SGClassNamed(v.class, @"DefaultToolbarElementUI");
+            }) != nil);
     CGFloat minY = CGFLOAT_MAX, rowH = 0;
     UIScrollView *list = playlistListIn(page);
     if ([list isKindOfClass:UICollectionView.class]) {

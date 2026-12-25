@@ -468,7 +468,7 @@ static void syncBarSoon(UIView *stockBar) {
     if (platter) {
         BOOL compactCircles = SGRIsMinimizedCircleCompact();
         BOOL compactFull = SGRIsNavbarCompact();
-        if (compactCircles && sg_minimized) {
+        if (compactCircles && sg_minimized && !sg_searchMode) {
             // Both the leading and trailing minimized bars are `kApartItemWidth + 2 * kPlatterInset` (104 pt) wide,
             // and UIKit places the 62 pt platter in the top 62 pt above the bottom safe area (at x = 21, y = 0 in self).
             // Centering the 48 pt circle inside that 62 x 62 platter slot places it at (28, 7, 48, 48) in self.
@@ -503,6 +503,15 @@ static void syncBarSoon(UIView *stockBar) {
                 }
             });
         } else if (compactFull || objc_getAssociatedObject(platter, &kPlatterTouchedKey)) {
+            if (sg_searchMode && objc_getAssociatedObject(platter, &kPlatterTouchedKey) && platter.superview) {
+                CGRect fullInSelf = CGRectMake(kPlatterInset, 0, kApartItemWidth, kApartItemWidth);
+                CGRect fullFrame = [self convertRect:fullInSelf toView:platter.superview];
+                if (!CGRectEqualToRect(platter.frame, fullFrame)) {
+                    platter.frame = fullFrame;
+                    [platter setNeedsLayout];
+                    [platter layoutIfNeeded];
+                }
+            }
             CGFloat r = platter.bounds.size.height / 2.0;
             SGShapeGlass(platter, r, YES);
             for (UIView *sub in platter.subviews) {
@@ -511,7 +520,7 @@ static void syncBarSoon(UIView *stockBar) {
                     SGShapeGlass(sub, r, YES);
                 }
             }
-            if (!compactFull) objc_setAssociatedObject(platter, &kPlatterTouchedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (!compactFull || sg_searchMode) objc_setAssociatedObject(platter, &kPlatterTouchedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     }
     SGRTintTabBarPlatter(platter);
@@ -1213,16 +1222,65 @@ static void syncBar(UIView *stockBar) {
     UIView *active = activeSource(stockBar, sources);
     BOOL search = canShowSearchRow(stockBar, sources.count) && (inputOwnsBar(active) || browseForTab(stockBar, active));
     BOOL changed = search != sg_searchMode;
-    sg_searchMode = search;
-    void (^layout)(void) = ^{
+    UIView *host = objc_getAssociatedObject(stockBar, &kHostKey);
+    SGRSystemTabBar *bar = objc_getAssociatedObject(stockBar, &kBarKey);
+    SGRSystemTabBar *apartBar = objc_getAssociatedObject(stockBar, &kApartBarKey);
+    BOOL animateTransition = changed && host && bar && stockBar.window && !SGRReduceMotion() && UIView.areAnimationsEnabled && UIView.inheritedAnimationDuration <= 0;
+    if (!animateTransition) {
+        sg_searchMode = search;
         syncBarCore(stockBar, sources, active, search);
         if (changed) SGRNowPlayingBarFollowTabBar();
-    };
-    if (changed && stockBar.window && !SGRReduceMotion() && UIView.areAnimationsEnabled && UIView.inheritedAnimationDuration <= 0) {
-        [UIView animateWithDuration:0.38 delay:0 usingSpringWithDamping:0.95 initialSpringVelocity:0
-                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                         animations:layout completion:nil];
-    } else layout();
+        syncing = NO;
+        return;
+    }
+    SGRBarState before = barState(host);
+    CGAffineTransform oldTransform = bar.transform;
+    CGPoint oldCenter = bar.center;
+    CGRect oldBounds = bar.bounds;
+    BOOL oldApartVisible = apartBar && !apartBar.hidden && apartBar.alpha > 0.01;
+    sg_searchMode = search;
+    // Lay out destinations without animation so setItems: never runs inside an animation block.
+    [UIView performWithoutAnimation:^{
+        syncBarCore(stockBar, sources, active, search);
+        [host layoutIfNeeded];
+        if (!search) {
+            bar.sources = nil;
+            if (apartBar) apartBar.sources = nil;
+            syncBarCore(stockBar, sources, active, search);
+            [host layoutIfNeeded];
+        }
+    }];
+    CGAffineTransform targetTransform = bar.transform;
+    CGPoint targetCenter = bar.center;
+    CGRect targetBounds = bar.bounds;
+    BOOL scaleChanged = !CGAffineTransformEqualToTransform(oldTransform, targetTransform);
+    if (scaleChanged) {
+        // Scaled bars animate via bounds/center/transform rather than moveFrom's frame assignment.
+        [before.frames removeObjectForKey:bar];
+    }
+    BOOL targetApartHidden = apartBar ? apartBar.hidden : YES;
+    [UIView performWithoutAnimation:^{
+        if (scaleChanged) {
+            bar.bounds = oldBounds;
+            bar.center = oldCenter;
+            bar.transform = oldTransform;
+        }
+        if (apartBar && !targetApartHidden && !oldApartVisible) apartBar.alpha = 0;
+    }];
+    SGRNowPlayingBarMoving(YES);
+    moveFrom(host, before, bar, nil, NO, ^{
+        if (scaleChanged) {
+            bar.bounds = targetBounds;
+            bar.center = targetCenter;
+            bar.transform = targetTransform;
+        }
+        if (apartBar && !targetApartHidden) apartBar.alpha = 1;
+        SGRNowPlayingBarFollowTabBar();
+    }, ^(BOOL finished) {
+        (void)finished;
+        SGRNowPlayingBarMoving(NO);
+        if (apartBar && sg_searchMode == search) apartBar.hidden = targetApartHidden;
+    });
     syncing = NO;
 }
 
@@ -1315,10 +1373,8 @@ void SGRSetTabBarMinimized(BOOL minimized, BOOL animated) {
         [UIView performWithoutAnimation:^{ applyMinimized(minimized, NO); }];
         return;
     }
-    if (UIView.areAnimationsEnabled && UIView.inheritedAnimationDuration <= 0) {
-        applyMinimized(minimized, YES);
-        return;
-    }
+    // Always defer animated minimize/expand to the next main turn so heavy setItems:/layoutIfNeeded
+    // work never runs re-entrantly inside -[UIScrollView setContentOffset:].
     dispatch_async(dispatch_get_main_queue(), ^{
         if (request == sg_request) applyMinimized(minimized, YES);
     });

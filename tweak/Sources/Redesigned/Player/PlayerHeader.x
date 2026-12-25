@@ -173,10 +173,10 @@ static void placeHeading(UIView *header, UIView *branch, BOOL closes) {
         objc_setAssociatedObject(header, &kHeadingTouchKey, touch, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         touch.heading = heading;
     }
-    for (UIView *sub in [player.subviews copy]) {
-        if ([sub isKindOfClass:SGRPlayerGrabberTouch.class]) {
-            SGRPlayerGrabberTouch *other = (SGRPlayerGrabberTouch *)sub;
-            if (!other.bar || !other.bar.superview || (other.bar.superview == header && other != touch)) {
+    for (UIView *sub in [branch.superview.subviews copy]) {
+        if ([sub isKindOfClass:SGRPlayerHeadingTouch.class]) {
+            SGRPlayerHeadingTouch *other = (SGRPlayerHeadingTouch *)sub;
+            if (!other.heading || !other.heading.superview || (other.heading.superview == header && other != touch)) {
                 [other removeFromSuperview];
             }
         }

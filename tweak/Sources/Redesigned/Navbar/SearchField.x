@@ -59,8 +59,8 @@ void SGRLegacySetBrowseSearchHosted(UIView *field) {
     UIView *old = sg_hostedBrowseField;
     if (old != field) {
         sg_hostedBrowseField = field;
-        if (old && old.alpha == 0) old.alpha = sg_browseOriginalAlpha;
-        sg_browseOriginalAlpha = field.alpha;
+        if (old && old.alpha == 0) old.alpha = sg_browseOriginalAlpha > 0 ? sg_browseOriginalAlpha : 1;
+        sg_browseOriginalAlpha = field.alpha > 0 ? field.alpha : 1;
         invalidateBrowseLayout(old);
         invalidateBrowseLayout(field);
     }

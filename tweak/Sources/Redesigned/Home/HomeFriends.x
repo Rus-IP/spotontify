@@ -1106,11 +1106,47 @@ static void tightenJam(UIView *root) {
 // they are not drawn from those flags. Spotify's chat does not work here, so they are put out of sight and reach by
 // alpha (hidden crashes in Encore's stacks): the reactions row, and below the stack that holds it the view of Go to
 // chat. Their room stays; once a launch, the stack's class is logged to see whether it can be given back.
-static CGFloat hideChat(UIView *root) {
+static BOOL isBottomAttr(NSLayoutAttribute attr) {
+    return attr == NSLayoutAttributeBottom || attr == NSLayoutAttributeBottomMargin;
+}
+
+static BOOL isBottomTarget(id item, UIView *parent) {
+    return item == parent || item == parent.safeAreaLayoutGuide || item == parent.layoutMarginsGuide;
+}
+
+static BOOL releaseBottomConstraints(UIView *root, UIView *reactions) {
+    if (!root || !reactions) return NO;
+    BOOL released = NO;
+    // Walk up from reactions to root, releasing bottom-pinning constraints on the root stack/wrappers
+    // so the hidden (alpha = 0) chat row can overflow cleanly off the clipped bottom instead of crushing the card.
+    for (UIView *child = reactions; child && child != root; child = child.superview) {
+        UIView *parent = child.superview;
+        if (!parent) break;
+        BOOL isStackOrWrapper = SGClassNamed(child.class, @"StackView") || parent == root;
+        if (!isStackOrWrapper) continue;
+        for (NSLayoutConstraint *c in [parent.constraints copy]) {
+            if (!c.active) continue;
+            BOOL matchesFirst = (c.firstItem == child && isBottomAttr(c.firstAttribute) && isBottomTarget(c.secondItem, parent) && isBottomAttr(c.secondAttribute));
+            BOOL matchesSecond = (c.secondItem == child && isBottomAttr(c.secondAttribute) && isBottomTarget(c.firstItem, parent) && isBottomAttr(c.firstAttribute));
+            if (matchesFirst || matchesSecond) {
+                c.active = NO;
+                released = YES;
+            }
+        }
+        if (released) {
+            parent.clipsToBounds = YES;
+            if (!root.clipsToBounds) root.clipsToBounds = YES;
+        }
+    }
+    return released;
+}
+
+static CGFloat hideChat(UIView *root, UIView **outReactions) {
     __block UIView *reactions = nil;
     SGForEachView(root, ^(UIView *v) {
         if (!reactions && [NSStringFromClass(v.class) containsString:@"ReactionRowElement"]) reactions = v;
     });
+    if (outReactions) *outReactions = reactions;
     if (!reactions) return 0;
     NSMutableArray<UIView *> *gone = [NSMutableArray arrayWithObject:reactions];
     UIView *inner = reactions.superview, *outer = inner.superview;
@@ -1143,9 +1179,8 @@ static CGFloat hideChat(UIView *root) {
 
 // The sheet is as tall as its content, and the rows out of sight kept their room at its foot, an empty band (mark 18's
 // tree: 69pt of reactions and 73pt of Go to chat in a 431pt sheet). Encore's stacks crash on hidden, so the rows
-// stay; the sheet's height comes down by theirs instead, Spotify's own detent less that, re-applied if Spotify sets
-// its detents again.
-static void shrinkSheet(UIViewController *controller, CGFloat removed) {
+// stay; only shrink after releasing the bottom-pinning constraint so the track card is never crushed.
+static void shrinkSheet(UIViewController *controller, UIView *reactions, CGFloat removed) {
     static NSString *const kDetent = @"spotifyglass.friendsheet";
     if (removed < 1) return;
     UIViewController *top = controller;
@@ -1153,6 +1188,28 @@ static void shrinkSheet(UIViewController *controller, CGFloat removed) {
     UISheetPresentationController *sheet = top.presentingViewController ? top.sheetPresentationController : nil;
     UISheetPresentationControllerDetent *base = sheet.detents.firstObject;
     if (!base || [base.identifier isEqualToString:kDetent] || sheet.detents.count != 1) return;
+    UIView *root = controller.viewIfLoaded;
+    __block UIView *activity = nil;
+    SGForEachView(root, ^(UIView *v) {
+        if (!activity && [NSStringFromClass(v.class) containsString:@"UserActivityExtendedElement"]) activity = v;
+    });
+    if (activity && activity.bounds.size.height < 100) return;
+
+    static char kReleasedKey;
+    BOOL released = [objc_getAssociatedObject(sheet, &kReleasedKey) boolValue];
+    if (!released) {
+        released = releaseBottomConstraints(root, reactions);
+        if (released) {
+            objc_setAssociatedObject(sheet, &kReleasedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        } else {
+            static BOOL loggedSkip;
+            if (!loggedSkip) {
+                loggedSkip = YES;
+                SGLog(@"[diag:friendsheet] skip shrink: no bottom constraint found to release (removed %.0f)", removed);
+            }
+            return;
+        }
+    }
     // Spotify setting its detents again on every layout would have the two swap each pass: a few times a sheet, no more.
     static char kAppliedKey;
     NSInteger applied = [objc_getAssociatedObject(sheet, &kAppliedKey) integerValue];
@@ -1178,7 +1235,9 @@ static void shrinkSheet(UIViewController *controller, CGFloat removed) {
     UIView *view = ((UIViewController *)self).viewIfLoaded;
     if (!view.window) return;
     tightenJam(view);
-    shrinkSheet((UIViewController *)self, hideChat(view));
+    UIView *reactions = nil;
+    CGFloat removed = hideChat(view, &reactions);
+    shrinkSheet((UIViewController *)self, reactions, removed);
 }
 %end
 %end

@@ -1222,6 +1222,16 @@ static void syncBarCore(UIView *stockBar, NSArray<UIView *> *sources, UIView *ac
     }
 }
 
+typedef struct {
+    NSMapTable<UIView *, NSArray<NSValue *> *> *frames; // every view of the host: its frame, the frame shown, moving
+    NSMutableDictionary<NSString *, NSValue *> *glyphs; // the selected tab's glyph center in the host (buttonKey)
+    NSMapTable<UIView *, UIView *> *buttons;            // each tab button, a picture of it
+    NSMapTable<UIView *, UIView *> *labels;             // each tab button's title label, a picture of it
+} SGRBarState;
+
+static SGRBarState barState(UIView *host);
+static void moveFrom(UIView *host, SGRBarState before, UIView *bar, NSString *apartName, BOOL splitTransition, void (^along)(void), void (^completion)(BOOL));
+
 static void syncBar(UIView *stockBar) {
     static BOOL syncing;
     BOOL bottomSearch = SGHidden(SGRKeyBottomSearch);
@@ -1448,14 +1458,7 @@ void SGRSetTabBarScrollSquish(CGFloat progress, BOOL animated) {
 // lays new items out, though, and a platter turned back half way then started from the old move's end, 62 pt from
 // where it was shown (`motion`, four quick turns); one whose move was taken off starts from what was shown. The
 // selected tab's new button starts with its glyph where the old one's was; the other new buttons fade in, and the
-// buttons that went fade out from where they were.
-typedef struct {
-    NSMapTable<UIView *, NSArray<NSValue *> *> *frames; // every view of the host: its frame, the frame shown, moving
-    NSMutableDictionary<NSString *, NSValue *> *glyphs; // the selected tab's glyph center in the host (buttonKey)
-    NSMapTable<UIView *, UIView *> *buttons;            // each tab button, a picture of it
-    NSMapTable<UIView *, UIView *> *labels;             // each tab button's title label, a picture of it
-} SGRBarState;
-
+// buttons that went fade out from where they were. (SGRBarState is declared above syncBar.)
 
 static BOOL isMoving(UIView *view) {
     for (NSString *key in view.layer.animationKeys) if ([key hasPrefix:@"position"] || [key hasPrefix:@"bounds"]) return YES;

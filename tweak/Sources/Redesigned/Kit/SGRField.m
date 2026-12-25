@@ -580,9 +580,6 @@ static BOOL ancestorFading(UIView *page, UIView *host) {
     if (black) _backdrop.hidden = YES;
     if (_photoLayer) _photoLayer.hidden = !black || !_photo;
     [CATransaction commit];
-    if (_veil && _mainColor && !_solidBlack && !_veil.colored) {
-        [_veil applyBackdropColor:color];
-    }
     [NSNotificationCenter.defaultCenter postNotificationName:SGRFieldColorChangedNotification object:self];
     if (!black) [self reloadArtworkIfNeeded];
 }

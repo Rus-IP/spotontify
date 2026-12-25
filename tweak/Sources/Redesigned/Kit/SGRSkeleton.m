@@ -8,7 +8,8 @@
 static const CGFloat kShapeWhite = 0.17, kPictureWhite = 0.11;
 static const CGFloat kPictureFade = 96;   // the picture's bottom stretch that fades into the field
 static const CGFloat kSquareRadius = 4;
-static const CGFloat kPlayWidth = 148, kRoundPlay = 56, kRowSpacing = 16, kRowAbove = 16;
+static const CGFloat kPlayWidth = 160, kRoundPlay = 56, kRowAbove = 16;
+static NSString *const kShimmerKey = @"sgr.skeleton.shimmer";
 
 CGFloat SGRSkeletonSafeTop(UIView *view) {
     CGFloat top = view.safeAreaInsets.top;
@@ -34,13 +35,14 @@ static NSDictionary *stillActions(void) {
     dispatch_once(&once, ^{
         NSNull *off = NSNull.null;
         none = @{@"bounds": off, @"position": off, @"frame": off, @"backgroundColor": off, @"hidden": off,
-                 @"cornerRadius": off, @"colors": off, @"locations": off};
+                 @"cornerRadius": off, @"colors": off, @"locations": off, @"opacity": off};
     });
     return none;
 }
 
 @implementation SGRSkeleton {
     BOOL _drawn;
+    CAGradientLayer *_shimmer;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -58,8 +60,70 @@ static NSDictionary *stillActions(void) {
     return (_shapeColor ?: [UIColor colorWithWhite:kShapeWhite alpha:1]).CGColor;
 }
 
+- (void)setShapeColor:(UIColor *)shapeColor {
+    _shapeColor = shapeColor;
+    CGColorRef resolved = [self resolvedShapeColor];
+    for (CALayer *layer in self.layer.sublayers) {
+        if (layer == _shimmer || [layer isKindOfClass:CAGradientLayer.class]) continue;
+        layer.backgroundColor = resolved;
+    }
+}
+
+- (void)stopShimmer {
+    [_shimmer removeAnimationForKey:kShimmerKey];
+    _shimmer.hidden = YES;
+}
+
+- (void)startShimmerIfNeeded {
+    if (!_drawn || !self.window || SGRReduceMotion() || CGRectIsEmpty(self.bounds)) {
+        [self stopShimmer];
+        return;
+    }
+    if (!_shimmer) {
+        _shimmer = [CAGradientLayer layer];
+        _shimmer.actions = stillActions();
+        _shimmer.startPoint = CGPointMake(0, 0.5);
+        _shimmer.endPoint = CGPointMake(1, 0.5);
+        CGColorRef clear = [UIColor colorWithWhite:1 alpha:0].CGColor;
+        CGColorRef glow = [UIColor colorWithWhite:1 alpha:0.07].CGColor;
+        _shimmer.colors = @[(__bridge id)clear, (__bridge id)glow, (__bridge id)clear];
+        _shimmer.locations = @[@(-0.4), @(-0.2), @0];
+    }
+    if (_shimmer.superlayer != self.layer) [self.layer addSublayer:_shimmer];
+    if (!CGRectEqualToRect(_shimmer.frame, self.bounds)) _shimmer.frame = self.bounds;
+    _shimmer.hidden = NO;
+    if ([_shimmer animationForKey:kShimmerKey]) return;
+    CABasicAnimation *sweep = [CABasicAnimation animationWithKeyPath:@"locations"];
+    sweep.fromValue = @[@(-0.5), @(-0.25), @0];
+    sweep.toValue = @[@1, @1.25, @1.5];
+    sweep.duration = 1.35;
+    sweep.repeatCount = HUGE_VALF;
+    sweep.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    sweep.removedOnCompletion = NO;
+    [_shimmer addAnimation:sweep forKey:kShimmerKey];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    if (_shimmer && !CGRectEqualToRect(_shimmer.frame, self.bounds)) _shimmer.frame = self.bounds;
+    if (_drawn && self.window) [self startShimmerIfNeeded];
+}
+
+- (void)willMoveToWindow:(UIWindow *)newWindow {
+    [super willMoveToWindow:newWindow];
+    if (!newWindow) [self stopShimmer];
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window) [self startShimmerIfNeeded];
+}
+
 - (void)clear {
-    for (CALayer *layer in [self.layer.sublayers copy]) [layer removeFromSuperlayer];
+    [self stopShimmer];
+    for (CALayer *layer in [self.layer.sublayers copy]) {
+        if (layer != _shimmer) [layer removeFromSuperlayer];
+    }
     _drawn = NO;
 }
 
@@ -106,14 +170,15 @@ static NSDictionary *stillActions(void) {
     CGFloat side = SGRActionHeight;
     CGFloat bottom = headerHeight;
 
+    CGFloat gap = SGRActionSpacing;
     if (style == SGRSkeletonHeaderCompact) {
         if (bottom <= 0) bottom = round(top + 184);
         CGFloat rowY = bottom - SGRHeaderInfoBottom - side;
-        CGFloat playW = MIN(kPlayWidth, MAX(80, width - 2 * (20 + side + kRowSpacing)));
+        CGFloat playW = MIN(kPlayWidth, MAX(80, width - 2 * (20 + side + gap)));
         CGFloat playX = round((width - playW) / 2);
-        [self addShape:CGRectMake(playX - kRowSpacing - side, rowY, side, side) radius:side / 2];
+        [self addShape:CGRectMake(playX - gap - side, rowY, side, side) radius:side / 2];
         [self addShape:CGRectMake(playX, rowY, playW, side) radius:side / 2];
-        [self addShape:CGRectMake(playX + playW + kRowSpacing, rowY, side, side) radius:side / 2];
+        [self addShape:CGRectMake(playX + playW + gap, rowY, side, side) radius:side / 2];
 
         CGFloat metaY = rowY - kRowAbove - 11;
         [self addCenteredBarAtY:metaY width:round(width * 0.30) height:11];
@@ -121,6 +186,7 @@ static NSDictionary *stillActions(void) {
         [self addCenteredBarAtY:titleY width:round(width * 0.44) height:18];
 
         if (outRowsTop) *outRowsTop = bottom + 8;
+        [self startShimmerIfNeeded];
         return;
     }
 
@@ -131,9 +197,9 @@ static NSDictionary *stillActions(void) {
         CGFloat rowY = bottom - SGRHeaderInfoBottom - kRoundPlay;
         CGFloat discX = round((width - kRoundPlay) / 2);
         CGFloat inset = (kRoundPlay - side) / 2;
-        [self addShape:CGRectMake(discX - kRowSpacing - side, rowY + inset, side, side) radius:side / 2];
+        [self addShape:CGRectMake(discX - gap - side, rowY + inset, side, side) radius:side / 2];
         [self addShape:CGRectMake(discX, rowY, kRoundPlay, kRoundPlay) radius:kRoundPlay / 2];
-        [self addShape:CGRectMake(discX + kRoundPlay + kRowSpacing, rowY + inset, side, side) radius:side / 2];
+        [self addShape:CGRectMake(discX + kRoundPlay + gap, rowY + inset, side, side) radius:side / 2];
 
         CGFloat metaY = rowY - kRowAbove - 11;
         [self addCenteredBarAtY:metaY width:round(width * 0.38) height:11];
@@ -156,14 +222,16 @@ static NSDictionary *stillActions(void) {
         // Section heading ("Popular") above the first track row.
         [self addShape:CGRectMake(SGRSideMargin, cursor + 24, 108, 18) radius:9];
         if (outRowsTop) *outRowsTop = cursor + 64;
+        [self startShimmerIfNeeded];
         return;
     }
 
-    // SGRSkeletonHeaderMedia (Album / Show / Playlist)
+    // SGRSkeletonHeaderMedia (Album / Playlist: 4-button centered row [48][160][48][48])
+    // and SGRSkeletonHeaderShow (Show / Podcast: Info + round Play + Trailing).
+    BOOL isShow = (style == SGRSkeletonHeaderShow);
     if (bottom <= 0) bottom = round(top + width * 0.90 + 44);
-    CGFloat rowY = bottom - SGRHeaderInfoBottom - side;
-    CGFloat playW = MIN(kPlayWidth, MAX(80, width - 2 * (20 + side + kRowSpacing)));
-    CGFloat playX = round((width - playW) / 2);
+    CGFloat rowHeight = isShow ? kRoundPlay : side;
+    CGFloat rowY = bottom - SGRHeaderInfoBottom - rowHeight;
 
     CGFloat metaY = rowY - kRowAbove - 10;
     CGFloat creatorY = metaY - 12 - 14;
@@ -181,17 +249,34 @@ static NSDictionary *stillActions(void) {
 
     [self addCenteredBarAtY:titleY width:round(width * 0.56) height:18];
     // Creator avatar dot + creator name centered together.
-    CGFloat face = 18, gap = 8, creatorW = round(width * 0.24);
-    CGFloat creatorX = round((width - (face + gap + creatorW)) / 2);
+    CGFloat face = 18, faceGap = 8, creatorW = round(width * 0.24);
+    CGFloat creatorX = round((width - (face + faceGap + creatorW)) / 2);
     [self addShape:CGRectMake(creatorX, creatorY - 2, face, face) radius:face / 2];
-    [self addShape:CGRectMake(creatorX + face + gap, creatorY, creatorW, 13) radius:6.5];
+    [self addShape:CGRectMake(creatorX + face + faceGap, creatorY, creatorW, 13) radius:6.5];
     [self addCenteredBarAtY:metaY width:round(width * 0.40) height:10];
 
-    [self addShape:CGRectMake(playX - kRowSpacing - side, rowY, side, side) radius:side / 2];
-    [self addShape:CGRectMake(playX, rowY, playW, side) radius:side / 2];
-    [self addShape:CGRectMake(playX + playW + kRowSpacing, rowY, side, side) radius:side / 2];
+    if (isShow) {
+        CGFloat discX = round((width - kRoundPlay) / 2);
+        CGFloat inset = (kRoundPlay - side) / 2;
+        [self addShape:CGRectMake(discX - gap - side, rowY + inset, side, side) radius:side / 2];
+        [self addShape:CGRectMake(discX, rowY, kRoundPlay, kRoundPlay) radius:kRoundPlay / 2];
+        [self addShape:CGRectMake(discX + kRoundPlay + gap, rowY + inset, side, side) radius:side / 2];
+    } else {
+        // Centered 4-button row matching SGRHeaderInfo: [shuffle 48] [play 160] [trailing 48] [download 48].
+        CGFloat playW = MIN(kPlayWidth, MAX(80, width - 40 - 3 * (side + gap)));
+        CGFloat totalW = 3 * side + playW + 3 * gap;
+        CGFloat x = round((width - totalW) / 2);
+        [self addShape:CGRectMake(x, rowY, side, side) radius:side / 2];
+        x += side + gap;
+        [self addShape:CGRectMake(x, rowY, playW, side) radius:side / 2];
+        x += playW + gap;
+        [self addShape:CGRectMake(x, rowY, side, side) radius:side / 2];
+        x += side + gap;
+        [self addShape:CGRectMake(x, rowY, side, side) radius:side / 2];
+    }
 
     if (outRowsTop) *outRowsTop = bottom + 8;
+    [self startShimmerIfNeeded];
 }
 
 - (void)addRowsFromY:(CGFloat)top

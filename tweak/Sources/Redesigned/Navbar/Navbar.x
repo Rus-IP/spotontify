@@ -74,7 +74,7 @@ static UIViewController *visibleLibraryPage(UIWindow *window) {
     UIViewController *found = nil;
     CGFloat area = 0;
     NSMutableArray<UIView *> *level = window ? [NSMutableArray arrayWithObject:window] : [NSMutableArray array];
-    for (NSUInteger depth = 0; depth < 14 && level.count; depth++) {
+    for (NSUInteger depth = 0; depth < 32 && level.count; depth++) {
         NSMutableArray<UIView *> *next = [NSMutableArray array];
         for (UIView *view in level) {
             if (view.hidden || view.alpha < 0.01) continue;

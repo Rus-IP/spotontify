@@ -41,19 +41,68 @@ static const NSTimeInterval kListLook = 0.05;   // how often a held list is look
 // The veil over a held page: black, the redesign's field before a color arrives (SGRAmoled.x), painted on a
 // sublayer for the reason the field is, so the repaint hook does not take it for Spotify's base surface.
 static char kHostVeilKey, kHostShownKey;
+static const CFTimeInterval kTappedCoverAge = 0.45;
+static NSCache<NSString *, UIColor *> *sg_pageColorCache;
+static UIImage *sg_tappedCover;
+static CFTimeInterval sg_tappedCoverAt;
+
+static NSString *cleanPageURI(NSString *uri) {
+    if (!uri.length) return nil;
+    NSRange cut = [uri rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"?#"]];
+    return cut.location == NSNotFound ? uri : [uri substringToIndex:cut.location];
+}
+
+void SGRFieldCachePageColor(NSString *uri, UIColor *color) {
+    NSString *clean = cleanPageURI(uri);
+    if (!clean.length || !color) return;
+    if (!sg_pageColorCache) {
+        sg_pageColorCache = [NSCache new];
+        sg_pageColorCache.countLimit = 256;
+    }
+    [sg_pageColorCache setObject:color forKey:clean];
+}
+
+void SGRFieldRecordTappedCover(UIImage *image) {
+    sg_tappedCover = image;
+    sg_tappedCoverAt = image ? CACurrentMediaTime() : 0;
+}
+
+static UIColor *resolveVeilColor(NSString *uri) {
+    NSString *clean = cleanPageURI(uri);
+    if (clean.length) {
+        UIColor *cached = [sg_pageColorCache objectForKey:clean];
+        if (cached) {
+            sg_tappedCover = nil;
+            sg_tappedCoverAt = 0;
+            return cached;
+        }
+    }
+    UIImage *cover = sg_tappedCover;
+    CFTimeInterval age = CACurrentMediaTime() - sg_tappedCoverAt;
+    sg_tappedCover = nil;
+    sg_tappedCoverAt = 0;
+    if (!cover || age < 0 || age > kTappedCoverAge) return nil;
+    UIColor *computed = SGRPageColorForImage(cover);
+    if (computed && clean.length) SGRFieldCachePageColor(clean, computed);
+    return computed;
+}
 
 @interface SGRFieldVeil : UIView
 @property (nonatomic, strong) SGRSkeleton *skeleton;
 @property (nonatomic, copy) NSString *skeletonKey;
+@property (nonatomic, copy) NSString *pageURI;
 @property (nonatomic, copy) void (^onLayout)(SGRFieldVeil *veil);
 @property (nonatomic) CFTimeInterval createdAt;
 @property (nonatomic) BOOL adopted;
 @property (nonatomic) BOOL seenInWindow;
 @property (nonatomic) BOOL hostOwned;
+- (void)applyBackdropColor:(UIColor *)color;
 @end
 
 @implementation SGRFieldVeil {
     CALayer *_paint;
+    CAGradientLayer *_shade;
+    BOOL _colored;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -65,6 +114,26 @@ static char kHostVeilKey, kHostShownKey;
     _paint.backgroundColor = UIColor.blackColor.CGColor;
     [self.layer addSublayer:_paint];
     return self;
+}
+
+- (void)applyBackdropColor:(UIColor *)color {
+    _colored = (color != nil);
+    if (_colored) {
+        _paint.backgroundColor = color.CGColor;
+        if (!_shade) {
+            _shade = [CAGradientLayer layer];
+            _shade.actions = noActions();
+            _shade.colors = @[(id)[UIColor colorWithWhite:0 alpha:0].CGColor, (id)[UIColor colorWithWhite:0 alpha:kPageShade].CGColor];
+            [self.layer insertSublayer:_shade above:_paint];
+        }
+        _shade.hidden = NO;
+        _skeleton.shapeColor = [UIColor colorWithWhite:1 alpha:0.15];
+        [self setNeedsLayout];
+    } else {
+        _paint.backgroundColor = UIColor.blackColor.CGColor;
+        _shade.hidden = YES;
+        _skeleton.shapeColor = nil;
+    }
 }
 
 - (void)didMoveToWindow {
@@ -95,6 +164,13 @@ static char kHostVeilKey, kHostShownKey;
         }
     }
     _paint.frame = self.bounds;
+    if (_shade && !_shade.hidden) {
+        CGFloat height = windowHeight(self), total = MAX(1, self.bounds.size.height);
+        CGFloat from = height * kPageShadeFrom;
+        CGFloat to = MAX(from + 1, height * kBlackTo);
+        _shade.frame = self.bounds;
+        _shade.locations = @[@(MIN(1, from / total)), @(MIN(1, to / total))];
+    }
     if (_skeleton && !CGRectEqualToRect(_skeleton.frame, self.bounds)) _skeleton.frame = self.bounds;
     if (_onLayout && !_adopted && self.bounds.size.width >= 1 && self.bounds.size.height >= 1) _onLayout(self);
 }
@@ -122,6 +198,7 @@ BOOL SGRFieldRunPushSkeleton(UIViewController *page, NSString *uri, CGRect fallb
 }
 
 void SGRFieldMountHostSkeleton(UIView *hostView,
+                               NSString *uri,
                                CGRect fallbackBounds,
                                NSString *(^keyForBounds)(UIView *host, CGSize size),
                                void (^draw)(SGRSkeleton *skeleton, UIView *host)) {
@@ -136,6 +213,7 @@ void SGRFieldMountHostSkeleton(UIView *hostView,
     if (hostSized) veil.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     veil.layer.zPosition = 10;
     veil.hostOwned = YES;
+    veil.pageURI = cleanPageURI(uri);
     veil.createdAt = CACurrentMediaTime();
     if (hostView.window) veil.seenInWindow = YES;
 
@@ -143,6 +221,7 @@ void SGRFieldMountHostSkeleton(UIView *hostView,
     skeleton.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [veil addSubview:skeleton];
     veil.skeleton = skeleton;
+    [veil applyBackdropColor:resolveVeilColor(veil.pageURI)];
 
     NSString *initialKey = keyForBounds(hostView, frame.size);
     veil.skeletonKey = initialKey;
@@ -225,6 +304,7 @@ static BOOL ancestorFading(UIView *page, UIView *host) {
     CFTimeInterval _listSince;
     SGRSkeleton *_skeleton;
     NSString *_skeletonKey;
+    NSString *_pageURI;
     CALayer *_solid;
     CAGradientLayer *_black;
     CALayer *_backdrop;
@@ -619,6 +699,7 @@ static BOOL listState(UIScrollView *list, NSString **outPrint) {
             _veil = hostVeil;
             _skeleton = hostVeil.skeleton;
             _skeletonKey = [hostVeil.skeletonKey copy];
+            if (hostVeil.pageURI.length) _pageURI = [hostVeil.pageURI copy];
             _heldSince = hostVeil.createdAt > 0 ? hostVeil.createdAt : CACurrentMediaTime();
             _listSince = CACurrentMediaTime();
             _waitsForList = waits;
@@ -801,6 +882,9 @@ static BOOL listState(UIScrollView *list, NSString **outPrint) {
         [CATransaction commit];
     }
     [self applyColor:palette.fieldColor animated:animated];
+    if (_mainColor && !_solidBlack && _pageURI.length && palette.fieldColor) {
+        SGRFieldCachePageColor(_pageURI, palette.fieldColor);
+    }
     // A page held with its list waits for it too (-sgr_lookAtList shows it).
     if (!_waitsForList) [self sgr_showPage:@"its artwork was read"];
 }

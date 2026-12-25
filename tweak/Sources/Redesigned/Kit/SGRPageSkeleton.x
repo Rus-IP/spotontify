@@ -36,6 +36,53 @@ static NSString *stripQueryAndFragment(NSString *uri) {
     return cut.location == NSNotFound ? uri : [uri substringToIndex:cut.location];
 }
 
+static UIImage *coverFromTouchView(UIView *view) {
+    UIImage *best = nil;
+    CGFloat bestArea = 0;
+    UIView *ancestor = view;
+    for (int depth = 0; ancestor && depth < 6; depth++, ancestor = ancestor.superview) {
+        if ([ancestor isKindOfClass:UIWindow.class] || [ancestor isKindOfClass:UICollectionView.class] || [ancestor isKindOfClass:UITableView.class]) break;
+        __block UIImage *found = nil;
+        __block CGFloat foundArea = 0;
+        SGForEachView(ancestor, ^(UIView *v) {
+            if (![v isKindOfClass:UIImageView.class]) return;
+            UIImageView *iv = (UIImageView *)v;
+            UIImage *img = iv.image;
+            if (!img || !img.CGImage || iv.hidden || iv.alpha < 0.1) return;
+            CGSize sz = iv.bounds.size;
+            if (sz.width < 36 || sz.height < 36) return;
+            CGFloat aspect = sz.width / sz.height;
+            if (aspect < 0.7 || aspect > 1.4) return;
+            CGFloat area = sz.width * sz.height;
+            if (area > foundArea) {
+                foundArea = area;
+                found = img;
+            }
+        });
+        if (found && foundArea > bestArea) {
+            best = found;
+            bestArea = foundArea;
+            break;
+        }
+    }
+    return best;
+}
+
+%hook UIWindow
+- (void)sendEvent:(UIEvent *)event {
+    if (event.type == UIEventTypeTouches) {
+        for (UITouch *touch in event.allTouches) {
+            if (touch.phase == UITouchPhaseEnded && touch.view) {
+                UIImage *cover = coverFromTouchView(touch.view);
+                if (cover) SGRFieldRecordTappedCover(cover);
+                break;
+            }
+        }
+    }
+    %orig;
+}
+%end
+
 %hook SPNavigationController
 - (void)pushViewController:(UIViewController *)page animated:(BOOL)animated {
     %orig;

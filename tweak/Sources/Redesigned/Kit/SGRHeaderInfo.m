@@ -856,6 +856,7 @@ UIImageView *SGRCreatorPicture(UIView *root) {
     if (_shuffle) [buttons addObject:_shuffle];
     if (_play) [buttons addObject:_play];
     if (_trailing) [buttons addObject:_trailing];
+    if (_download) [buttons addObject:_download];
     for (UIView *button in buttons) {
         if (button.hidden || button.alpha < 0.01 || button.bounds.size.width < 1) continue;
         [parts addObject:[NSValue valueWithCGRect:[button convertRect:button.bounds toView:view]]];

@@ -61,6 +61,9 @@ typedef struct {
 UIColor *SGRFieldColorFor(UIColor *color);
 // The same for a playlist, album or artist page. Main thread.
 UIColor *SGRPageColorFor(UIColor *color);
+// Synchronous exact-match page color from an artwork bitmap, using the same dominant-color pipeline as
+// +paletteForImage: with mainColor=YES, page=YES. Returns nil if the image has no CGImage bitmap.
+UIColor *SGRPageColorForImage(UIImage *image);
 
 // A cover's or a field's color made bright and clear enough to read as text on the dark page, the hue kept.
 // nil for a gray, which has no hue to keep.

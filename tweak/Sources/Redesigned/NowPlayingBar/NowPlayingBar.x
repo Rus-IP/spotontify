@@ -566,12 +566,15 @@ static CGRect progressLineIn(UIView *card) {
     return CGRectMake(SGRIsRTL(card) ? card.bounds.size.width - 52 - width : 52, card.bounds.size.height - 6, width, 2);
 }
 
-static void restyleSystemCardContent(UIView *card, CGRect pillRect) {
+static void restyleSystemCardContent(UIView *card, CGRect pillRect, BOOL nativeDuration) {
     if (!card) return;
     BOOL compact = SGRIsEffectiveCompact();
     BOOL isCircle = circleCover();
     styleCardArtwork(card, compact, isCircle && !SGRLookNow().square);
     syncBarArtwork();
+    // A named native duration slot is positioned separately by SGRDurationFollower,
+    // never also selected by the generic short-view heuristic.
+    if (nativeDuration) { sg_progress = nil; return; }
 
     __block UIView *progress = sg_progress;
     if (![progress isDescendantOfView:card]) {
@@ -2026,19 +2029,16 @@ static void styleNowPlayingBar(UIViewController *container) {
             : round(midY - frame.size.height / 2);
     }
     CGFloat radius = SGRLookNow().square ? 2 : compactGlass ? frame.size.height / 2 : MIN(kCardRadius, frame.size.height / 2);
-    UIView *duration = nil;
-    if (SGRLegacyTabBarOn()) {
-        static char kDurationKey;
-        duration = SGFindRemembered(bar, &kDurationKey, ^BOOL(UIView *view) {
-            return [view.accessibilityIdentifier isEqualToString:@"now-playing-bar-duration"];
-        });
-    }
+    static char kDurationKey;
+    UIView *duration = SGFindRemembered(bar, &kDurationKey, ^BOOL(UIView *view) {
+        return [view.accessibilityIdentifier isEqualToString:@"now-playing-bar-duration"];
+    });
     if (card) {
         roundView(card, radius);
         if (compactGlass) card.layer.cornerCurve = kCACornerCurveCircular;
         UIView *art = sg_cardArtwork;
         if (SGRLegacyTabBarOn()) restyleCardContent(card, duration != nil);
-        else restyleSystemCardContent(card, compact ? [card convertRect:frame fromView:container.view] : CGRectNull);
+        else restyleSystemCardContent(card, compact ? [card convertRect:frame fromView:container.view] : CGRectNull, duration != nil);
         // The text above stands by the picture the card had: a video episode's and a cover differ in width.
         if (compact && sg_cardArtwork != art) placeTexts(bar);
     }
@@ -2060,6 +2060,8 @@ static void styleNowPlayingBar(UIViewController *container) {
         syncProgressVisibility(duration, showProgress);
         if (showProgress) alignDurationProgress(duration, glass);
         else alignDurationProgress(nil, nil);
+    } else {
+        alignDurationProgress(nil, nil);
     }
     if (SGRLegacyTabBarOn()) glass.layer.cornerCurve = compactGlass || SGUseLegacyGlass() ? kCACornerCurveCircular : kCACornerCurveContinuous;
     // Dimmed as the tab bar's glass is, so the card's text and buttons stand out over a bright page (below iOS 26).
@@ -2179,10 +2181,11 @@ static UIView *wideHit(UIView *view, CGPoint point, UIEvent *event) {
     %orig;
     UIView *duration = ((UIViewController *)self).viewIfLoaded;
     UIView *host = sg_container.viewIfLoaded;
-    if (SGRLegacyTabBarOn() && host && [duration isDescendantOfView:host]) {
+    if (host && [duration isDescendantOfView:host]) {
         BOOL showProgress = SGRIsBarProgressEnabled();
         syncProgressVisibility(duration, showProgress);
         if (showProgress && sg_cardGlass.window) alignDurationProgress(duration, sg_cardGlass);
+        else alignDurationProgress(nil, nil);
     }
 }
 %end
@@ -2253,10 +2256,10 @@ static void chromeLaidOut(void) {
         }];
     }
     SGRBarMotionStart();
+    Class duration = NSClassFromString(@"NowPlaying_BarImpl.DurationViewController");
+    if (duration) %init(SGRLegacyDuration, _TtC18NowPlaying_BarImpl22DurationViewController = duration);
     // Below iOS 26 only: the redesign's iOS 26 bar stays as it is on main.
     if (SGBelowiOS26()) {
-        Class duration = NSClassFromString(@"NowPlaying_BarImpl.DurationViewController");
-        if (duration) %init(SGRLegacyDuration, _TtC18NowPlaying_BarImpl22DurationViewController = duration);
         [NSNotificationCenter.defaultCenter addObserverForName:SGPlayerTransitionEndedNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
             if (NSThread.isMainThread) restyleAfterPlayer();
             else dispatch_async(dispatch_get_main_queue(), ^{ restyleAfterPlayer(); });

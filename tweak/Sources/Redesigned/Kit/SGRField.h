@@ -109,7 +109,10 @@ extern const NSTimeInterval SGRFieldListLimit;
 typedef BOOL (^SGRPushSkeletonHandler)(UIViewController *page, NSString *uri, CGRect fallbackBounds);
 void SGRRegisterPushSkeleton(SGRPushSkeletonHandler handler);
 BOOL SGRFieldRunPushSkeleton(UIViewController *page, NSString *uri, CGRect fallbackBounds);
+void SGRFieldRecordTappedCover(UIImage *image);
+void SGRFieldCachePageColor(NSString *uri, UIColor *color);
 void SGRFieldMountHostSkeleton(UIView *hostView,
+                               NSString *uri,
                                CGRect fallbackBounds,
                                NSString *(^keyForBounds)(UIView *host, CGSize size),
                                void (^draw)(SGRSkeleton *skeleton, UIView *host));

@@ -379,6 +379,23 @@ static UIColor *tintOf(CGImageRef image, UIColor *surface, BOOL strong) {
 
 @end
 
+UIColor *SGRPageColorForImage(UIImage *image) {
+    CGImageRef cg = image.CGImage;
+    if (!cg || !CGImageGetWidth(cg) || !CGImageGetHeight(cg)) return nil;
+    CGContextRef sample = sampleBitmap(cg);
+    const uint8_t *px = sample ? CGBitmapContextGetData(sample) : NULL;
+    UIColor *color = nil;
+    if (px) {
+        CGFloat main[3];
+        UIColor *base = dominantIn(px, 0, 0, kSample, kSample, main)
+            ? [UIColor colorWithRed:toEncoded(main[0]) green:toEncoded(main[1]) blue:toEncoded(main[2]) alpha:1]
+            : edgeColorFromPixels(px);
+        if (base) color = fieldColorFor(base, pageCeiling(), kPageLuminanceFloor);
+    }
+    if (sample) CGContextRelease(sample);
+    return color;
+}
+
 static BOOL nearRGB(const CGFloat *c, CGFloat r, CGFloat g, CGFloat b) {
     return fabs(c[0] - r) <= 0.02 && fabs(c[1] - g) <= 0.02 && fabs(c[2] - b) <= 0.02;
 }

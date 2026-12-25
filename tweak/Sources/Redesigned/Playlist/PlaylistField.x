@@ -157,7 +157,7 @@ static void drawPlaylistSkeletonInto(SGRSkeleton *skeleton, UIView *view, BOOL c
                rowsStart:&rowsTop];
     if (curationVisible) rowsTop += 52;
     [skeleton addRowsFromY:rowsTop
-                 rowHeight:64
+                 rowHeight:56
                  thumbSize:48
                thumbRadius:SGRRadiusThumb
              leadingNumber:NO
@@ -318,7 +318,7 @@ static void drawPlaylistSkeleton(SGRArtworkField *field, UIView *page, BOOL comp
         UIView *hostView = page.view;
         if (!hostView) return NO;
         BOOL compact = (kind == 1);
-        SGRFieldMountHostSkeleton(hostView, fallbackBounds,
+        SGRFieldMountHostSkeleton(hostView, uri, fallbackBounds,
                                   ^NSString *(UIView *host, CGSize size) { return playlistSkeletonKey(host, size, compact); },
                                   ^(SGRSkeleton *skeleton, UIView *host) { drawPlaylistSkeletonInto(skeleton, host, compact); });
         return YES;

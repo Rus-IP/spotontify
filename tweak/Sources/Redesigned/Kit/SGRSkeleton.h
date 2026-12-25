@@ -1,13 +1,14 @@
-// A skeleton of a page: grey shapes where its picture, its text, its buttons and its rows will be, on the
-// redesign's black field (or on a glass popover), drawn once and then left still -- no shimmer, no pulse,
-// no fade -- until the page itself replaces it in one frame.
+// A skeleton of a page: placeholder shapes where its picture, its text, its buttons and its rows will be, on the
+// redesign's field (or on a glass popover), with a GPU-only shimmer sweep (disabled under Reduce Motion) until the
+// page itself replaces it in one frame.
 //
 // Ownership: the view that adds it (SGRArtworkField's veil, LibraryTabOpen, HomeFriendsPopover).
 // Threading: main thread only.
 #import <UIKit/UIKit.h>
 
 typedef NS_ENUM(NSInteger, SGRSkeletonHeaderStyle) {
-    SGRSkeletonHeaderMedia,    // album / playlist: hero or square cover, title/creator/meta, shuffle + Play capsule + trailing
+    SGRSkeletonHeaderMedia,    // album / playlist: hero or square cover, title/creator/meta, 4-button centered row
+    SGRSkeletonHeaderShow,     // show / podcast: hero or square cover, title/creator/meta, Info + round Play + Trailing
     SGRSkeletonHeaderCompact,  // Liked Songs / Your Episodes / liked-by-artist: no cover, compact title/count + action row
     SGRSkeletonHeaderArtist,   // artist: full-bleed hero, name/logo + listeners, info + round Play + Follow, optional tab strip
 };

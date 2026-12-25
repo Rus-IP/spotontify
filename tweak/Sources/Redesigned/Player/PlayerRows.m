@@ -14,11 +14,11 @@
 
 // The cover's margin at each side, and what the header takes under the safe area.
 static const CGFloat kCoverMargin = 24, kHeader = 56;
-// How much higher the title goes at most, which is the Music app's place at 440 x 956, and what stays free over and under
-// the cover together. A smaller screen, or a row of chips over the title, leaves less: the cover keeps its size.
-static const CGFloat kMostLift = 74, kFree = 32;
+// How much higher the title goes at most: with Volume ON it matches the Music app at 440 x 956; with Volume OFF a smaller
+// lift keeps Cover -> Title, Scrubber -> Controls, and Controls -> Footer balanced without leaving a void around Play.
+static const CGFloat kMostLift = 74, kMostLiftNoVolume = 32, kFree = 32;
 // The part of it between the progress bar and the controls.
-static const CGFloat kOverControls = 0.36;
+static const CGFloat kOverControls = 0.36, kOverControlsNoVolume = 0.45;
 
 static char kInsetKey;
 
@@ -31,7 +31,7 @@ BOOL SGRPlayerSpacesRows(UIStackView *stack) {
 }
 
 CGFloat SGRPlayerSide(UIStackView *stack) {
-    return SGRPlayerSpacesRows(stack) ? 24 - CGRectGetMinX(stack.frame) : 24;
+    return SGRPlayerSpacesRows(stack) ? 32 - CGRectGetMinX(stack.frame) : 24;
 }
 
 static UIView *arrangedOf(UIStackView *stack, UIView *view) {
@@ -128,14 +128,18 @@ void SGRPlayerSpaceRows(UIStackView *stack, UIView *controls) {
         }
     }
 
-    // The title's place with nothing given here, and with the lyrics' room taken whether this song has any or not, so
-    // the controls stand still from song to song.
-    CGFloat given = spacingAfter(stack, bar) + spacingAfter(stack, controls), line = SGRPlayerLyricLineRoom() - SGRPlayerLyricLineGiven(stack);
+    // The title's place with nothing given here; only account for the lyric line when this track actually shows one.
+    CGFloat given = spacingAfter(stack, bar) + spacingAfter(stack, controls);
+    BOOL reserveLine = SGRPlayerLyricLineOn() ? SGRPlayerLyricLineWanted() : YES;
+    CGFloat line = reserveLine ? (SGRPlayerLyricLineRoom() - SGRPlayerLyricLineGiven(stack)) : 0;
     CGFloat title = CGRectGetMinY(stack.frame) + given - line;
     // The window's safe area: the player's own shrinks while it is on its way up.
     CGFloat cover = stack.frame.size.width + 2 * CGRectGetMinX(stack.frame) - 2 * kCoverMargin;
     CGFloat room = title - stack.window.safeAreaInsets.top - kHeader - cover - kFree;
-    CGFloat lift = round(MAX(0, MIN(kMostLift, room))), over = round(lift * kOverControls);
+    BOOL hasVolume = SGRPlayerVolumeOn();
+    CGFloat mostLift = hasVolume ? kMostLift : kMostLiftNoVolume;
+    CGFloat share = hasVolume ? kOverControls : kOverControlsNoVolume;
+    CGFloat lift = round(MAX(0, MIN(mostLift, room))), over = round(lift * share);
     setSpacing(stack, bar, over);
     setSpacing(stack, controls, lift - over);
 

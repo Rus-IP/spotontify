@@ -105,8 +105,8 @@ static void place(BOOL animated) {
     CGRect band = SGRPlayerArtworkAreaIn(stack);
     BOOL fits = CGRectIsNull(band) || band.size.height + given - room >= kCoverLeast;
     sg_stands = sg_wanted && fits;
-    // The slot stays, empty, for a song without a line, so the title stands still from song to song.
-    BOOL gives = fits && (sg_wanted || SGRPlayerSpacesRows(stack));
+    // Reserve the slot only when the track actually shows a timed lyric line.
+    BOOL gives = fits && sg_wanted;
     if (!sg_line) {
         sg_line = [SGRLyricLineView new];
         sg_line.alpha = 0;

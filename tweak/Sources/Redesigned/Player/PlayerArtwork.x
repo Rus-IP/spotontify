@@ -24,7 +24,9 @@ typedef struct { CGFloat mass, stiffness, damping; } SGRCoverSpring;
 static const SGRCoverSpring kShrink = {1, 132, 23}, kGrow = {2, 300, 28};
 // Its shadow, playing and paused, as drawn.
 typedef struct { CGFloat opacity, radius, drop; } SGRCoverShadow;
-static const SGRCoverShadow kPlayingShadow = {0.45, 24, 12}, kPausedShadow = {0.12, 8, 4};
+static const SGRCoverShadow kPlayingShadow = {0.48, 30, 13}, kPausedShadow = {0.12, 8, 4};
+// The resting player cover's continuous corner radius (player-specific, leaving shared SGRRadiusArtwork intact).
+static const CGFloat kPlayerCoverCornerRadius = 12;
 // The bar's 40pt cover lives in a tilt view of its own; the player's is 354.
 static const CGFloat kCoverMinWidth = 200;
 
@@ -44,16 +46,24 @@ static BOOL shrunk(void) {
     return SGPlayerState().isPaused && !SGRReduceMotion();
 }
 
+void SGRPlayerCoverShadowValues(BOOL paused, CGFloat *opacity, CGFloat *radius, CGFloat *drop) {
+    SGRCoverShadow s = paused ? kPausedShadow : kPlayingShadow;
+    if (opacity) *opacity = s.opacity;
+    if (radius) *radius = s.radius;
+    if (drop) *drop = s.drop;
+}
+
 // `scale` is what the plate is drawn at. With a spring the shadow follows it: a layer's shadow takes no part in UIView's
 // animations.
 static void shade(SGRShadowPlate *plate, CGFloat scale, const SGRCoverSpring *spring) {
     CALayer *layer = plate.layer, *seen = layer.presentationLayer ?: layer;
-    SGRCoverShadow to = shrunk() ? kPausedShadow : kPlayingShadow;
-    CGFloat radius = to.radius / scale;
-    CGSize offset = CGSizeMake(0, to.drop / scale);
-    if (fabs(layer.shadowOpacity - to.opacity) < 0.001 && fabs(layer.shadowRadius - radius) < 0.01 && fabs(layer.shadowOffset.height - offset.height) < 0.01) return;
+    CGFloat toOpacity = 0, toRadius = 0, toDrop = 0;
+    SGRPlayerCoverShadowValues(shrunk(), &toOpacity, &toRadius, &toDrop);
+    CGFloat radius = toRadius / scale;
+    CGSize offset = CGSizeMake(0, toDrop / scale);
+    if (fabs(layer.shadowOpacity - toOpacity) < 0.001 && fabs(layer.shadowRadius - radius) < 0.01 && fabs(layer.shadowOffset.height - offset.height) < 0.01) return;
     NSDictionary<NSString *, id> *from = @{@"shadowOpacity": @(seen.shadowOpacity), @"shadowRadius": @(seen.shadowRadius), @"shadowOffset": @(seen.shadowOffset)};
-    layer.shadowOpacity = to.opacity;
+    layer.shadowOpacity = toOpacity;
     layer.shadowRadius = radius;
     layer.shadowOffset = offset;
     for (NSString *key in from) {
@@ -182,8 +192,12 @@ NSInteger SGRPlayerCoverSize(void) {
     return MAX(SGRPlayerCoverSizeLeast, MIN(100, SGInt(SGRKeyPlayerCoverSize, 100)));
 }
 
+CGFloat SGRPlayerCoverCornerRadius(void) {
+    return SGInt(SGRKeyPlayerCoverShape, 0) == 1 ? 0 : kPlayerCoverCornerRadius;
+}
+
 CGFloat SGRPlayerCoverRadius(void) {
-    return SGInt(SGRKeyPlayerCoverShape, 0) == 1 ? 0 : SGRRadiusArtwork;
+    return SGRPlayerCoverCornerRadius();
 }
 
 CGFloat SGRPlayerCoverScale(void) {

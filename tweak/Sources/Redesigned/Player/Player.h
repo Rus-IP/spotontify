@@ -120,12 +120,15 @@ UIImage *SGRPlayerCoverPicture(void);
 CGFloat SGRPlayerCoverScale(void);
 // The shadow of the cover as it is now, playing or paused, on the plate of a stand-in that is drawn at its own size.
 void SGRPlayerShadeCover(SGRShadowPlate *plate);
+// The player cover's shadow values (single source of truth for PlayerArtwork.x and SGRMorphStage.m), as drawn.
+void SGRPlayerCoverShadowValues(BOOL paused, CGFloat *opacity, CGFloat *radius, CGFloat *drop);
 // The cover's look: rounded (0) or square (1) corners, and its size in percent of the room the player gives it. Both
 // apply at once with SGRPlayerCoverLookChanged. The corner radius is the unscaled cover's.
 #define SGRKeyPlayerCoverShape @"spotifyglass.redesign.player.coverShape"
 #define SGRKeyPlayerCoverSize @"spotifyglass.redesign.player.coverSize"
 static const NSInteger SGRPlayerCoverSizeLeast = 70;
 NSInteger SGRPlayerCoverSize(void);
+CGFloat SGRPlayerCoverCornerRadius(void);
 CGFloat SGRPlayerCoverRadius(void);
 void SGRPlayerCoverLookChanged(void);
 // The band that cover sits in -- the room the player gives its artwork, between the header row and the

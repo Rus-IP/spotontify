@@ -27,19 +27,21 @@
 #import "Shared/Player/PlayerState.h"
 #import "Shared/VitrineDJ/VitrineDJ.h"
 
-static char kHeadingKey, kHeadingTouchKey, kCloseKey, kMoreKey, kNameKey, kGrabberKey, kTouchKey, kRowMoreKey, kPressKey, kRefuseKey;
+static char kHeadingKey, kHeadingTouchKey, kCloseKey, kMoreKey, kNameKey, kGrabberKey, kTouchKey, kRowMoreKey, kMorePillKey, kAddPillKey, kPressKey, kRefuseKey;
 
-static const CGFloat kBarWidth = 60, kBarHeight = 4;
-static const CGFloat kBarMiddle = 0;      // below the header row's top
-static const CGFloat kNameDrop = 3;       // the name moved down, clear of the bar
+static const CGFloat kBarWidth = 36, kBarHeight = 5;
+static const CGFloat kBarMiddle = 5;      // below the header row's top (~y=52 on a 47pt safe top)
+static const CGFloat kNameDrop = 5;       // the name moved down, clear of the bar
 static const CGFloat kTouchWidth = 160, kTouchHeight = 44;
 static const CGFloat kTouchFoot = 18;     // how far into the header row the touch reaches: to the name's text
-static const CGFloat kHeadingDrop = 14;   // the DJ's button moved down, so that 44 pt of it are clear of the bar's touch,
+static const CGFloat kHeadingDrop = 16;   // the DJ's button moved down, so that 44 pt of it are clear of the bar's touch,
 static const CGFloat kHeadingFoot = 2 * (kHeadingDrop - kNameDrop);   // with this room under its text, which is then level with the name
-static const CGFloat kMoreTouch = 44, kMoreGlyph = 24;
-static const CGFloat kMoreInset = 21;    // from the row's end to the middle of the ⋯: its dots end where Spotify's add glyph did
-static const CGFloat kMoreRoom = 45;     // up to the add button's touch, which ends 2 pt before the ⋯'s begins; 48 pt between their middles
-static const CGFloat kRefuseRoom = 48;   // before the add button, with the X in its middle: as far from that one as the ⋯ is
+static const CGFloat kMorePillSize = 28, kMorePillGap = 10;
+static const CGFloat kMoreTouchWidth = 38, kMoreTouchHeight = 44, kMoreGlyph = 14;
+static const CGFloat kMoreInset = kMorePillSize / 2;   // trailing edge of the ⋯ pill aligns flush with the row's (Scrubber's) end
+static const CGFloat kPillPitch = kMorePillSize + kMorePillGap;   // 38 pt center-to-center between + and ⋯ pills
+static const CGFloat kAddGlyphScale = 0.68;
+static const CGFloat kRefuseTouch = 44, kRefuseRoom = 48;   // before the add button, with the X in its middle
 static const CGFloat kRefusePlain = 24, kRefuseThin = 23.5;   // as SGRPlainCheck.x draws Spotify's X, and 18 pt wide as Spotify's own
 
 static __weak UIView *sg_header;
@@ -200,18 +202,26 @@ static void placeGrabber(UIView *header) {
         SGLog(@"redesign player: the grabber in %@, the down arrow %@", NSStringFromClass(header.class), close ? @"under it" : @"not found");
     }
     bar.hidden = !closes;
-    bar.backgroundColor = SGRSecondary();
+    bar.backgroundColor = [UIColor colorWithWhite:1 alpha:SGRIncreaseContrast() ? 0.6 : 0.38];
     CGFloat width = header.bounds.size.width;
     bar.frame = CGRectMake(round((width - kBarWidth) / 2), kBarMiddle - kBarHeight / 2, kBarWidth, kBarHeight);
 
     UIView *name = SGRFindByIdentifier(header, @"now-playing-navigation-unit-title-label", &kNameKey);
     CGAffineTransform drop = closes ? CGAffineTransformMakeTranslation(0, kNameDrop) : CGAffineTransformIdentity;
     if (name && !CGAffineTransformEqualToTransform(name.transform, drop)) name.transform = drop;
-    // At the accessibility text sizes the name is taller than the room under the bar.
-    if (name && !name.maximumContentSizeCategory) {
-        name.maximumContentSizeCategory = UIContentSizeCategoryExtraExtraExtraLarge;
-        // Spotify measured it before, and does not again: the smaller text goes in the middle of that room.
-        SGForEachView(name, ^(UIView *v) { if ([v isKindOfClass:UILabel.class]) ((UILabel *)v).textAlignment = NSTextAlignmentCenter; });
+    if (name) {
+        CGFloat nameAlpha = SGRIncreaseContrast() ? 0.75 : 0.52;
+        if (fabs(name.alpha - nameAlpha) > 0.01) name.alpha = nameAlpha;
+        // At the accessibility text sizes the name is taller than the room under the bar.
+        if (!name.maximumContentSizeCategory) name.maximumContentSizeCategory = UIContentSizeCategoryExtraExtraExtraLarge;
+        UIFont *sourceFont = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+        // Keep the source title centered and subtly styled under the grabber.
+        SGForEachView(name, ^(UIView *v) {
+            if (![v isKindOfClass:UILabel.class]) return;
+            UILabel *label = (UILabel *)v;
+            if (label.textAlignment != NSTextAlignmentCenter) label.textAlignment = NSTextAlignmentCenter;
+            if (![label.font isEqual:sourceFont]) label.font = sourceFont;
+        });
     }
 
     // The branch of Spotify's player view that the header is in.
@@ -286,7 +296,40 @@ static void placeRefuse(UIStackView *row, UIView *info, BOOL mirrored) {
     if (refuse.superview != info) [info addSubview:refuse];
     CGRect at = [add convertRect:add.bounds toView:info];
     CGFloat middle = mirrored ? CGRectGetMaxX(at) + kRefuseRoom / 2 : CGRectGetMinX(at) - kRefuseRoom / 2;
-    refuse.frame = CGRectMake(middle - kMoreTouch / 2, CGRectGetMidY(at) - kMoreTouch / 2, kMoreTouch, kMoreTouch);
+    refuse.frame = CGRectMake(middle - kRefuseTouch / 2, CGRectGetMidY(at) - kRefuseTouch / 2, kRefuseTouch, kRefuseTouch);
+}
+
+static UIView *actionPillIn(UIView *host, const void *key) {
+    if (!host) return nil;
+    UIView *pill = objc_getAssociatedObject(host, key);
+    if (!pill) {
+        pill = [UIView new];
+        pill.userInteractionEnabled = NO;
+        pill.accessibilityElementsHidden = YES;
+        pill.layer.cornerRadius = kMorePillSize / 2;
+        pill.layer.cornerCurve = kCACornerCurveContinuous;
+        objc_setAssociatedObject(host, key, pill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    pill.backgroundColor = [UIColor colorWithWhite:1 alpha:SGRIncreaseContrast() ? 0.24 : 0.14];
+    if (pill.superview != host) [host insertSubview:pill atIndex:0];
+    else if (host.subviews.firstObject != pill) [host sendSubviewToBack:pill];
+    pill.bounds = CGRectMake(0, 0, kMorePillSize, kMorePillSize);
+    pill.center = CGPointMake(CGRectGetMidX(host.bounds), CGRectGetMidY(host.bounds));
+    return pill;
+}
+
+static void styleAddPill(UIView *add) {
+    if (!add || add.bounds.size.width < 1) return;
+    UIView *pill = actionPillIn(add, &kAddPillKey);
+    // Keep Spotify's native Lottie icon sized inside the 28pt pill without altering the button's touch area.
+    // SGRPlainCheck's UIImageView is sized directly in SGRPlainCheck.x so its frame check stays happy.
+    CGAffineTransform scale = CGAffineTransformMakeScale(kAddGlyphScale, kAddGlyphScale);
+    for (UIView *sub in add.subviews) {
+        if (sub == pill || [sub isKindOfClass:UIImageView.class]) continue;
+        if (sub.bounds.size.width >= 20 && !CGAffineTransformEqualToTransform(sub.transform, scale)) {
+            sub.transform = scale;
+        }
+    }
 }
 
 // From the passes of both units, whichever comes last: the ⋯ needs Spotify's from the one and the row from the other.
@@ -306,7 +349,10 @@ static void placeMore(void) {
     }
     fade(spotify, header, YES);
     BOOL shown = shownIn(spotify, header);
-    NSDirectionalEdgeInsets margins = NSDirectionalEdgeInsetsMake(0, 0, 0, shown ? kMoreRoom : 0);
+    UIView *add = row.arrangedSubviews.lastObject;
+    CGFloat addHalf = add && add.bounds.size.width > 1 ? add.bounds.size.width / 2 : 24;
+    CGFloat room = shown ? MAX(0, kMoreInset + kPillPitch - addHalf) : 0;
+    NSDirectionalEdgeInsets margins = NSDirectionalEdgeInsetsMake(0, 0, 0, room);
     if (!row.layoutMarginsRelativeArrangement || !NSDirectionalEdgeInsetsEqualToDirectionalEdgeInsets(row.directionalLayoutMargins, margins)) {
         row.insetsLayoutMarginsFromSafeArea = NO;
         row.directionalLayoutMargins = margins;
@@ -316,6 +362,7 @@ static void placeMore(void) {
     SGRGlyphButton *more = objc_getAssociatedObject(info, &kRowMoreKey);
     if (!more) {
         more = [SGRGlyphButton buttonWithSymbol:@"ellipsis" pointSize:kMoreGlyph title:SGL(@"More")];
+        more.glyph.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithPointSize:kMoreGlyph weight:UIImageSymbolWeightBold];
         more.accessibilityIdentifier = @"vitrine-player-more";
         more.onTap = ^{ SGRActivate(SGRFindByIdentifier(sg_header, @"Context menu", &kMoreKey)); };
         objc_setAssociatedObject(info, &kRowMoreKey, more, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -326,9 +373,11 @@ static void placeMore(void) {
     CGRect at = [row convertRect:row.bounds toView:info];
     BOOL mirrored = row.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
     [row layoutIfNeeded];
+    styleAddPill(add);
     placeRefuse(row, info, mirrored);
     CGFloat middle = mirrored ? CGRectGetMinX(at) + kMoreInset : CGRectGetMaxX(at) - kMoreInset;
-    more.frame = CGRectMake(middle - kMoreTouch / 2, CGRectGetMidY(at) - kMoreTouch / 2, kMoreTouch, kMoreTouch);
+    more.frame = CGRectMake(middle - kMoreTouchWidth / 2, CGRectGetMidY(at) - kMoreTouchHeight / 2, kMoreTouchWidth, kMoreTouchHeight);
+    actionPillIn(more, &kMorePillKey);
     sg_watchMenu(more);
     pressFrom(SGRSystemMenuFront(more));
 }

@@ -22,8 +22,8 @@
 #import "Core/SGCore.h"
 #import "SGRKit.h"
 
-// Symbol point sizes. A bold checkmark draws about 0.9 of its own: 14, 20 and 22 pt.
-static const CGFloat kRowSize = 16, kCardSize = 22, kPlayerSize = 24;
+// Symbol point sizes. A bold checkmark draws about 0.9 of its own: 14, 20 and 22 pt; the player title-row pill uses 14 pt.
+static const CGFloat kRowSize = 16, kCardSize = 22, kPlayerSize = 24, kPlayerAddPillSize = 14;
 static NSString *const kAddId = @"Components.UI.AddToButton", *const kRowTickId = @"Components.UI.CurateUndoButton",
                 *const kPlaylistTickId = @"Components.UI.CurationButton",
                 *const kBanId = @"feedback_headunit_right_ban_button_accessibility_identifier";
@@ -49,9 +49,9 @@ static UIView *animationIn(UIView *button) {
     return SGFindRemembered(button, &kAnimationKey, ^BOOL(UIView *v) { return lottie && [v isKindOfClass:lottie]; });
 }
 
-// The Add button's animation is 56 pt wide for a 24 pt icon: 42 in a row, 75 in the player.
+// The Add button's animation is 56 pt wide for a 24 pt icon: 42 in a row, 75 in the player (inside a 28 pt pill).
 static CGFloat sizeForAnimation(CGFloat width) {
-    return width < 50 ? kRowSize : width < 65 ? kCardSize : kPlayerSize;
+    return width < 50 ? kRowSize : width < 65 ? kCardSize : kPlayerAddPillSize;
 }
 
 static UIColor *restColor(CGFloat size) {

@@ -28,7 +28,7 @@ static char kBadgeKey, kLeadingKey, kScrollKey, kRoomKey;
 static NSHashTable<UIView *> *sg_artists;   // the artist's marquees: the AI DJ's player has its own
 
 UIFont *SGRPlayerTitleFont(UIContentSizeCategory largest) {
-    return SGRLookFont(SGRFont(UIFontTextStyleTitle3, UIFontWeightSemibold, largest));
+    return SGRLookFont(SGRFont(UIFontTextStyleTitle3, UIFontWeightBold, largest));
 }
 
 UIFont *SGRPlayerArtistFont(UIContentSizeCategory largest) {

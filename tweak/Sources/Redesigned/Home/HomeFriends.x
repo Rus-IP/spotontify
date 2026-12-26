@@ -278,12 +278,45 @@ static void loadPicture(UIImageView *view, NSString *url) {
     fetchPictureURL(url, view);
 }
 
+// Cached photo of the user's own avatar, learned from pages where Spotify renders the real photo (Home/Library).
+// On Search (Browse), Spotify often places a visible initial label ("R") over a silhouette placeholder UIImageView;
+// skipping such placeholder faces prevents overwriting or showing the silhouette inside the popover.
+static UIImage *sg_ownAvatar;
+
+static BOOL isInitialPlaceholderFace(UIView *view) {
+    if (!view || view.hidden || view.alpha <= 0.01) return NO;
+    if ([view isKindOfClass:UILabel.class] && ((UILabel *)view).text.length > 0) return YES;
+    for (UIView *sub in view.subviews) {
+        if (isInitialPlaceholderFace(sub)) return YES;
+    }
+    return NO;
+}
+
+static UIImage *faceImageIn(UIView *view) {
+    if (!view || view.hidden || view.alpha <= 0.01) return nil;
+    if ([view isKindOfClass:UIImageView.class] && ((UIImageView *)view).image) return ((UIImageView *)view).image;
+    for (UIView *sub in view.subviews) {
+        UIImage *image = faceImageIn(sub);
+        if (image) return image;
+    }
+    return nil;
+}
+
+static void cacheOwnPicture(UIView *face) {
+    if (!face || isInitialPlaceholderFace(face)) return;
+    UIImage *image = faceImageIn(face);
+    if (image) sg_ownAvatar = image;
+}
+
 static UIImage *ownPicture(UIView *face) {
-    __block UIImage *image = nil;
-    SGForEachView(face, ^(UIView *v) {
-        if (!image && [v isKindOfClass:UIImageView.class] && ((UIImageView *)v).image) image = ((UIImageView *)v).image;
-    });
-    return image;
+    if (face && !isInitialPlaceholderFace(face)) {
+        UIImage *live = faceImageIn(face);
+        if (live) {
+            sg_ownAvatar = live;
+            return live;
+        }
+    }
+    return sg_ownAvatar ?: faceImageIn(face);
 }
 
 #pragma mark - the feed
@@ -511,7 +544,7 @@ static NSAttributedString *nowPlaying(NSString *track) {
 @property (nonatomic, weak) SGRHomeFriendsPopover *popover;
 @end
 
-@interface SGRHomeFriendsPopover : UIView
+@interface SGRHomeFriendsPopover : UIView <UIGestureRecognizerDelegate>
 @property (nonatomic, weak) UIView *anchor;   // the capsule's buttons, which the panel hangs under
 @property (nonatomic, strong) SGRHomeFriendsWatch *watch;
 @property (nonatomic) BOOL closing;
@@ -522,6 +555,7 @@ static NSAttributedString *nowPlaying(NSString *track) {
 @property (nonatomic, strong) SGRSkeleton *skeleton;
 @property (nonatomic, copy) NSString *skeletonKey;
 @property (nonatomic, strong) UIControl *drawerRow;
+@property (nonatomic, strong) UIPanGestureRecognizer *outsidePan;
 - (void)showPanel:(BOOL)shown;
 - (void)dismiss;
 @end
@@ -536,6 +570,10 @@ static __weak SGRHomeFriendsPopover *sg_popover;
     UITapGestureRecognizer *outside = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tappedOutside:)];
     outside.cancelsTouchesInView = NO;
     [self addGestureRecognizer:outside];
+    _outsidePan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(pannedOutside:)];
+    _outsidePan.cancelsTouchesInView = NO;
+    _outsidePan.delegate = self;
+    [self addGestureRecognizer:_outsidePan];
 
     _panel = [UIView new];
     _panel.layer.cornerRadius = kPanelRadius;
@@ -592,11 +630,24 @@ static __weak SGRHomeFriendsPopover *sg_popover;
     return self;
 }
 
-// Taps inside the panel are the panel's; a tap anywhere else closes it. Spotify's sheets stand above this view, so a
-// tap on one never reaches it, and the popover stays under a friend's sheet until that is put away.
+// Taps inside the panel are the panel's; a tap or swipe anywhere else closes it. Spotify's sheets stand above this
+// view, so touches on one never reach it, and the popover stays under a friend's sheet until that is put away.
 - (void)tappedOutside:(UITapGestureRecognizer *)tap {
     if (CGRectContainsPoint(self.panel.frame, [tap locationInView:self])) return;
     [self dismiss];
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldReceiveTouch:(UITouch *)touch {
+    if (recognizer == self.outsidePan) {
+        return !CGRectContainsPoint(self.panel.frame, [touch locationInView:self]);
+    }
+    return YES;
+}
+
+- (void)pannedOutside:(UIPanGestureRecognizer *)pan {
+    if (pan.state == UIGestureRecognizerStateBegan || pan.state == UIGestureRecognizerStateChanged) {
+        [self dismiss];
+    }
 }
 
 - (BOOL)accessibilityPerformEscape {
@@ -1030,6 +1081,7 @@ void SGRHomeFriendsLayout(UIView *host, CGRect face, UIView *faceView) {
     target.hidden = !faceView;
     badge.hidden = !faceView;
     if (!faceView) return;
+    cacheOwnPicture(faceView);
     // Spotify's own green pulse round the avatar gives way to the capsule's turning segment. By alpha:
     // FriendsActivityGating.x hides and shows the container itself as the feed goes.
     SGForEachView(faceView, ^(UIView *v) {

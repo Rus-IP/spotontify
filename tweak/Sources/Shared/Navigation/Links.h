@@ -6,6 +6,12 @@
 BOOL SGOpenSpotifyURI(NSURL *uri);
 id SGLinkDispatcher(void);   // SPTLinkDispatcherImplementation, nil until it is set up
 
+// Runs `action` on the main queue once Spotify's link dispatcher is ready (immediately if already
+// set up), provided readiness arrives within `maxAge` seconds. Replaces any earlier pending action.
+void SGWhenLinkDispatcherReady(NSTimeInterval maxAge, dispatch_block_t action);
+// Drops any pending action registered with SGWhenLinkDispatcherReady.
+void SGCancelLinkDispatcherReady(void);
+
 // Whether the dispatcher has somewhere to send a URI, asked the way it asks itself before it opens
 // one: every handler in its URI subtype registry is asked -URISubtypeHandlerCanHandleURI:, then the
 // same again for the URI its fallback resolver remaps an unhandled one to. None of them saying yes is

@@ -205,16 +205,39 @@ static UIView *iconView(NSDictionary *entry) {
         SGLog(@"navbar: back to the tab's page %@", NSStringFromClass(page.class));
         return;
     }
+    NSURL *url = SGRNavbarTabURL(self.uri);
+    if (!url) {
+        SGLog(@"navbar: cannot open %@, invalid URI", self.uri);
+        sg_tappedTab = nil;
+        SGRRefreshTabBar();
+        return;
+    }
+    if (!SGLinkDispatcher()) {
+        SGLog(@"navbar: deferring %@, dispatcher not ready yet", self.uri);
+        sg_tappedTab = nil;
+        SGRRefreshTabBar();
+        __weak SGRTabItemView *weakSelf = self;
+        SGWhenLinkDispatcherReady(8.0, ^{
+            SGRTabItemView *tab = weakSelf;
+            if (tab) [tab open];
+        });
+        return;
+    }
+    SGCancelLinkDispatcherReady();
     sg_tappedTab = self;
-    sg_tappedAt = CACurrentMediaTime();
+    CFTimeInterval tappedAt = CACurrentMediaTime();
+    sg_tappedAt = tappedAt;
+    SGRRefreshTabBar();
     // A link that pushes no page leaves the light where Spotify has it, unless it landed on Your Library.
     __weak SGRTabItemView *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kTabPush * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         SGRTabItemView *tab = weakSelf;
-        if (tab && sg_tappedTab == tab) adoptLibraryPage(tab, SGRNavbarTabURL(tab.uri).absoluteString);
+        if (tab && sg_tappedTab == tab && sg_tappedAt == tappedAt) {
+            adoptLibraryPage(tab, SGRNavbarTabURL(tab.uri).absoluteString);
+            if (sg_tappedTab == tab && sg_tappedAt == tappedAt) sg_tappedTab = nil;
+        }
         SGRRefreshTabBar();
     });
-    NSURL *url = SGRNavbarTabURL(self.uri);
     NSString *via = nil;
     SGLinkRoute route = SGSpotifyURIRoute(url, &via);
     SGLog(@"navbar: open %@ -> %@", url.absoluteString ?: self.uri,
@@ -224,7 +247,11 @@ static UIView *iconView(NSDictionary *entry) {
     // Before the open: a link that lands on a tab of Spotify's (spotify:playlists:by-you) pushes nothing, and one that
     // pushes a page replaces this watch with the page's, from inside the open.
     SGPageLoadWatch(self, url.absoluteString ?: self.uri);
-    if (!SGOpenSpotifyURI(url)) SGLog(@"navbar: cannot open %@, dispatcher %@", self.uri, SGLinkDispatcher());
+    if (!SGOpenSpotifyURI(url)) {
+        SGLog(@"navbar: cannot open %@, dispatcher %@", self.uri, SGLinkDispatcher());
+        if (sg_tappedTab == self) sg_tappedTab = nil;
+        SGRRefreshTabBar();
+    }
 }
 
 @end
@@ -508,12 +535,14 @@ UIView *SGRNavbarLitTab(void) {
 
 void SGRNavbarForgetTap(void) {
     sg_tappedTab = nil;
+    SGCancelLinkDispatcherReady();
 }
 
 void SGRNavbarForgetTab(void) {
     sg_tappedTab = sg_pageTab = nil;
     sg_tabPage = nil;
     sg_tabLibraryPage = nil;
+    SGCancelLinkDispatcherReady();
 }
 
 %hook SPNavigationController

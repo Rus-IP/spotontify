@@ -23,6 +23,7 @@
 #import "Shared/HeadGestures/HeadGestures.h"
 #import "Shared/Sing/Sing.h"
 #import "LiveActivity.h"
+#import "SGLiveActivityContext.h"
 
 API_AVAILABLE(ios(17.0))
 @interface SGLiveActivityBridge : NSObject
@@ -40,7 +41,7 @@ API_AVAILABLE(ios(17.0))
            alignment:(NSInteger)alignment noLyrics:(BOOL)noLyrics withoutLyrics:(NSInteger)withoutLyrics
              colors:(NSInteger)colors accent:(NSString *)accent progressBar:(BOOL)progressBar
                liked:(NSNumber *)liked contextURI:(NSString *)contextURI contextName:(NSString *)contextName
-              locked:(NSInteger)locked;
+         contextKind:(NSString *)contextKind locked:(NSInteger)locked;
 + (void)end;
 + (void)endWithCompletion:(void (^)(void))completion;
 + (void)endBeforeSuspend;
@@ -380,32 +381,19 @@ static NSString *providerOf(SPTPlayerTrack *track) {
     return [provider isKindOfClass:NSString.class] ? provider : nil;
 }
 
-static void contextOf(SPTPlayerState *state, SPTPlayerTrack *track, NSString **uri, NSString **name) {
+static void contextOf(SPTPlayerState *state, SPTPlayerTrack *track, NSString **uri, NSString **name, NSString **kind) {
     NSString *context = SGURIString(state.contextURI);
-    // A track autoplay picked once the album ran out, or one queued by hand, is not the page's: the player still
-    // names the album as the context (B3, mark 3 of 5 Dec 20:47: "Recommended songs play, the link is still the
-    // album"), so the strip links to nothing then, as it does for a track played from no page.
     NSString *provider = providerOf(track);
-    if ([provider isEqualToString:@"autoplay"] || [provider isEqualToString:@"queue"]) {
-        logContext(state, [context stringByAppendingFormat:@" (%@)", provider], nil, nil);
-        return;
-    }
     NSDictionary *meta = [state respondsToSelector:@selector(contextMetadata)] ? state.contextMetadata : nil;
-    id described = meta[@"context_description"];
-    NSString *title = [described isKindOfClass:NSString.class] ? described : nil;
-    if ([context containsString:@":collection"]) {
-        if (!title.length) title = @"Liked Songs";
-    } else if ([context hasPrefix:@"spotify:album:"]) {
-        if (!title.length) title = track.metadata[@"album_title"];
-    } else if ([context hasPrefix:@"spotify:artist:"]) {
-        if (!title.length) title = track.artistName;
-    } else if (![context containsString:@":playlist:"] && ![context hasPrefix:@"spotify:show:"]) {
-        title = nil;
-    }
-    logContext(state, context, meta, title);
-    if (!title.length) return;
-    *uri = context;
-    *name = title;
+    id origin = askObject(state, @"playOrigin");
+    NSString *originFeature = askObject(origin, @"featureIdentifier");
+    NSString *originView = SGURIString(askObject(origin, @"viewURI"));
+    SGLiveActivityStripContextResolve(context, provider, meta, uriOf(track), track.metadata, track.artistName,
+                                      originFeature, originView, uri, name, kind);
+    NSString *logKey = ([provider isEqualToString:@"autoplay"] || [provider isEqualToString:@"queue"])
+        ? [(context ?: @"(none)") stringByAppendingFormat:@" (%@)", provider]
+        : context;
+    logContext(state, logKey, meta, name ? *name : nil);
 }
 
 // The line being sung and the one after it; before the first line, between lines and without lyrics
@@ -812,13 +800,13 @@ static void tick(void) API_AVAILABLE(ios(17.0)) {
         }
     }
     NSNumber *liked = strip ? likedState(track) : nil;
-    NSString *contextURI = nil, *contextName = nil;
+    NSString *contextURI = nil, *contextName = nil, *contextKind = nil;
     if (strip) {
-        contextOf(state, track, &contextURI, &contextName);
+        contextOf(state, track, &contextURI, &contextName, &contextKind);
         // What the strip shows, logged when it moves, so the log says how long a tap or a new track took to reach it.
         static NSString *told;
-        NSString *now = [NSString stringWithFormat:@"repeat %ld, liked %@, %@ (%@) from context %@, provider %@", (long)repeatMode,
-                         liked ? liked.stringValue : @"unknown", contextName ?: @"no link", contextURI ?: @"-", SGURIString(state.contextURI), providerOf(track) ?: @"-"];
+        NSString *now = [NSString stringWithFormat:@"repeat %ld, liked %@, %@ [%@] (%@) from context %@, provider %@", (long)repeatMode,
+                         liked ? liked.stringValue : @"unknown", contextName ?: @"no link", contextKind ?: @"-", contextURI ?: @"-", SGURIString(state.contextURI), providerOf(track) ?: @"-"];
         if (![now isEqualToString:told]) {
             told = now;
             SGLog(@"live activity: strip shows %@", now);
@@ -836,7 +824,7 @@ static void tick(void) API_AVAILABLE(ios(17.0)) {
         @((long long)sleepEnd.timeIntervalSince1970), @(sleepMode), tint ?: @"", translation ?: @"",
         paused ? @0 : @((long long)trackStart.timeIntervalSince1970), paused ? @(round(pausedAt.doubleValue * 100)) : @0,
         cover ? sg_artTrack : @"", @(textSize), @(alignment), @(noLyrics), @(withoutLyrics), @(colors), accent ?: @"", @(progressBar),
-        liked ?: @-1, contextURI ?: @"", contextName ?: @"", @(locked), titles, artists, uris];
+        liked ?: @-1, contextURI ?: @"", contextName ?: @"", contextKind ?: @"", @(locked), titles, artists, uris];
     if (!forceSend && [fields isEqualToArray:sg_shownFields]) return;
 
     NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithObjects:@(view).stringValue, paused ? @"1" : @"0", line, next,
@@ -845,7 +833,7 @@ static void tick(void) API_AVAILABLE(ios(17.0)) {
         paused ? @"" : @((long long)trackStart.timeIntervalSince1970).stringValue, paused ? @(round(pausedAt.doubleValue * 100)).stringValue : @"",
         cover ? sg_artTrack : @"", @(textSize).stringValue, @(alignment).stringValue, noLyrics ? @"1" : @"0",
         @(withoutLyrics).stringValue, @(colors).stringValue, accent ?: @"", progressBar ? @"1" : @"0",
-        liked ? liked.stringValue : @"", contextURI ?: @"", contextName ?: @"", @(locked).stringValue, nil];
+        liked ? liked.stringValue : @"", contextURI ?: @"", contextName ?: @"", contextKind ?: @"", @(locked).stringValue, nil];
     for (NSUInteger i = 0; i < titles.count; i++) [parts addObject:[NSString stringWithFormat:@"%@\t%@\t%@", titles[i], artists[i], uris[i]]];
     send([parts componentsJoinedByString:@"\n"], fields, playing, forceSend, ^{
         [SGLiveActivityBridge showWithView:view paused:paused line:line nextLine:next titles:titles artists:artists uris:uris
@@ -855,7 +843,7 @@ static void tick(void) API_AVAILABLE(ios(17.0)) {
                                        tint:tint trackStart:trackStart trackEnd:trackEnd pausedAt:pausedAt translation:translation
                                       cover:cover textSize:textSize alignment:alignment noLyrics:noLyrics
                               withoutLyrics:withoutLyrics colors:colors accent:accent progressBar:progressBar
-                                      liked:liked contextURI:contextURI contextName:contextName locked:locked];
+                                      liked:liked contextURI:contextURI contextName:contextName contextKind:contextKind locked:locked];
     });
 }
 

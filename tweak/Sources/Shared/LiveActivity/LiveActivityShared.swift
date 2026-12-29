@@ -75,6 +75,10 @@ struct SGLyricsAttributes: ActivityAttributes {
         var liked: Bool?
         var contextURI: String?
         var contextName: String?
+        // What kind of source the strip shows ("autoplay", "queue", "radio", "search", "local", "dj",
+        // "collection", "album", "artist", "playlist", "show", "audiobook", "track") so the widget picks
+        // the right icon even when `contextURI` is nil (a non-linkable status label).
+        var contextKind: String?
         // The modes Spotify refuses to toggle now (radio, autoplay), SGPlayerModes' bits: 1 shuffle, 2 repeat the
         // playlist or album, 4 repeat the track. Their buttons are drawn dimmed; nil reads as none refused.
         var locked: Int?

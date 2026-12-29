@@ -561,6 +561,16 @@ static NSAttributedString *nowPlaying(NSString *track) {
 @end
 
 static __weak SGRHomeFriendsPopover *sg_popover;
+static __weak UIView *sg_drawerFace;
+
+static void activateDrawerFace(UIView *face) {
+    if (!face) return;
+    __block UIControl *button = [face isKindOfClass:UIControl.class] ? (UIControl *)face : nil;
+    if (!button) SGForEachView(face, ^(UIView *v) {
+        if (!button && [v isKindOfClass:UIControl.class]) button = (UIControl *)v;
+    });
+    SGRActivate(button ?: face);
+}
 
 @implementation SGRHomeFriendsPopover
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -946,16 +956,6 @@ static const CGFloat kFriendsRingWidth = 2, kFriendsRingGlow = 3;
 static const CFTimeInterval kFriendsRingTurn = 2.2;
 static NSHashTable<UIView *> *sg_friendsHosts;
 static NSHashTable<UIView *> *sg_tabOverlays;
-static __weak UIView *sg_drawerFace;
-
-static void activateDrawerFace(UIView *face) {
-    if (!face) return;
-    __block UIControl *button = [face isKindOfClass:UIControl.class] ? (UIControl *)face : nil;
-    if (!button) SGForEachView(face, ^(UIView *v) {
-        if (!button && [v isKindOfClass:UIControl.class]) button = (UIControl *)v;
-    });
-    SGRActivate(button ?: face);
-}
 
 static void refreshTabOverlays(void);
 static void notifyFriendsHostsChanged(void);

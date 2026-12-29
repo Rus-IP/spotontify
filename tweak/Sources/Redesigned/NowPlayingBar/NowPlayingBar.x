@@ -1673,6 +1673,30 @@ static void restoreBar(NSArray *saved) {
 
 static BOOL sg_placingText;
 
+// The pages' texts, one of them in the middle of the bar at rest.
+static NSHashTable<SGRBarText *> *sg_texts;
+
+// The glass is dimmed for what is behind the lines in sight: as high as they are, and as wide as the pages' window, so a
+// swipe to the next page changes nothing. The list keeps other pages beside that window, or hidden in it.
+static void measureText(void) {
+    UIView *glass = sg_cardGlass;
+    if (!glass.window || !SGRBarTint()) return;
+    CGRect part = CGRectNull;
+    for (SGRBarText *text in sg_texts) {
+        if (text.window != glass.window) continue;
+        UIView *pages = text;
+        while (pages && !pages.hidden && ![pages isKindOfClass:UIScrollView.class]) pages = pages.superview;
+        if (!pages || pages.hidden) continue;
+        BOOL two = text.artists.text.length && text.artists.alpha > 0;
+        CGRect lines = [glass convertRect:two ? CGRectUnion(text.title.frame, text.artists.frame) : text.title.frame fromView:text];
+        CGRect window = [glass convertRect:pages.bounds fromView:pages];
+        if (CGRectGetMidX(lines) < CGRectGetMinX(window) || CGRectGetMidX(lines) > CGRectGetMaxX(window)) continue;
+        part = CGRectUnion(part, CGRectMake(window.origin.x, lines.origin.y, window.size.width, lines.size.height));
+    }
+    part = CGRectIntersection(part, glass.bounds);
+    if (!CGRectIsEmpty(part)) SGRMeasureBehind(glass, part);
+}
+
 static void placeText(UIView *page) {
     if (!page || sg_placingText) return;
     sg_placingText = YES;
@@ -1740,6 +1764,8 @@ static void placeText(UIView *page) {
     if (made) {
         text = [SGRBarText new];
         objc_setAssociatedObject(page, &kTextKey, text, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!sg_texts) sg_texts = [NSHashTable weakObjectsHashTable];
+        [sg_texts addObject:text];
     }
     // Inside Spotify's unit, so the text moves and fades with it as Spotify slides a page's in and out: the page's
     // height, which the card shows whole, and a line of text wide.
@@ -1764,6 +1790,7 @@ static void placeText(UIView *page) {
     else place();
     for (UIView *sub in unit.subviews) if (sub != text && sub.alpha > 0) sub.alpha = 0;
     sg_placingText = NO;
+    if (!sg_stylingBar) measureText();
 }
 
 static void placeTexts(UIView *bar) {
@@ -2200,6 +2227,7 @@ static void styleNowPlayingBar(UIViewController *container) {
     if (glass.overrideUserInterfaceStyle != UIUserInterfaceStyleDark) glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     sg_cardGlass = glass;
     glass.frame = frame;
+    measureText();
     SGRTintBarGlass(glass);
     SGShapeGlass(glass, radius, compactGlass);
     if (duration) {

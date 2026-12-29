@@ -57,6 +57,12 @@ void SGRMigrateNavbarNames(void);
 // the URIs of presets that never opened (spotify:collection:playlists, up to 0.20) moved to the ones
 // that replaced them, so a tab saved back then works without being added again.
 NSURL *SGRNavbarTabURL(NSString *uri);
+// Internal tab URI that opens the Friends Activity popover without switching tabs.
+extern NSString *const SGRFriendsTabURI;
+BOOL SGRIsFriendsTabURI(NSString *uri);
+// YES when Custom tab bar is on and a visible layout or shown split entry is SGRFriendsTabURI.
+BOOL SGRNavbarHasFriendsTab(void);
+BOOL SGRIsFriendsTabSource(UIView *source);
 
 // Navbar.x, called from the tab bar's layout passes in TabBar.x.
 void SGRComposeTabBar(UIView *tabBar);
@@ -72,6 +78,7 @@ UIImage *SGRSystemTabGlyph(NSString *ident, BOOL active);
 UIImage *SGRAppleTabGlyph(NSString *ident, BOOL active);
 // A tap on a tab of the mod's own on that bar (Navbar.x): its link, or back to its page while that is open.
 void SGRNavbarOpenEntry(NSDictionary *entry);
+void SGRNavbarOpenEntryFromView(NSDictionary *entry, UIView *anchor);
 // Whether the bar has room for one split tab only: the capsule bar and the system's.
 BOOL SGRNavbarSplitsOne(void);
 // The tabs the bar shows, as the shared pages list them (Shared/Navigation/BarTabs.h).

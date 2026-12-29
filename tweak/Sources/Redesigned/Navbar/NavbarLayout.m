@@ -11,6 +11,7 @@ NSString *const SGRNavbarIcon = @"icon";
 NSString *const SGRNavbarIconSet = @"iconSet";
 NSString *const SGRNavbarHidden = @"hidden";
 NSString *const SGRNavbarCustomTitle = @"customTitle";
+NSString *const SGRFriendsTabURI = @"vitrine:friends";
 
 static NSString *const kNavbarLayout = @"spotifyglass.redesign.navbar.layout";
 static NSString *const kNavbarStock = @"spotifyglass.redesign.navbar.stock";
@@ -142,7 +143,25 @@ void SGRSetNavbarStock(NSArray<NSString *> *stock) {
     [NSUserDefaults.standardUserDefaults setObject:stock ?: @[] forKey:kNavbarStock];
 }
 
+BOOL SGRIsFriendsTabURI(NSString *uri) {
+    if (![uri isKindOfClass:NSString.class]) return NO;
+    NSString *trimmed = [uri stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return [trimmed caseInsensitiveCompare:SGRFriendsTabURI] == NSOrderedSame;
+}
+
+BOOL SGRNavbarHasFriendsTab(void) {
+    if (!SGEnabled(SGRKeyNavbar)) return NO;
+    for (NSDictionary *entry in SGRNavbarLayout()) {
+        if (![entry[SGRNavbarHidden] boolValue] && SGRIsFriendsTabURI(entry[SGRNavbarURI])) return YES;
+    }
+    for (NSDictionary *entry in SGRNavbarSplitShown()) {
+        if (SGRIsFriendsTabURI(entry[SGRNavbarURI])) return YES;
+    }
+    return NO;
+}
+
 NSURL *SGRNavbarTabURL(NSString *uri) {
+    if (SGRIsFriendsTabURI(uri)) return [NSURL URLWithString:SGRFriendsTabURI];
     NSURL *url = SGSpotifyURIFromText(uri);
     if ([url.absoluteString isEqualToString:@"spotify:collection:playlists"]) return [NSURL URLWithString:@"spotify:playlists"];
     return url;

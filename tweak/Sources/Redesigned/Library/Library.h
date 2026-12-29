@@ -36,6 +36,8 @@ void SGRLibraryTabOpening(NSString *uri);
 void SGRLibraryWash(UIView *page, UIView *header);
 #define SGRKeyLibraryPlayingColour @"spotifyglass.redesign.library.playingColor"
 
+// LibraryHeader.x: asks Your Library's root header for a layout pass.
+void SGRLibraryHeaderRefresh(void);
 // LibrarySettings.m, for Mod Settings (App/ModSettings.x).
 UIViewController *SGRLibrarySettingsPage(void);
 

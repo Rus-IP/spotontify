@@ -45,6 +45,10 @@ static __weak UICollectionView *sg_list;
 static __weak UIStackView *sg_row;
 static __weak UIView *sg_scrim;
 
+void SGRSearchHeaderRefresh(void) {
+    [sg_row setNeedsLayout];
+}
+
 static void vanish(UIView *view) {
     if (!view) return;
     if (view.alpha != 0) view.alpha = 0;
@@ -322,6 +326,20 @@ static void layoutHeader(UIStackView *row) {
         row.semanticContentAttribute = turned;
         [row setNeedsLayout];
     }
+    if (face) SGRHomeFriendsCaptureFace(face);
+    BOOL friendsInBar = SGRNavbarHasFriendsTab();
+    UIView *vanishedFace = nil;
+    if (friendsInBar && face) {
+        vanish(face);
+        UIView *facePane = objc_getAssociatedObject(face, &kFaceGlassKey);
+        if (facePane) facePane.hidden = YES;
+        vanishedFace = face;
+        face = nil;
+    } else if (face && !face.userInteractionEnabled && face.accessibilityElementsHidden) {
+        face.alpha = 1;
+        face.userInteractionEnabled = YES;
+        face.accessibilityElementsHidden = NO;
+    }
     [row layoutIfNeeded];
     sg_face = face;
     if (SGBelowiOS26()) {
@@ -343,10 +361,13 @@ static void layoutHeader(UIStackView *row) {
     // the left edge after we reverse the row to put the avatar on the right;
     // translate the *button* beside the avatar without altering the stack.
     // A transform preserves hit testing and survives the next SwiftUI layout.
-    BOOL grouped = camera && codesEnabled && face;
+    BOOL cameraShown = camera && codesEnabled;
+    BOOL grouped = cameraShown && face != nil;
     if (camera) {
-        if (grouped) {
-            CGFloat x = rtl ? CGRectGetMaxX(face.frame) + 4 : CGRectGetMinX(face.frame) - 4 - camera.bounds.size.width;
+        if (grouped || cameraShown) {
+            CGFloat x = grouped
+                ? (rtl ? CGRectGetMaxX(face.frame) + 4 : CGRectGetMinX(face.frame) - 4 - camera.bounds.size.width)
+                : (rtl ? 0 : row.bounds.size.width - camera.bounds.size.width);
             // The arrangeable's own x remains stable before the transform.
             // A different transform from a previous pass is not included in center.
             CGFloat baseX = camera.center.x - camera.bounds.size.width / 2;
@@ -361,15 +382,16 @@ static void layoutHeader(UIStackView *row) {
             camera.transform = CGAffineTransformIdentity;
         }
     }
-    sg_camera = grouped ? camera : nil;
+    sg_camera = cameraShown ? camera : nil;
     // The group helper measures in row coordinates. Clear its previous
     // scroll transform BEFORE assigning its resting frame, not afterwards.
     UIView *oldHolder = objc_getAssociatedObject(row, &kHeaderGroupKey);
     if (SGBelowiOS26() && SGHidden(SGRKeyBottomSearch)) oldHolder.transform = CGAffineTransformIdentity;
     UIView *oldFriendsHost = objc_getAssociatedObject(row, &kFriendsHostKey);
     if (SGBelowiOS26()) oldFriendsHost.transform = CGAffineTransformIdentity;
-    UIView *pane = SGRGlassGroupPill(row, grouped ? @[camera, face] : @[], &kHeaderGroupKey, 44, 4);
-    UIView *facePane = objc_getAssociatedObject(face, &kFaceGlassKey);
+    NSArray<UIView *> *pillViews = grouped ? @[camera, face] : (cameraShown ? @[camera] : @[]);
+    UIView *pane = SGRGlassGroupPill(row, pillViews, &kHeaderGroupKey, 44, 4);
+    UIView *facePane = objc_getAssociatedObject(face ?: vanishedFace, &kFaceGlassKey);
     if (pane) {
         facePane.hidden = YES;
         if (!SGHidden(SGRKeyBottomSearch) || pane.superview != row) pane.superview.transform = CGAffineTransformIdentity;
@@ -405,14 +427,15 @@ static void layoutHeader(UIStackView *row) {
             friendsHost.hidden = NO;
         } else if (friendsHost) {
             friendsHost.hidden = YES;
+            SGRHomeFriendsLayoutRing(friendsHost, CGSizeZero, 0);
         }
     }
-    CGFloat trailing = face ? CGRectGetMinX(face.frame) - SGRGrid : row.bounds.size.width;
-    if (camera && codesEnabled && face) trailing = MIN(trailing, CGRectGetMinX(camera.frame) - SGRGrid);
+    CGFloat trailing = face ? CGRectGetMinX(face.frame) - SGRGrid : (cameraShown ? CGRectGetMinX(camera.frame) - SGRGrid : row.bounds.size.width);
+    if (cameraShown && face) trailing = MIN(trailing, CGRectGetMinX(camera.frame) - SGRGrid);
     CGFloat height = ceil(font.lineHeight);
     CGFloat leading = 0;
     if (rtl) {
-        leading = face ? CGRectGetMaxX(grouped ? camera.frame : face.frame) + SGRGrid : 0;
+        leading = cameraShown ? CGRectGetMaxX(camera.frame) + SGRGrid : (face ? CGRectGetMaxX(face.frame) + SGRGrid : 0);
         trailing = row.bounds.size.width;
     }
     CGRect frame = CGRectMake(leading, round(CGRectGetMidY(row.bounds) - height / 2), MAX(0, trailing - leading), height);

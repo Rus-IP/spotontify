@@ -9,6 +9,7 @@
 #import "Core/SGCore.h"
 #import "Navbar.h"
 #import "Redesigned/Kit/SGRTokens.h"
+#import "Redesigned/Home/Home.h"
 #import "Settings/SGPage.h"
 #import "Shared/Gestures/TapActions.h"
 #import "Shared/Navigation/BarTabs.h"
@@ -225,10 +226,14 @@ static void openStockTab(SGRNativeTabBarContainer *container, UITab *tab) {
 }
 
 static void openTab(SGRNativeTabBarContainer *container, UITab *tab, BOOL tapped) {
+    NSDictionary *entry = objc_getAssociatedObject(tab, &kEntryKey);
+    if (entry && SGRIsFriendsTabURI(entry[SGRNavbarURI])) {
+        SGRHomeFriendsToggleFromView(buttonOf(tab) ?: container.tabBar);
+        return;
+    }
     // Create opens a menu, not a tab.
     if (tapped && tab != container.selectedTab && ![identOf(tab) isEqualToString:@"tab:create"]) SGPlayTabFeedback();
-    NSDictionary *entry = objc_getAssociatedObject(tab, &kEntryKey);
-    if (entry) SGRNavbarOpenEntry(entry);
+    if (entry) SGRNavbarOpenEntryFromView(entry, buttonOf(tab) ?: container.tabBar);
     else openStockTab(container, tab);
 }
 
@@ -394,6 +399,17 @@ static void colorPlatters(UITabBarController *container) {
         // UIKit leaves a name clear that was empty before (Icons only, then names). None shows at the side, nor on the split tab.
         UIView *name = SGFirstView(button, ^BOOL(UIView *v) { return SGClassNamed(v.class, @"TitleWrapperView"); });
         if (name.alpha < 1 && tab.title.length && [button isDescendantOfView:self.tabBar] && ![tab.identifier isEqualToString:apart]) name.alpha = 1;
+        NSDictionary *entry = objc_getAssociatedObject(tab, &kEntryKey);
+        if (entry && SGRIsFriendsTabURI(entry[SGRNavbarURI])) {
+            BOOL isProminent = apart && [tab.identifier isEqualToString:apart];
+            UIImageView *nativeImg = (UIImageView *)SGFirstView(button, ^BOOL(UIView *v) {
+                return [v isKindOfClass:UIImageView.class] && !v.hidden && ![NSStringFromClass(v.superview.class) containsString:@"SGRHomeFriendsTabOverlay"];
+            });
+            if (nativeImg) nativeImg.alpha = 0;
+            SGRHomeFriendsLayoutTabOverlay(button, isProminent);
+        } else {
+            SGRHomeFriendsClearTabOverlay(button);
+        }
     }
     colorPlatters(self);
     if (SGStartPagePending) SGStartPageTabsPlaced();

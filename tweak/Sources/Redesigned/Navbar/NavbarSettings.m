@@ -44,6 +44,7 @@ static NSArray<NSDictionary *> *tabPresets(void) {
         @{SGTabTitle: @"Concerts", SGTabURI: @"spotify:concerts", SGTabIcon: @"events"},
         @{SGTabTitle: @"Queue", SGTabURI: @"spotify:now-playing:queue", SGTabIcon: @"queue"},
         @{SGTabTitle: @"Create", SGTabURI: @"spotify:create-menu", SGTabIcon: @"plus"},
+        @{SGTabTitle: @"Friends", SGTabURI: SGRFriendsTabURI, SGTabIcon: @"user"},
     ];
 }
 

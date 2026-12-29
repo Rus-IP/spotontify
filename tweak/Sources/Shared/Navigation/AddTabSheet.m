@@ -28,6 +28,10 @@ static NSString *const kCompactDetent = @"spotifyglass.addTab.compact";
 // What the dispatcher makes of a URI, logged, so a link left out or refused says why. Unknown (the
 // dispatcher is not set up yet, or not where 9.1.78 keeps it) lets the link through, as before.
 static SGLinkRoute routeOf(NSURL *url, NSString *what) {
+    if ([url.scheme.lowercaseString isEqualToString:@"vitrine"]) {
+        SGLog(@"add tab: %@ -> vitrine", what);
+        return SGLinkRouteOpens;
+    }
     NSString *via = nil;
     SGLinkRoute route = SGSpotifyURIRoute(url, &via);
     SGLog(@"add tab: %@ -> %@", what,
@@ -177,9 +181,12 @@ static void showProblem(UIViewController *page, NSString *title, NSString *messa
 
 // Said here rather than by Spotify's "Couldn't open link" on the bar later, every time the tab is tapped.
 - (void)useLink:(NSString *)text {
-    NSURL *url = SGSpotifyURIFromText(text);
+    NSString *trimmed = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    BOOL vitrine = [trimmed.lowercaseString hasPrefix:@"vitrine:"];
+    NSURL *url = vitrine ? [NSURL URLWithString:trimmed] : SGSpotifyURIFromText(text);
     BOOL spotify = [url.scheme.lowercaseString isEqualToString:@"spotify"];
-    if (!spotify || routeOf(url, @"custom") == SGLinkRouteNone) {
+    BOOL allowed = (spotify || (vitrine && url != nil));
+    if (!allowed || routeOf(url, @"custom") == SGLinkRouteNone) {
         NSString *what = text.length ? text : SGL(@"nothing");
         showProblem(self, SGL(@"Can't Use That Link"),
                     spotify ? [NSString stringWithFormat:SGL(@"Spotify has nowhere to open %@, so it would not work as a tab."), url.absoluteString]

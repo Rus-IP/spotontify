@@ -18,6 +18,7 @@
 #import "Redesigned/Kit/SGRSideways.h"
 #import "Redesigned/Theme/AppLook.h"
 #import "Redesigned/Kit/SGRTokens.h"
+#import "Redesigned/Home/Home.h"
 #import "Redesigned/NowPlayingBar/NowPlayingBar.h"
 #import "Shared/Player/PlayerEvents.h"
 #import "Settings/SGPage.h"
@@ -421,6 +422,48 @@ static void syncBarSoon(UIView *stockBar) {
     });
 }
 
+static UIImage *clearTabGlyph(void) {
+    static UIImage *image;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(24, 24)];
+        image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) { (void)ctx; }];
+    });
+    return image;
+}
+
+static void layoutFriendsOverlays(SGRSystemTabBar *bar) {
+    if (!bar) return;
+    UIView *platter = SGRTabBarPlatter(bar);
+    NSArray<UIView *> *buttons = buttonsOf(bar);
+    if (bar.hidden || bar.alpha < 0.01) {
+        SGRHomeFriendsClearTabOverlay(bar);
+        SGRHomeFriendsClearTabOverlay(platter);
+        for (UIView *btn in buttons) SGRHomeFriendsClearTabOverlay(btn);
+        return;
+    }
+    BOOL singleFriends = bar.sources.count == 1 && SGRIsFriendsTabSource(bar.sources.firstObject);
+    if (singleFriends) {
+        for (UIView *btn in buttons) SGRHomeFriendsClearTabOverlay(btn);
+        if (platter) {
+            SGRHomeFriendsClearTabOverlay(bar);
+            SGRHomeFriendsLayoutTabOverlay(platter, YES);
+        } else {
+            SGRHomeFriendsLayoutTabOverlay(bar, YES);
+        }
+        return;
+    }
+    SGRHomeFriendsClearTabOverlay(bar);
+    SGRHomeFriendsClearTabOverlay(platter);
+    for (NSUInteger i = 0; i < buttons.count; i++) {
+        if (i < bar.sources.count && SGRIsFriendsTabSource(bar.sources[i])) {
+            SGRHomeFriendsLayoutTabOverlay(buttons[i], NO);
+        } else {
+            SGRHomeFriendsClearTabOverlay(buttons[i]);
+        }
+    }
+}
+
 @implementation SGRSystemTabBar
 
 // UIKit makes the labels as it lays the items out, so they are shrunk after each pass.
@@ -525,6 +568,7 @@ static void syncBarSoon(UIView *stockBar) {
     }
     SGRTintTabBarPlatter(platter);
     SGRLookDressTabBar(self, platter, self.selectedItem ?: self.shown);
+    layoutFriendsOverlays(self);
     self.layingOut = NO;
 }
 
@@ -532,6 +576,10 @@ static void syncBarSoon(UIView *stockBar) {
     NSUInteger index = [self.items indexOfObject:item];
     if (index == NSNotFound || index >= self.sources.count) return;
     UIView *source = self.sources[index];
+    if (SGRIsFriendsTabSource(source)) {
+        [self openItem:item];
+        return;
+    }
     UIView *stockBar = self.stockBar;
     // The finger lifting after a hold: the bar has picked that tab, and goes back to the open one. Never a first tap of
     // two: by the end of that wait Home would be tapped under Mod Settings.
@@ -552,6 +600,23 @@ static void syncBarSoon(UIView *stockBar) {
     NSUInteger index = [self.items indexOfObject:item];
     if (index == NSNotFound || index >= self.sources.count) return;
     UIView *source = self.sources[index];
+    if (SGRIsFriendsTabSource(source)) {
+        BOOL compactMin = sg_minimized && SGRIsNavbarCompact();
+        UITabBarItem *keep = compactMin ? nil : self.shown;
+        if (self.selectedItem != keep) self.selectedItem = keep;
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            typeof(self) strongSelf = weakSelf;
+            if (!strongSelf) return;
+            UITabBarItem *restore = (sg_minimized && SGRIsNavbarCompact()) ? nil : strongSelf.shown;
+            if (strongSelf.selectedItem != restore) strongSelf.selectedItem = restore;
+        });
+        NSArray<UIView *> *buttons = buttonsOf(self);
+        UIView *platter = SGRTabBarPlatter(self);
+        UIView *anchor = (self.sources.count == 1 ? (platter ?: self) : (index < buttons.count ? buttons[index] : (platter ?: self)));
+        SGRHomeFriendsToggleFromView(anchor);
+        return;
+    }
     BOOL again = item == self.shown;
     self.shown = item;
     // When Compact tab bar or Split Search when minimized is enabled, tapping an active/lone minimized
@@ -835,6 +900,15 @@ static BOOL fillBar(SGRSystemTabBar *bar, NSArray<UIView *> *sources, BOOL hideL
     UIColor *accent = compactMin ? SGRTabBarInk() ?: SGRAccent() : nil;
     for (NSUInteger i = 0; i < sources.count; i++) {
         UITabBarItem *item = bar.items[i];
+        if (SGRIsFriendsTabSource(sources[i])) {
+            UIImage *blank = clearTabGlyph();
+            setGlyphs(item, blank, blank);
+            NSString *itemTitle = titleOf(sources[i], !owns || owns[i] == NSNull.null ? nil : owns[i]);
+            if (itemTitle && ![item.accessibilityLabel isEqualToString:itemTitle]) item.accessibilityLabel = itemTitle;
+            NSString *title = hideLabels ? nil : itemTitle;
+            if (hideLabels ? item.title != nil : title.length && ![title isEqualToString:item.title]) item.title = title;
+            continue;
+        }
         // A tab's filled glyph is not an isActive state of its icon view: Spotify gives the selected tab's view the
         // filled SPTEncoreIcon in place of the outline one (#151: the glass bar's selected tab stayed outlined, and
         // showed filled only once minimizing made its item anew). So both images come from the icon the view holds,
@@ -1176,9 +1250,13 @@ static void syncBarCore(UIView *stockBar, NSArray<UIView *> *sources, UIView *ac
     if (apart.count) selectActive(apartBar, active, compactMin);
     [bar setNeedsLayout];
     [bar layoutIfNeeded];
+    layoutFriendsOverlays(bar);
     if (apartBar && !apartBar.hidden) {
         [apartBar setNeedsLayout];
         [apartBar layoutIfNeeded];
+        layoutFriendsOverlays(apartBar);
+    } else if (apartBar) {
+        layoutFriendsOverlays(apartBar);
     }
     sg_transitioning = wasTransitioning;
     speakTaps(bar);

@@ -1578,7 +1578,18 @@ static UIColor *artistsInk(void) {
 @end
 
 static NSString *marqueeText(UIView *marquee) {
-    for (UIView *sub in marquee.subviews) if ([sub isKindOfClass:UILabel.class]) return ((UILabel *)sub).text;
+    for (UIView *sub in marquee.subviews) {
+        if ([sub isKindOfClass:UILabel.class]) {
+            NSString *text = ((UILabel *)sub).text;
+            if (!text.length) return text;
+            // Strip inline NSTextAttachment placeholders (U+FFFC, e.g. download/explicit badges) and collapse spaces.
+            if ([text containsString:@"\uFFFC"]) {
+                text = [text stringByReplacingOccurrencesOfString:@"\uFFFC" withString:@""];
+                while ([text containsString:@"  "]) text = [text stringByReplacingOccurrencesOfString:@"  " withString:@" "];
+            }
+            return [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        }
+    }
     return nil;
 }
 

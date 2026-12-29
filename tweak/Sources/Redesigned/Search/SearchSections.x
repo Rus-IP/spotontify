@@ -98,7 +98,8 @@ static void restoreHeadingTransform(UIView *view) {
 // other one lay on its cards.
 static void shiftHeading(UIView *view) {
     UIView *list = view.superview;
-    BOOL browse = SGHidden(SGRKeyBottomSearch) && [list.accessibilityIdentifier isEqualToString:SGRSearchListIdentifier];
+    BOOL browse = [list.accessibilityIdentifier isEqualToString:SGRSearchListIdentifier]
+        && (SGHidden(SGRKeyBottomSearch) || browseShift() > 0);
     if (browse && list != sg_list && browseShift() > 0) logOnce(@"section titles moved in a list that is not the one measured last");
     CGFloat gap = browse ? browseShift() : 0;
     if (gap == 0) {
@@ -116,14 +117,14 @@ static void shiftHeading(UIView *view) {
     objc_setAssociatedObject(view, &kHeadingBaseTransformKey, [NSValue valueWithCGAffineTransform:base], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(view, &kHeadingAppliedTransformKey, [NSValue valueWithCGAffineTransform:moved], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     view.transform = moved;
+    logOnce([NSString stringWithFormat:@"[DIAG:search-head] shifted %@ by %.0fpt", NSStringFromClass(view.class), -gap]);
 }
 
 static void shiftVisibleItems(UICollectionView *list) {
-    Class headingClass = NSClassFromString(@"_TtC12Element_List21SupplementaryItemView");
     for (UIView *sub in list.subviews) {
         if ([sub isKindOfClass:UICollectionViewCell.class] && isBrowseCell(((UICollectionViewCell *)sub).contentView)) {
             shift((UICollectionViewCell *)sub);
-        } else if (headingClass && [sub isKindOfClass:headingClass]) {
+        } else if ([sub isKindOfClass:UICollectionReusableView.class] && ![sub isKindOfClass:UICollectionViewCell.class]) {
             shiftHeading(sub);
         }
     }
@@ -271,23 +272,33 @@ static void measureSoon(void) {
 }
 %end
 
-// Hooked with the setting off too: the field moves to the tab bar and back while Spotify runs. shiftHeading asks for it.
-%hook _TtC12Element_List21SupplementaryItemView
+// Hook UICollectionReusableView (skipping cells on line 1) so Browse section headings shift regardless of Swift class mangling.
+%hook UICollectionReusableView
 - (void)applyLayoutAttributes:(UICollectionViewLayoutAttributes *)attributes {
-    restoreHeadingTransform((UIView *)self);
+    if ([self isKindOfClass:UICollectionViewCell.class]) { %orig; return; }
+    UIView *view = (UIView *)self;
+    if (objc_getAssociatedObject(view, &kHeadingAppliedTransformKey)) restoreHeadingTransform(view);
     %orig;
-    shiftHeading((UIView *)self);
+    if (browseShift() > 0 && [view.superview.accessibilityIdentifier isEqualToString:SGRSearchListIdentifier]) shiftHeading(view);
 }
 - (void)layoutSubviews {
     %orig;
-    shiftHeading((UIView *)self);
+    if ([self isKindOfClass:UICollectionViewCell.class]) return;
+    UIView *view = (UIView *)self;
+    if (browseShift() > 0 && [view.superview.accessibilityIdentifier isEqualToString:SGRSearchListIdentifier]) shiftHeading(view);
+    else if (objc_getAssociatedObject(view, &kHeadingAppliedTransformKey)) restoreHeadingTransform(view);
 }
 - (void)didMoveToSuperview {
     %orig;
-    shiftHeading((UIView *)self);
+    if ([self isKindOfClass:UICollectionViewCell.class]) return;
+    UIView *view = (UIView *)self;
+    if (browseShift() > 0 && [view.superview.accessibilityIdentifier isEqualToString:SGRSearchListIdentifier]) shiftHeading(view);
+    else if (objc_getAssociatedObject(view, &kHeadingAppliedTransformKey)) restoreHeadingTransform(view);
 }
 - (void)prepareForReuse {
-    restoreHeadingTransform((UIView *)self);
+    if (![self isKindOfClass:UICollectionViewCell.class] && objc_getAssociatedObject(self, &kHeadingAppliedTransformKey)) {
+        restoreHeadingTransform((UIView *)self);
+    }
     %orig;
 }
 %end
@@ -295,5 +306,5 @@ static void measureSoon(void) {
 %ctor {
     if (!SGRedesignedUI()) return;
     %init;
-    SGRequireClasses(@[@"_TtC12Element_List18CollectionViewCell", @"_TtC12Element_List21SupplementaryItemView"]);
+    SGRequireClasses(@[@"_TtC12Element_List18CollectionViewCell"]);
 }

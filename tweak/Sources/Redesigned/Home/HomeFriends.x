@@ -883,7 +883,7 @@ static void openPopover(UIView *anchor, UIView *face) {
 }
 @end
 
-static char kTargetKey, kBadgeKey, kHostFaceViewKey, kHostFaceRectKey, kHostRefreshKey, kFriendsRimKey;
+static char kTargetKey, kBadgeKey, kHostFaceViewKey, kHostFaceRectKey, kHostRefreshKey, kFriendsRimKey, kFriendsRimHostKey;
 static const CGFloat kFriendsRingWidth = 2, kFriendsRingGlow = 3;
 static const CFTimeInterval kFriendsRingTurn = 2.2;
 static NSHashTable<UIView *> *sg_friendsHosts;
@@ -906,6 +906,10 @@ static void turnFriendsRing(CALayer *ring, BOOL turns) {
 
 void SGRHomeFriendsLayoutRing(UIView *holder, CGSize size, CGFloat opacity) {
     if (!sg_friendsOn || !holder) return;
+    NSNumber *prevOpacity = objc_getAssociatedObject(holder, &kFriendsRimHostKey);
+    if (!prevOpacity || fabs(prevOpacity.doubleValue - opacity) >= 0.001) {
+        objc_setAssociatedObject(holder, &kFriendsRimHostKey, @(opacity), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     CALayer *ring = objc_getAssociatedObject(holder, &kFriendsRimKey);
     BOOL active = SGRHomeFriendsListening() > 0 && size.width > 1 && size.height > 1;
     if (!active) {
@@ -975,6 +979,8 @@ static void notifyFriendsHostsChanged(void) {
         UIView *faceView = weakFace.anyObject;
         NSValue *faceRect = objc_getAssociatedObject(h, &kHostFaceRectKey);
         if (faceView && faceRect) SGRHomeFriendsLayout(h, faceRect.CGRectValue, faceView);
+        NSNumber *rimOpacity = objc_getAssociatedObject(h, &kFriendsRimHostKey);
+        if (rimOpacity) SGRHomeFriendsLayoutRing(h, h.bounds.size, rimOpacity.doubleValue);
         dispatch_block_t refresh = objc_getAssociatedObject(h, &kHostRefreshKey);
         if (refresh) refresh();
     }

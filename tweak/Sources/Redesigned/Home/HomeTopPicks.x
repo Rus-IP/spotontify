@@ -898,17 +898,22 @@ static BOOL styleLargeCard(UIView *card) {
     // for a card of three). A sponsored card's "Limited ads" is an ad's line and stays out.
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
     for (UILabel *label in theirs) {
-        if (![label.accessibilityIdentifier containsString:@"SponsoredLabel"]) [lines addObject:label.text];
+        if ([label.accessibilityIdentifier containsString:@"SponsoredLabel"]) continue;
+        NSString *text = label.text;
+        if ([text containsString:@"\uFFFC"]) text = [text stringByReplacingOccurrencesOfString:@"\uFFFC" withString:@""];
+        text = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        if (text.length) [lines addObject:text];
     }
     NSString *lead = lines.firstObject;
     NSString *second = lines.count > 1 ? [[lines subarrayWithRange:NSMakeRange(1, lines.count - 1)] componentsJoinedByString:@" – "] : nil;
     // An album's "Album • Kendrick Lamar" under "DAMN." leads with the kind, "DAMN. – Kendrick Lamar" under it.
     NSRange dot = lines.count > 1 ? [lines[1] rangeOfString:@" • "] : NSMakeRange(NSNotFound, 0);
     if (dot.location != NSNotFound && dot.location > 0) {
-        lead = [lines[1] substringToIndex:dot.location];
-        second = [NSString stringWithFormat:@"%@ – %@", lines[0], [lines[1] substringFromIndex:NSMaxRange(dot)]];
+        lead = [[lines[1] substringToIndex:dot.location] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        NSString *tail = [[lines[1] substringFromIndex:NSMaxRange(dot)] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        second = [NSString stringWithFormat:@"%@ – %@", lines[0], tail];
     }
-    if (![parts.lead.text isEqualToString:lead]) parts.lead.text = lead;
+    if (lead ? ![parts.lead.text isEqualToString:lead] : parts.lead.text != nil) parts.lead.text = lead;
     if (second ? ![parts.second.text isEqualToString:second] : parts.second.text != nil) parts.second.text = second;
     if (parts.lead.superview != card) [card addSubview:parts.lead];
     if (parts.second.superview != card) [card addSubview:parts.second];

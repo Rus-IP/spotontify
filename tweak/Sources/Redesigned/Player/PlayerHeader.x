@@ -27,7 +27,7 @@
 #import "Shared/Player/PlayerState.h"
 #import "Shared/VitrineDJ/VitrineDJ.h"
 
-static char kHeadingKey, kHeadingTouchKey, kCloseKey, kMoreKey, kNameKey, kGrabberKey, kTouchKey, kRowMoreKey, kMorePillKey, kAddPillKey, kPressKey, kRefuseKey;
+static char kHeadingKey, kHeadingTouchKey, kCloseKey, kMoreKey, kNameKey, kGrabberKey, kTouchKey, kRowMoreKey, kMorePillKey, kAddPillKey, kAddButtonKey, kPressKey, kRefuseKey;
 
 static const CGFloat kBarWidth = 36, kBarHeight = 5;
 static const CGFloat kBarMiddle = 5;      // below the header row's top (~y=52 on a 47pt safe top)
@@ -38,7 +38,8 @@ static const CGFloat kHeadingDrop = 16;   // the DJ's button moved down, so that
 static const CGFloat kHeadingFoot = 2 * (kHeadingDrop - kNameDrop);   // with this room under its text, which is then level with the name
 static const CGFloat kMorePillSize = 28, kMorePillGap = 10;
 static const CGFloat kMoreTouchWidth = 38, kMoreTouchHeight = 44, kMoreGlyph = 14;
-static const CGFloat kMoreInset = kMorePillSize / 2;   // trailing edge of the ⋯ pill aligns flush with the row's (Scrubber's) end
+// Row's trailing edge overhangs the 32 pt progress bar by 10 pt (406 vs 396 on 428 pt); inset 10 + pill/2 aligns the pill flush.
+static const CGFloat kMoreInset = 10 + kMorePillSize / 2;
 static const CGFloat kPillPitch = kMorePillSize + kMorePillGap;   // 38 pt center-to-center between + and ⋯ pills
 static const CGFloat kBareMoreTouch = 44, kBareMoreGlyph = 24, kBareMoreInset = 21, kBareMoreRoom = 45;
 static const CGFloat kRefuseTouch = 44, kRefuseRoom = 48;   // before the add button, with the X in its middle
@@ -321,7 +322,9 @@ static UIView *actionPillIn(UIView *host, const void *key) {
 static void styleAddPill(UIView *add) {
     if (!add || add.bounds.size.width < 1) return;
     actionPillIn(add, &kAddPillKey);
-    if ([add isKindOfClass:UIButton.class]) SGRPlainCheckInPill((UIButton *)add, YES);
+    // Row's trailing arranged subview is an ElementView wrapper holding UIButton id=Components.UI.AddToButton.
+    UIView *found = [add isKindOfClass:UIButton.class] ? add : SGRFindByIdentifier(add, @"Components.UI.AddToButton", &kAddButtonKey);
+    if ([found isKindOfClass:UIButton.class]) SGRPlainCheckInPill((UIButton *)found, YES);
 }
 
 // From the passes of both units, whichever comes last: the ⋯ needs Spotify's from the one and the row from the other.

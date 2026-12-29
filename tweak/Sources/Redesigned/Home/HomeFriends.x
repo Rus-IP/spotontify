@@ -1029,6 +1029,9 @@ static CGFloat tabAvatarCenterY(UIView *container, CGFloat avatarSize, BOOL isCi
     __block CGFloat labelTop = CGFLOAT_MAX;
     SGForEachView(container, ^(UIView *v) {
         if (![v isKindOfClass:UILabel.class] || v.hidden || v.alpha <= 0.01) return;
+        for (UIView *up = v.superview; up && up != container; up = up.superview) {
+            if ([up isKindOfClass:SGRHomeFriendsTabOverlay.class]) return;
+        }
         UILabel *label = (UILabel *)v;
         if (!label.text.length) return;
         CGRect f = [container convertRect:label.bounds fromView:label];

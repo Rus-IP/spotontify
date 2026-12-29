@@ -364,7 +364,7 @@ static void layoutHeader(UIStackView *row) {
     BOOL cameraShown = camera && codesEnabled;
     BOOL grouped = cameraShown && face != nil;
     if (camera) {
-        if (grouped || cameraShown) {
+        if (cameraShown) {
             CGFloat x = grouped
                 ? (rtl ? CGRectGetMaxX(face.frame) + 4 : CGRectGetMinX(face.frame) - 4 - camera.bounds.size.width)
                 : (rtl ? 0 : row.bounds.size.width - camera.bounds.size.width);

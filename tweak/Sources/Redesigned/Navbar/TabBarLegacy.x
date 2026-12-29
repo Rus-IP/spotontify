@@ -1199,6 +1199,14 @@ static void paintGlyphs(UITabBar *bar) {
             && SGRIsFriendsTabSource(((SGRLegacyTabBar *)bar).sources[i]);
         if (friends) {
             overlay.hidden = YES;
+            for (UIView *v in button.subviews) {
+                if (![v isKindOfClass:UILabel.class]) continue;
+                UILabel *name = (UILabel *)v;
+                if (![name.textColor isEqual:UIColor.whiteColor]) name.textColor = UIColor.whiteColor;
+            }
+            for (UIView *view in button.subviews) {
+                if (view != overlay && [view isKindOfClass:UIImageView.class]) view.hidden = YES;
+            }
             SGRHomeFriendsLayoutTabOverlay(button, NO);
             continue;
         }
@@ -1687,7 +1695,8 @@ static void alignTabContent(UITabBar *bar) {
     if (SGRIsFriendsTabSource(source)) {
         NSArray<UIView *> *buttons = tabButtons(self);
         UIView *anchor = (index < buttons.count ? buttons[index] : self);
-        if (self.selectedItem != self.lastRealItem && !self.apartSelected) self.selectedItem = self.lastRealItem;
+        UITabBarItem *keep = self.apartSelected ? nil : self.lastRealItem;
+        if (self.selectedItem != keep) self.selectedItem = keep;
         SGRHomeFriendsToggleFromView(anchor);
         return;
     }

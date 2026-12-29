@@ -2068,9 +2068,10 @@ static void layoutHeader(UIViewController *page) {
     if (face) SGRHomeFriendsCaptureFace(face);
     BOOL friendsInBar = SGRNavbarHasFriendsTab();
     if (friendsInBar && face) {
-        vanish(face);
-        if (sg_face) rise(sg_face, CGAffineTransformIdentity, 1);
+        if (sg_face && sg_face != face) rise(sg_face, CGAffineTransformIdentity, 1);
         sg_face = nil;
+        face.transform = CGAffineTransformIdentity;
+        vanish(face);
         face = nil;
     } else {
         // A face that stopped being the avatar drops the scroll's transform and fade.

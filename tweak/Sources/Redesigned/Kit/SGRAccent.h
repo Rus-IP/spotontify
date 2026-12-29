@@ -33,6 +33,11 @@ NSString *SGRSaveSymbol(BOOL saved);       // without a circle: the star's in it
 void SGRBounceCheck(UIImageView *check);   // a song or album just saved; nothing with Reduce Motion
 // An Add button put on a glass circle, or taken off it: there its plus is drawn without Spotify's circle in every look.
 void SGRPlainCheckOnGlass(UIButton *button, BOOL on);
+// Whether the player's title-row Save and ⋯ buttons sit inside 28 pt circular pills (Circle and Star looks; bare in No circle).
+BOOL SGRPlayerSaveUsesPill(void);
+// Marks a Save UIButton sitting inside a 28 pt circular pill (player title row): always strips Spotify's inner circle
+// for both unsaved and saved states so a circle never doubles inside the pill, drawing a crisp 14 pt white/accent glyph.
+void SGRPlainCheckInPill(UIButton *button, BOOL on);
 // A saved song's checkmark or star, a template image: Follow the cover (Player/PlayerCoverAccent.x) sets its tint.
 #define SGRPlainCheckIdentifier @"spotifyglass.plainCheck"
 

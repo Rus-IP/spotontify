@@ -37,7 +37,7 @@ static NSString *const kAddId = @"Components.UI.AddToButton", *const kRowTickId 
 - (UIColor *)foregroundColor;
 @end
 
-static char kGlyphKey, kAnimationKey, kIconKey, kSavedKey, kSymbolKey, kSizeKey, kTouchedKey, kOnGlassKey;
+static char kGlyphKey, kAnimationKey, kIconKey, kSavedKey, kSymbolKey, kSizeKey, kTouchedKey, kOnGlassKey, kInPillKey;
 // How long after a touch a change to saved is taken for the answer to it.
 static const CFTimeInterval kAnswerTime = 2;
 
@@ -50,6 +50,8 @@ static SGRSaveLook launchLook(void) {
 
 BOOL SGRPlainCheckOn(void) { return launchLook() != SGRSaveLookCircle; }
 
+BOOL SGRPlayerSaveUsesPill(void) { return launchLook() != SGRSaveLookPlain; }
+
 NSString *SGRSaveSymbol(BOOL saved) {
     if (launchLook() == SGRSaveLookStar) return saved ? @"star.fill" : @"star";
     return saved ? @"checkmark" : @"plus";
@@ -61,21 +63,21 @@ static UIView *animationIn(UIView *button) {
     return SGFindRemembered(button, &kAnimationKey, ^BOOL(UIView *v) { return lottie && [v isKindOfClass:lottie]; });
 }
 
-// The Add button's animation is 56 pt wide for a 24 pt icon: 42 in a row, 75 in the player (inside a 28 pt pill).
+// The Add button's animation is 56 pt wide for a 24 pt icon: 42 in a row, 75 in the player.
 static CGFloat sizeForAnimation(CGFloat width) {
-    return width < 50 ? kRowSize : width < 65 ? kCardSize : kPlayerAddPillSize;
+    return width < 50 ? kRowSize : width < 65 ? kCardSize : kPlayerSize;
 }
 
-static UIColor *restColor(CGFloat size) {
-    return size <= kRowSize ? SGRSecondary() : SGRPrimary();
+static UIColor *restColor(CGFloat size, BOOL bright) {
+    return !bright && size <= kRowSize ? SGRSecondary() : SGRPrimary();
 }
 
 // The Kit's glyph over `button`, made once and drawn again only for another symbol or size; it takes no touches, so the button still gets the tap.
-static UIImageView *glyphOver(UIView *button, NSString *symbol, CGFloat size) {
+static UIImageView *glyphOver(UIView *button, NSString *symbol, CGFloat size, BOOL bright) {
     UIImageView *glyph = objc_getAssociatedObject(button, &kGlyphKey);
     if (!glyph) {
         glyph = [[UIImageView alloc] initWithFrame:button.bounds];
-        glyph.tintColor = restColor(size);
+        glyph.tintColor = restColor(size, bright);
         glyph.contentMode = UIViewContentModeCenter;
         glyph.userInteractionEnabled = NO;
         glyph.isAccessibilityElement = NO;
@@ -118,17 +120,17 @@ static void noteTouches(UIView *button) {
 }
 
 // Colors only when the state changes: Follow the cover paints a saved song's checkmark after this, told by the identifier.
-static void showCheck(UIView *button, BOOL saved, CGFloat size) {
-    UIImageView *check = glyphOver(button, SGRSaveSymbol(saved), size);
+static void showCheck(UIView *button, BOOL saved, CGFloat size, BOOL bright) {
+    UIImageView *check = glyphOver(button, SGRSaveSymbol(saved), size, bright);
     NSNumber *shown = objc_getAssociatedObject(button, &kSavedKey);
     if (shown && shown.boolValue == saved) {
         // A plus laid out small first and then at its own size is as bright as that one.
-        if (!saved && check.tintColor != restColor(size)) check.tintColor = restColor(size);
+        if (!saved && check.tintColor != restColor(size, bright)) check.tintColor = restColor(size, bright);
         return;
     }
     objc_setAssociatedObject(button, &kSavedKey, @(saved), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     noteTouches(button);
-    check.tintColor = saved ? SGRAccent() : restColor(size);
+    check.tintColor = saved ? SGRAccent() : restColor(size, bright);
     if (saved && shown && CACurrentMediaTime() - [objc_getAssociatedObject(button, &kTouchedKey) doubleValue] < kAnswerTime) SGRBounceCheck(check);
     check.accessibilityIdentifier = saved ? SGRPlainCheckIdentifier : nil;
     [button setNeedsLayout];    // an icon first laid out after its button tells its size then
@@ -155,24 +157,39 @@ static void showState(UIButton *button) {
         // Its container, the button's own subview, is laid out with the button; the animation itself only after it.
         CGFloat width = animation.superview.bounds.size.width;
         if (width <= 0) return;    // selected before its first layout, which comes back here
+        BOOL inPill = objc_getAssociatedObject(button, &kInPillKey) != nil;
         BOOL onGlass = objc_getAssociatedObject(button, &kOnGlassKey) != nil;
+        if (inPill) {
+            conceal(animation);
+            showCheck(button, button.isSelected, kPlayerAddPillSize, YES);
+            return;
+        }
         if (!SGRPlainCheckOn() && (!onGlass || button.isSelected)) {
             giveBack(button, animation);
             return;
         }
         conceal(animation);
-        showCheck(button, button.isSelected, onGlass ? kGlassSize : sizeForAnimation(width));
+        showCheck(button, button.isSelected, onGlass ? kGlassSize : sizeForAnimation(width), NO);
     } else if (SGRPlainCheckOn() && [name isEqualToString:kRowTickId]) {
         UIImageView *tick = button.imageView;
         if (!tick.image) return;
         conceal(tick);
-        showCheck(button, YES, kRowSize);
+        showCheck(button, YES, kRowSize, NO);
     }
 }
 
 void SGRPlainCheckOnGlass(UIButton *button, BOOL on) {
     if ((objc_getAssociatedObject(button, &kOnGlassKey) != nil) != on) {
         objc_setAssociatedObject(button, &kOnGlassKey, on ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!on && !SGRPlainCheckOn()) giveBack(button, animationIn(button));
+    }
+    showState(button);
+}
+
+void SGRPlainCheckInPill(UIButton *button, BOOL on) {
+    if (!button) return;
+    if ((objc_getAssociatedObject(button, &kInPillKey) != nil) != on) {
+        objc_setAssociatedObject(button, &kInPillKey, on ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (!on && !SGRPlainCheckOn()) giveBack(button, animationIn(button));
     }
     showState(button);
@@ -201,23 +218,23 @@ static void showEncoreState(UIView *button) {
     if (!drawn) return;
     conceal(drawn);
     if (ban) {
-        glyphOver(button, @"xmark", kPlayerSize);
+        glyphOver(button, @"xmark", kPlayerSize, NO);
         return;
     }
     conceal(animationIn(button));    // hidden but for a save, which it would draw over the glyph with its circle
     UIColor *color = [drawn respondsToSelector:@selector(foregroundColor)] ? [drawn foregroundColor] : nil;
-    showCheck(button, isSavedColor(color), MAX(drawn.bounds.size.width, kRowSize));
+    showCheck(button, isSavedColor(color), MAX(drawn.bounds.size.width, kRowSize), NO);
 }
 
 %hook UIButton
 - (void)layoutSubviews {
     %orig;
-    if (SGRPlainCheckOn() || objc_getAssociatedObject(self, &kOnGlassKey)) showState(self);
+    if (SGRPlainCheckOn() || objc_getAssociatedObject(self, &kOnGlassKey) || objc_getAssociatedObject(self, &kInPillKey)) showState(self);
 }
 
 - (void)setSelected:(BOOL)selected {
     %orig;
-    if (SGRPlainCheckOn() || objc_getAssociatedObject(self, &kOnGlassKey)) showState(self);
+    if (SGRPlainCheckOn() || objc_getAssociatedObject(self, &kOnGlassKey) || objc_getAssociatedObject(self, &kInPillKey)) showState(self);
 }
 %end
 

@@ -40,7 +40,7 @@ static const CGFloat kMorePillSize = 28, kMorePillGap = 10;
 static const CGFloat kMoreTouchWidth = 38, kMoreTouchHeight = 44, kMoreGlyph = 14;
 static const CGFloat kMoreInset = kMorePillSize / 2;   // trailing edge of the ⋯ pill aligns flush with the row's (Scrubber's) end
 static const CGFloat kPillPitch = kMorePillSize + kMorePillGap;   // 38 pt center-to-center between + and ⋯ pills
-static const CGFloat kAddGlyphScale = 0.68;
+static const CGFloat kBareMoreTouch = 44, kBareMoreGlyph = 24, kBareMoreInset = 21, kBareMoreRoom = 45;
 static const CGFloat kRefuseTouch = 44, kRefuseRoom = 48;   // before the add button, with the X in its middle
 static const CGFloat kRefusePlain = 24, kRefuseThin = 23.5;   // as SGRPlainCheck.x draws Spotify's X, and 18 pt wide as Spotify's own
 
@@ -320,16 +320,8 @@ static UIView *actionPillIn(UIView *host, const void *key) {
 
 static void styleAddPill(UIView *add) {
     if (!add || add.bounds.size.width < 1) return;
-    UIView *pill = actionPillIn(add, &kAddPillKey);
-    // Keep Spotify's native Lottie icon sized inside the 28pt pill without altering the button's touch area.
-    // SGRPlainCheck's UIImageView is sized directly in SGRPlainCheck.x so its frame check stays happy.
-    CGAffineTransform scale = CGAffineTransformMakeScale(kAddGlyphScale, kAddGlyphScale);
-    for (UIView *sub in add.subviews) {
-        if (sub == pill || [sub isKindOfClass:UIImageView.class]) continue;
-        if (sub.bounds.size.width >= 20 && !CGAffineTransformEqualToTransform(sub.transform, scale)) {
-            sub.transform = scale;
-        }
-    }
+    actionPillIn(add, &kAddPillKey);
+    if ([add isKindOfClass:UIButton.class]) SGRPlainCheckInPill((UIButton *)add, YES);
 }
 
 // From the passes of both units, whichever comes last: the ⋯ needs Spotify's from the one and the row from the other.
@@ -349,9 +341,10 @@ static void placeMore(void) {
     }
     fade(spotify, header, YES);
     BOOL shown = shownIn(spotify, header);
+    BOOL pills = SGRPlayerSaveUsesPill();
     UIView *add = row.arrangedSubviews.lastObject;
     CGFloat addHalf = add && add.bounds.size.width > 1 ? add.bounds.size.width / 2 : 24;
-    CGFloat room = shown ? MAX(0, kMoreInset + kPillPitch - addHalf) : 0;
+    CGFloat room = shown ? (pills ? MAX(0, kMoreInset + kPillPitch - addHalf) : kBareMoreRoom) : 0;
     NSDirectionalEdgeInsets margins = NSDirectionalEdgeInsetsMake(0, 0, 0, room);
     if (!row.layoutMarginsRelativeArrangement || !NSDirectionalEdgeInsetsEqualToDirectionalEdgeInsets(row.directionalLayoutMargins, margins)) {
         row.insetsLayoutMarginsFromSafeArea = NO;
@@ -361,8 +354,12 @@ static void placeMore(void) {
 
     SGRGlyphButton *more = objc_getAssociatedObject(info, &kRowMoreKey);
     if (!more) {
-        more = [SGRGlyphButton buttonWithSymbol:@"ellipsis" pointSize:kMoreGlyph title:SGL(@"More")];
-        more.glyph.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithPointSize:kMoreGlyph weight:UIImageSymbolWeightBold];
+        if (pills) {
+            more = [SGRGlyphButton buttonWithSymbol:@"ellipsis" pointSize:kMoreGlyph title:SGL(@"More")];
+            more.glyph.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithPointSize:kMoreGlyph weight:UIImageSymbolWeightBold];
+        } else {
+            more = [SGRGlyphButton buttonWithSymbol:@"ellipsis" pointSize:kBareMoreGlyph title:SGL(@"More")];
+        }
         more.accessibilityIdentifier = @"vitrine-player-more";
         more.onTap = ^{ SGRActivate(SGRFindByIdentifier(sg_header, @"Context menu", &kMoreKey)); };
         objc_setAssociatedObject(info, &kRowMoreKey, more, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -373,11 +370,13 @@ static void placeMore(void) {
     CGRect at = [row convertRect:row.bounds toView:info];
     BOOL mirrored = row.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
     [row layoutIfNeeded];
-    styleAddPill(add);
+    if (pills) styleAddPill(add);
     placeRefuse(row, info, mirrored);
-    CGFloat middle = mirrored ? CGRectGetMinX(at) + kMoreInset : CGRectGetMaxX(at) - kMoreInset;
-    more.frame = CGRectMake(middle - kMoreTouchWidth / 2, CGRectGetMidY(at) - kMoreTouchHeight / 2, kMoreTouchWidth, kMoreTouchHeight);
-    actionPillIn(more, &kMorePillKey);
+    CGFloat inset = pills ? kMoreInset : kBareMoreInset;
+    CGFloat touchW = pills ? kMoreTouchWidth : kBareMoreTouch, touchH = pills ? kMoreTouchHeight : kBareMoreTouch;
+    CGFloat middle = mirrored ? CGRectGetMinX(at) + inset : CGRectGetMaxX(at) - inset;
+    more.frame = CGRectMake(middle - touchW / 2, CGRectGetMidY(at) - touchH / 2, touchW, touchH);
+    if (pills) actionPillIn(more, &kMorePillKey);
     sg_watchMenu(more);
     pressFrom(SGRSystemMenuFront(more));
 }

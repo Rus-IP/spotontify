@@ -25,6 +25,7 @@
 #import "Shared/Navigation/Links.h"
 #import "Shared/Player/SGLastTrack.h"
 #import <CommonCrypto/CommonDigest.h>
+#import <UIKit/UIGestureRecognizerSubclass.h>
 #import <objc/message.h>
 #import <substrate.h>
 #import "Home.h"
@@ -544,6 +545,14 @@ static NSAttributedString *nowPlaying(NSString *track) {
 @property (nonatomic, weak) SGRHomeFriendsPopover *popover;
 @end
 
+@interface SGRHomeFriendsDismissTap : UITapGestureRecognizer
+@end
+@implementation SGRHomeFriendsDismissTap
+- (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)other {
+    return ![other isKindOfClass:UIPanGestureRecognizer.class] && ![other isKindOfClass:UISwipeGestureRecognizer.class];
+}
+@end
+
 @interface SGRHomeFriendsPopover : UIView <UIGestureRecognizerDelegate>
 @property (nonatomic, weak) UIView *anchor;   // the capsule's buttons, which the panel hangs under
 @property (nonatomic, strong) SGRHomeFriendsWatch *watch;
@@ -555,12 +564,15 @@ static NSAttributedString *nowPlaying(NSString *track) {
 @property (nonatomic, strong) SGRSkeleton *skeleton;
 @property (nonatomic, copy) NSString *skeletonKey;
 @property (nonatomic, strong) UIControl *drawerRow;
+@property (nonatomic, strong) SGRHomeFriendsDismissTap *outsideTap;
 @property (nonatomic, strong) UIPanGestureRecognizer *outsidePan;
 - (void)showPanel:(BOOL)shown;
 - (void)dismiss;
+- (void)detachOutsideGestures;
 @end
 
 static __weak SGRHomeFriendsPopover *sg_popover;
+static CFTimeInterval sg_popoverClosedAt;
 static __weak UIView *sg_drawerFace;
 
 static void activateDrawerFace(UIView *face) {
@@ -577,13 +589,16 @@ static void activateDrawerFace(UIView *face) {
     if (!(self = [super initWithFrame:frame])) return nil;
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.accessibilityViewIsModal = YES;
-    UITapGestureRecognizer *outside = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tappedOutside:)];
-    outside.cancelsTouchesInView = NO;
-    [self addGestureRecognizer:outside];
+    _outsideTap = [[SGRHomeFriendsDismissTap alloc] initWithTarget:self action:@selector(tappedOutside:)];
+    _outsideTap.cancelsTouchesInView = YES;
+    _outsideTap.delaysTouchesBegan = NO;
+    _outsideTap.delaysTouchesEnded = YES;
+    _outsideTap.delegate = self;
     _outsidePan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(pannedOutside:)];
     _outsidePan.cancelsTouchesInView = NO;
+    _outsidePan.delaysTouchesBegan = NO;
+    _outsidePan.delaysTouchesEnded = NO;
     _outsidePan.delegate = self;
-    [self addGestureRecognizer:_outsidePan];
 
     _panel = [UIView new];
     _panel.layer.cornerRadius = kPanelRadius;
@@ -640,18 +655,44 @@ static void activateDrawerFace(UIView *face) {
     return self;
 }
 
-// Taps inside the panel are the panel's; a tap or swipe anywhere else closes it. Spotify's sheets stand above this
-// view, so touches on one never reach it, and the popover stays under a friend's sheet until that is put away.
+- (void)dealloc {
+    [_outsideTap.view removeGestureRecognizer:_outsideTap];
+    [_outsidePan.view removeGestureRecognizer:_outsidePan];
+}
+
+- (void)detachOutsideGestures {
+    [self.outsideTap.view removeGestureRecognizer:self.outsideTap];
+    [self.outsidePan.view removeGestureRecognizer:self.outsidePan];
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (self.closing) return nil;
+    if (CGRectContainsPoint(self.panel.frame, point)) {
+        return [super hitTest:point withEvent:event];
+    }
+    return nil;
+}
+
+// Taps inside the panel are the panel's; a tap or swipe anywhere else closes it while letting swipes scroll the page underneath.
 - (void)tappedOutside:(UITapGestureRecognizer *)tap {
-    if (CGRectContainsPoint(self.panel.frame, [tap locationInView:self])) return;
+    if (self.closing || CGRectContainsPoint(self.panel.frame, [tap locationInView:self])) return;
     [self dismiss];
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldReceiveTouch:(UITouch *)touch {
-    if (recognizer == self.outsidePan) {
-        return !CGRectContainsPoint(self.panel.frame, [touch locationInView:self]);
+    if (self.closing) return NO;
+    CGPoint loc = [touch locationInView:self];
+    if (CGRectContainsPoint(self.panel.frame, loc)) return NO;
+    if (recognizer == self.outsideTap && self.anchor.window) {
+        CGRect anchorRect = [self.anchor convertRect:self.anchor.bounds toView:self];
+        if (CGRectContainsPoint(anchorRect, loc)) return NO;
     }
     return YES;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    (void)other;
+    return recognizer == self.outsidePan;
 }
 
 - (void)pannedOutside:(UIPanGestureRecognizer *)pan {
@@ -675,6 +716,8 @@ static void activateDrawerFace(UIView *face) {
 - (void)dismiss {
     if (self.closing) return;
     self.closing = YES;
+    sg_popoverClosedAt = CACurrentMediaTime();
+    [self detachOutsideGestures];
     self.watch.popover = nil;
     [self.watch removeFromSuperview];
     if (sg_popover == self) sg_popover = nil;
@@ -923,6 +966,8 @@ static void openPopover(UIView *anchor, UIView *face) {
     popover.watch = watch;
     [anchor addSubview:watch];
     [window addSubview:popover];
+    [window addGestureRecognizer:popover.outsideTap];
+    [window addGestureRecognizer:popover.outsidePan];
     sg_popover = popover;
     // Posted on the main thread only (refreshFriends' completion), so no queue is needed.
     [NSNotificationCenter.defaultCenter addObserver:popover selector:@selector(friendsChanged) name:SGRHomeFriendsChanged object:nil];
@@ -988,6 +1033,7 @@ void SGRHomeFriendsToggleFromView(UIView *anchor) {
         [sg_popover dismiss];
         return;
     }
+    if (CACurrentMediaTime() - sg_popoverClosedAt < 0.2) return;
     if (!sg_friendsOn) {
         if (sg_drawerFace) activateDrawerFace(sg_drawerFace);
         return;

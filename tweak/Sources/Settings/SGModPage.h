@@ -130,6 +130,10 @@ typedef NS_ENUM(NSInteger, SGActionStyle) {
 // One of a few rows picked from on the page itself (an action row each): a checkmark against it while this answers
 // YES, read as the row is drawn, so its action reloads the table.
 @property (nonatomic, copy) BOOL (^checked)(void);
+// A row that has only something to say when tapped (SGExplainRow): the words, in the app language already, shown in a
+// popover (SGShowInfo) under `explanationTitle`, or under the row's title when that is nil.
+@property (nonatomic, copy) NSString *explanationTitle;
+@property (nonatomic, copy) NSString *(^explanation)(void);
 // A page row's "New" capsule right after its title, shown while this answers YES (asked as the row is drawn; a row
 // whose value and chevron leave it no room beside the title shows none). `opened` runs when a tap opens the row's page,
 // not when search builds the page to index it.
@@ -203,6 +207,8 @@ SGModRow *SGEraseRow(NSString *title, NSString *subtitle, void (^action)(void));
 SGModRow *SGWithStyle(SGModRow *row, SGActionStyle style);
 // Red, with a warning symbol: something is wrong and tapping the row says what to do about it.
 SGModRow *SGWarningRow(NSString *title, NSString *subtitle, void (^action)(void));
+// A tap on `row` reads `text` out in a popover, in place of an action of its own.
+SGModRow *SGExplainRow(SGModRow *row, NSString *title, NSString *(^text)(void));
 SGModRow *SGPageRow(NSString *title, UIViewController *(^page)(void));
 // A side-effect-free SGModPage factory that may also be used to read its setting descriptors.
 SGModRow *SGIndexedPageRow(NSString *title, UIViewController *(^page)(void));
@@ -242,5 +248,6 @@ SGModRow *SGWithPartSymbol(SGModRow *row, NSString *symbol);
 SGModRow *SGWithTile(SGModRow *row, NSString *symbol, UIColor *color);
 SGModRow *SGNeedsRestart(SGModRow *row);
 SGModRow *SGAppliesAtOnce(SGModRow *row);
+SGModRow *SGMotionRow(SGModRow *row);   // a switch of SGMotion.h's kind, which applies at once
 
 BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections);

@@ -196,6 +196,14 @@ CGFloat SGRPlayerCoverCornerRadius(void) {
     return SGInt(SGRKeyPlayerCoverShape, 0) == 1 ? 0 : kPlayerCoverCornerRadius;
 }
 
+BOOL SGRPlayerCoverFills(void) {
+    return SGInt(SGRKeyPlayerCoverShape, 0) == 2 && UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone;
+}
+
+BOOL SGRPlayerCoverFillsFor(NSString *uri) {
+    return SGRPlayerCoverFills() && ([uri hasPrefix:@"spotify:track:"] || [uri hasPrefix:@"spotify:local:"]);
+}
+
 CGFloat SGRPlayerCoverRadius(void) {
     return SGRPlayerCoverCornerRadius();
 }
@@ -270,6 +278,7 @@ void SGRPlayerCoverLookChanged(void) {
         if (cover) roundCover(cover, SGRShadowPlateIn(tilt, &kPlateKey));
     }
     scaleEveryCover(YES);
+    SGRPlayerMotionFollowCover();
 }
 
 #pragma mark - hold to play faster
@@ -341,11 +350,13 @@ static char kHoldKey, kBadgeGlassKey;
         label.alpha = on ? 1 : 0;
     };
     if (shown) {
-        if (badge.superview != cover) {
-            badge.center = CGPointMake(CGRectGetMidX(cover.bounds), 30);
+        // Over the covers' list where a clip or a full width cover has taken their place: the list is masked then.
+        UIView *host = SGRPlayerCoverReplaced() ? SGRPlayerCoverList().superview ?: cover : cover;
+        if (badge.superview != host) {
+            badge.center = [host convertPoint:CGPointMake(CGRectGetMidX(cover.bounds), 30) fromView:cover];
             state(NO);
             badge.transform = SGRReduceMotion() ? CGAffineTransformIdentity : CGAffineTransformMakeScale(0.9, 0.9);
-            [cover addSubview:badge];
+            [host addSubview:badge];
         }
         // A fade alone under Reduce Motion, where the Kit's spring would be no animation at all.
         SGRAnimate(SGRReduceMotion() ? SGRMotionFade : SGRMotionPress, ^{

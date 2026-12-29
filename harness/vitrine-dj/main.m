@@ -7,6 +7,7 @@
 #import "talk.h"
 #import "memory.h"
 #import "learn.h"
+#import "replay.h"
 #import "Shared/ListeningStats/SGPlayLog.h"
 #import "Shared/VitrineDJ/SGDJMessages.h"
 #import "Shared/VitrineDJ/SGDJRequest.h"
@@ -14,9 +15,10 @@
 #import "Shared/VitrineDJ/SGDJSeason.h"
 #import "Shared/VitrineDJ/SGDJSets.h"
 #import "Shared/VitrineDJ/SGDJTaste.h"
+#import "Shared/SpotifyMetadata/SGExtendedMetadata.h"
+NSString *SGLyricsRomanised(NSString *text, BOOL japanese) { return nil; }   // SongMatch.m's, for titles in another script
 
 // SongMatch.m's ranking of catalog songs, which nothing here calls, asks for it.
-NSString *SGLyricsLeadArtist(NSString *artist) { return artist; }
 
 static int sFailed;   // with those of queue.m and talk.m
 #define CHECK(ok, ...) do { BOOL ok_ = (ok); if (!ok_) sFailed++; printf("%s  ", ok_ ? "ok  " : "FAIL"); printf(__VA_ARGS__); printf("\n"); } while (0)
@@ -201,6 +203,19 @@ int main(int argc, const char **argv) {
                 SGDJRequest *r = SGDJRead(line);
                 printf("%s\t%s\t%s\t%s\t%s%s%s%s\n", line.UTF8String, (r.words ?: r.title).UTF8String ?: "", r.words ? SGDJMixWords(r.words).UTF8String : "", r.without.UTF8String ?: "", r.like ? "like " : "", r.artist ? "artist " : "", r.change ? "change " : "", r.kind ? [NSString stringWithFormat:@"kind%@", r.kind].UTF8String : "");
             }
+            return 0;
+        }
+        if (argc > 3 && !strcmp(argv[1], "replay")) return DJReplay(@(argv[2]), @(argv[3]));
+        if (argc > 3 && !strcmp(argv[1], "listeners")) return DJListeners(atoi(argv[2]), atoi(argv[3]), argc > 4 ? [@(argv[4]) componentsSeparatedByString:@","] : nil, argc > 5 ? atof(argv[5]) : 0);
+        if (argc > 4 && !strcmp(argv[1], "ways")) {
+            NSMutableArray<NSString *> *ways = [NSMutableArray array];
+            for (int i = 4; i < argc; i++) [ways addObject:@(argv[i])];
+            return DJWays(atoi(argv[2]), atoi(argv[3]), ways);
+        }
+        if (argc > 3 && !strcmp(argv[1], "own")) return DJOwnPlays(atoi(argv[2]), atoi(argv[3]));
+        if (argc > 3 && !strcmp(argv[1], "rooms")) return DJRooms(atoi(argv[2]), atoi(argv[3]));
+        if (argc > 4 && !strcmp(argv[1], "listener")) {   // a history of one who cares about a feature, to try "replay" on
+            DJWriteListener(@(argv[2]), @(argv[3]), atoi(argv[4]));
             return 0;
         }
         if (argc > 2 && !strcmp(argv[1], "heard")) {   // what is made of recorded answers
@@ -661,8 +676,8 @@ int main(int argc, const char **argv) {
         CHECK([SGDJArtistRadio(artists, @"spotify:artist:a", even, first).seed hasSuffix:@":b"] && !SGDJArtistRadio([NSCountedSet setWithArray:@[@"spotify:artist:b", @"spotify:artist:b"]], @"spotify:artist:b", even, first),
               "no artist gets two radios in a row");
         const uint8_t radiohead[] = {0xa3,0xd4,0xa9,0xbe,0x89,0x17,0x44,0x57,0xbd,0xd1,0x1d,0x2e,0xbd,0x9a,0xaf,0x39}, zeros[] = {0x00,0x07,0xad,0x33,0xdd,0x90,0x41,0x69,0x8f,0x57,0x49,0xda,0x79,0xd3,0x10,0xbd};
-        CHECK([SGDJArtistURI([NSData dataWithBytes:radiohead length:16]) isEqualToString:@"spotify:artist:4Z8W4fKeB5YxbusRsdQVPb"] &&
-              [SGDJArtistURI([NSData dataWithBytes:zeros length:16]) isEqualToString:@"spotify:artist:003vvx7Niy0yvhvHt4a68B"] && !SGDJArtistURI([NSData data]), "an artist's address is made from Spotify's id");
+        CHECK([SGMetadataURI(@"artist", [NSData dataWithBytes:radiohead length:16]) isEqualToString:@"spotify:artist:4Z8W4fKeB5YxbusRsdQVPb"] &&
+              [SGMetadataURI(@"artist", [NSData dataWithBytes:zeros length:16]) isEqualToString:@"spotify:artist:003vvx7Niy0yvhvHt4a68B"] && !SGMetadataURI(@"artist", [NSData data]), "an artist's address is made from Spotify's id");
         SGDJSource *known = source(@"known", SGDJKindFamiliar), *radio = SGDJRadio(known, [NSSet setWithArray:songs(@"known", 19)], nil, first);
         CHECK([radio.uri isEqualToString:@"spotify:station:track:known19"] && [radio.first isEqualToString:@"spotify:track:known19"] && radio.kind == SGDJKindRadio,
               "a radio opens with the known song it was made from, one not played lately");

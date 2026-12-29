@@ -13,7 +13,7 @@
 // so later. So the two setters are refused for as long as the field is a capsule.
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
-#import "Redesigned/Kit/SGRBackdropLuma.h"
+#import "Core/SGBackdropLuma.h"
 #import "Diagnostics/Diagnostics.h"
 #import "Navbar.h"
 #import "TabBarColor.h"
@@ -364,8 +364,7 @@ static char kSearchPillGlassKey, kSearchPillDimKey, kSearchPillFilmKey;
         film.layer.cornerCurve = kCACornerCurveCircular;
         film.backgroundColor = SGUseLegacyGlass() ? [UIColor colorWithWhite:1 alpha:0.05] : SGRGlassFilmColor();
     }
-    [self bringSubviewToFront:_icon];
-    [self bringSubviewToFront:_prompt];
+    SGKeepInFront(self, @[_icon, _prompt]);
     CGFloat height = CGRectGetHeight(self.bounds), width = CGRectGetWidth(self.bounds);
     BOOL rtl = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
     _icon.frame = CGRectMake(width < 100 ? (width-20)/2 : rtl ? width-34 : 14, (height - 20)/2, 20, 20);
@@ -395,7 +394,7 @@ static char kSearchPillGlassKey, kSearchPillDimKey, kSearchPillFilmKey;
         self.userInteractionEnabled = NO;
         void (^finish)(void) = ^{
             if (self->_presentationEpoch != epoch) return;
-            SGRStopBehind(self->_glass);
+            SGStopBehind(self->_glass);
             SGRShowGlass(self->_glass, NO);
             self.hidden = YES;
         };
@@ -434,7 +433,7 @@ static char kSearchPillGlassKey, kSearchPillDimKey, kSearchPillFilmKey;
             self->_prompt.alpha = 0;
             [self layoutIfNeeded];
             SGRShowGlass(self->_glass, YES);
-            SGRSeedBehind(self->_glass, SGRLastBottomBright());
+            SGSeedBehind(self->_glass, SGLastBottomBright());
             SGRTintBarGlass(self->_glass);
         }];
     }

@@ -15,6 +15,10 @@ on:
         description: "Build in Clover, shader effects for the player and lyrics (see docs/clover.md)"
         default: false
         type: boolean
+      shader_pack_url:
+        description: "With Clover: direct link to a shader pack of yours (ZIP) to build in (optional)"
+        required: false
+        type: string
       eevee_icons:
         description: "Add EeveeSpotify's app icons (see docs/eevee-icons.md)"
         default: false
@@ -86,6 +90,12 @@ jobs:
       # Third-party actions pinned to a commit: a moved tag cannot run new code next to the publish token.
       - uses: levibostian/action-hide-sensitive-inputs@39cfbde19b3251728d2357dd0648172d1202c1ee # v1
 
+      - name: A shader pack needs Clover
+        if: inputs.shader_pack_url != '' && !inputs.clover
+        run: |
+          echo "::error::You gave a link to a shader pack, but Build in Clover is not ticked. Tick it, or leave the link out."
+          exit 1
+
       - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
         with:
           xcode-version: latest-stable
@@ -144,6 +154,17 @@ jobs:
           path: tweak/Sources/Shared/Flags/SGFlagList.m
           key: flags-${{ hashFiles('ipa/spotify.ipa', 'scripts/extract-flags.py') }}
 
+      # scripts/pipeline.sh checks the pack before it builds. 512 MB is the most a pack can be (docs/clover.md).
+      - name: Download shader pack
+        if: inputs.shader_pack_url != ''
+        env:
+          SHADER_PACK_URL: ${{ inputs.shader_pack_url }}
+        run: |
+          curl -fsSL --max-filesize 536870912 "$SHADER_PACK_URL" -o "$RUNNER_TEMP/shaders.zip" \
+            || { echo "::error::The shader pack could not be downloaded, or it is larger than 512 MB"; exit 1; }
+          [ "$(file --mime-type -b "$RUNNER_TEMP/shaders.zip")" = application/zip ] \
+            || { echo "::error::The shader pack link does not lead to a ZIP. It has to be a direct link to the file."; exit 1; }
+
       # The runner comes with Rust, without its iOS target.
       - name: Add Rust's iOS target
         if: inputs.clover
@@ -185,11 +206,12 @@ jobs:
           BUNDLE_ID: ${{ secrets.VITRINE_BUNDLE_ID }}
           PIXIE: ${{ inputs.pixie && '1' || '0' }}
           CLOVER: ${{ inputs.clover && '1' || '0' }}
+          SHADERS: ${{ inputs.shader_pack_url != '' && format('{0}/shaders.zip', runner.temp) || '' }}
           EEVEE_ICONS: ${{ inputs.eevee_icons && '1' || '0' }}
           SAFARI_LINKS: ${{ inputs.safari_links && '1' || '0' }}
         run: |
           ccache -z
-          make release PIXIE="$PIXIE" CLOVER="$CLOVER" EEVEE_ICONS="$EEVEE_ICONS" SAFARI_LINKS="$SAFARI_LINKS"
+          make release PIXIE="$PIXIE" CLOVER="$CLOVER" SHADERS="$SHADERS" EEVEE_ICONS="$EEVEE_ICONS" SAFARI_LINKS="$SAFARI_LINKS"
           ccache -s
           # Only what this build used or wrote recently goes back into the cache, so it does not grow for ever.
           ccache --evict-older-than 7d

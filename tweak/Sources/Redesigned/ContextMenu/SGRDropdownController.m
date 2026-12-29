@@ -396,13 +396,13 @@ static UIAction *statusAction(NSString *title) {
     return action;
 }
 - (NSArray<UIMenuElement *> *)expanded:(NSArray<UIMenuElement *> *)elements depth:(NSUInteger)depth {
-    if (depth > 16) return @[statusAction(@"Items unavailable")];
+    if (depth > 16) return @[statusAction(SGL(@"Items unavailable"))];
     NSMutableArray<UIMenuElement *> *output = [NSMutableArray array];
     for (UIMenuElement *element in elements) {
         if ([element isKindOfClass:UIDeferredMenuElement.class]) {
             NSArray<UIMenuElement *> *ready = self.results[[NSValue valueWithNonretainedObject:element]];
             if (ready) [output addObjectsFromArray:[self expanded:ready depth:depth + 1]];
-            else [output addObject:statusAction(@"Loading…")];
+            else [output addObject:statusAction(SGL(@"Loading…"))];
         } else if ([element isKindOfClass:UIMenu.class] && isInline((UIMenu *)element)) {
             UIMenu *section = (UIMenu *)element;
             UIMenu *replacement = [section menuByReplacingChildren:[self expanded:section.children depth:depth + 1]];
@@ -417,7 +417,7 @@ static UIAction *statusAction(NSString *title) {
 - (UIMenu *)snapshot {
     NSArray<UIMenuElement *> *elements = [self expanded:self.source.children depth:0];
     if (!elements.count && self.source.children.count)
-        elements = @[statusAction(@"No actions available")];
+        elements = @[statusAction(SGL(@"No actions available"))];
     UIMenu *replacement = [self.source menuByReplacingChildren:elements];
     replacement.preferredElementSize = self.source.preferredElementSize;
     return replacement;
@@ -435,7 +435,7 @@ static UIAction *statusAction(NSString *title) {
                 if (!strongSelf || strongSelf.cancelled) return;
                 // A nested deferred provider may be returned by another provider.
                 // Resolve it in this same session, without resetting the panel.
-                strongSelf.results[key] = ready ?: @[statusAction(@"Unable to load options")];
+                strongSelf.results[key] = ready ?: @[statusAction(SGL(@"Unable to load options"))];
                 if (ready) [strongSelf requestElements:ready depth:depth + 1];
                 if (strongSelf.didChange) strongSelf.didChange([strongSelf snapshot]);
             });
@@ -1553,8 +1553,8 @@ static UILabel *textLabel(NSString *title, UIFont *font, UIColor *color) {
     BOOL checkedAction = [element isKindOfClass:UIAction.class] && ((UIAction *)element).state == UIMenuElementStateOn;
     if (self.liveSourceRows || sortOption) {
         if (!enabled) press.accessibilityTraits |= UIAccessibilityTraitNotEnabled;
-        if (checkedAction) press.accessibilityTraits |= UIAccessibilityTraitSelected;
     }
+    if (checkedAction) press.accessibilityTraits |= UIAccessibilityTraitSelected;
     press.accessibilityLabel = element.title;
     if ([element isKindOfClass:UIAction.class] &&
         [((UIAction *)element).identifier isEqualToString:@"Vitrine.Dropdown.DeferredStatus"])
@@ -3041,6 +3041,7 @@ static UIImage *dropdownRenderAnchor(UIView *view) {
     }
     if (self.usesHostedMorph && self.panels.count == 1 && [element isKindOfClass:UIAction.class] &&
         ([((UIAction *)element).identifier isEqualToString:SGRDropdownSpeedAction] ||
+         [((UIAction *)element).identifier isEqualToString:SGRDropdownKaraokeAction] ||
          [((UIAction *)element).identifier isEqualToString:SGRDropdownLyricsAction])) {
         // These owned actions synchronously request hosted content. Reuse the
         // presentation before its finish callback destroys the original glass.

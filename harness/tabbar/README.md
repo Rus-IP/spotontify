@@ -82,7 +82,8 @@ view (a plain `UIView` here), which the hook on `TouchPassthroughView` handed it
 screen's width when the card is narrowed into the row; the bar stayed minimized. After it, `_UITabButton`,
 and the bar expanded.
 
-`turns` flings the list for real: down from its top to minimize, back up and down again half way through
+`nosong` flings the list down with no song in the player (the bar stays), then with one (it minimizes), and starts
+another song, with none in the player for a moment between them (it stays minimized). `turns` flings the list for real: down from its top to minimize, back up and down again half way through
 that, back up with a finger stopping the list, and four turns 0.15 s apart. `nested` minimizes the bar from
 inside a property animator left paused a third of the way (as a header that follows the scroll keeps one)
 and expands it inside a 3 s animation block. Each check says whether the bar and the card agree (the
@@ -113,7 +114,8 @@ turns, no title cut at any point, every check IN STEP. Under Reduce Motion (`def
 com.apple.Accessibility ReduceMotionEnabled` in the simulator) the bar and the card change in the same frame.
 
 `make check` runs the C checks here on any machine: the scroll's steps (`minimize-check.c`), the rolling circle
-(`roll-geometry-check.c`), the wide card's size (`wide-card-check.c`) and the ink on a color (`ink-check.c`).
+(`roll-geometry-check.c`), the wide card's size (`wide-card-check.c`), the ink on a color (`ink-check.c`) and how
+Apple's tab bar tells the tab bar's question for the Duo from Spotify's others (`caller-text-check.c`).
 
 `jam` plays a Jam: a strip under the class name of Spotify's (a SwiftUI hosting view of
 `Jam_AttachmentsImpl.JamHatElement`, 44 pt) over the card, both in a view painted the album color too,
@@ -135,7 +137,15 @@ bar hidden by a page, the player's open and close over the bars, and a regular w
 `color` tints the glass (`Redesigned/Navbar/TabBarColor.m`): none, red, red minimized and expanded again, yellow, another
 tab picked, none again. Each step asks UIKit's platter for the glass it draws with and says ok or FAILED: the tint is there
 after every pass, the bar is in the appearance that draws its tabs in the ink the color needs (light on yellow), and at the end the glass has only the bar's own dark and the tabs are white. `show=<number>` keeps one color for a picture and
-`white` puts a light page under the bars. `ink-check.c` runs the choice of black or white over every color.
+`white` puts a light page under the bars. `ink-check.c` runs the choice of black or white over every color, and the artists' line over the mini player's darker one.
+
+`marquee` puts a title and artists that are too long into the card, plays and pauses, and says ok or FAILED: both lines leave
+their start together, neither leaves while the song is paused, one on its way goes on to its end, and the shorter one waits for
+the longer. It takes about 45 s. `under` opens the player over the bar while the song plays: neither line leaves until it is gone.
+`endless` does the same with Keep long titles scrolling and Keep moving in Low Power Mode on and off, in about 57 s.
+
+`turns` waits for the two turns a line gets, then checks that a layout pass starts no other, and that a new song and the app
+coming to the front do. It takes 70 s.
 
 `feel` counts the light tap of Vibrations > Controls (`Shared/Haptics/TabHaptics.m`, `Redesigned/Navbar/NavbarTap.m`) for each
 thing that can happen on the bar and says ok or FAILED: one as another tab opens, as Home is tapped down its list and for a

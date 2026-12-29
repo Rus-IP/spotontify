@@ -258,6 +258,8 @@ static NSString *numberText(SGDSPRow *row, double value) {
     NSString *sign = number.doubleValue == 0 ? @"" : value < 0 ? @"−" : range.min < 0 && range.max > 0 ? @"+" : @"";
     // The region's decimal sign, as in the other pages' numbers.
     number = [NSString localizedStringWithFormat:@"%.*f", decimals, fabs(value)];
+    // Seconds are written out in some languages' own letters; the other units are the same symbols in all but Russian's.
+    if ([row.unit isEqualToString:@" s"]) return [NSString stringWithFormat:SGL(@"%@ s"), [sign stringByAppendingString:number]];
     return [NSString stringWithFormat:@"%@%@%@", sign, number, row.unit ?: @""];
 }
 
@@ -660,7 +662,7 @@ static NSInteger headRows(SGDSPEffect *e) { return e.key ? 1 : 0; }
                 if ((NSInteger)i == index) item.state = UIMenuElementStateOn;
                 [items addObject:item];
             }];
-            SGEndWithMenu(cell, SGMenuButton(SGL(row.title), SGL(name), items), SGL(name));
+            SGEndWithMenu(cell, SGMenuButton(SGL(row.title), SGL(name), NO, items), SGL(name));
             return cell;
         }
         case SGDSPRowPage:
@@ -783,7 +785,7 @@ static NSInteger headRows(SGDSPEffect *e) { return e.key ? 1 : 0; }
 }
 
 - (void)confirmReset {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Reset all effects?")
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Reset All Effects?")
         message:SGL(@"Every effect goes off, and every value, curve and file choice back to its default. The Effects switch and your imported files stay.")
         preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Reset") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {

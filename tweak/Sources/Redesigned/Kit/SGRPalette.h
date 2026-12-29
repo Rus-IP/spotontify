@@ -71,10 +71,14 @@ UIColor *SGRBrightTint(UIColor *color);
 
 // The track that is playing, which Spotify writes in the accent, takes the page's own color instead: every label
 // under `row` in the accent is set to `field` made bright (SGRBrightTint). A gray field leaves the accent. Either is
-// lightened as far as 4.5:1 on `field` takes. Spotify
+// lightened as far as 4.5:1 on `field` takes. With a white accent nothing is tinted, as every title has its color. Spotify
 // sets the color again whenever the row's state changes, so nothing is kept to put back. The play indicator beside
 // the title is drawn in the same color through a color matrix on its layer, kept until the field changes.
 void SGRTintPlayingRow(UIView *row, UIColor *field);
+// The same for a song's row whose title and play indicator the caller has at hand: only the two are ever in the accent
+// (every song's row in the recorded trees of 9.1.90 and 9.2.10), so the rest of the row is not walked. The whole row
+// while one of them is nil.
+void SGRTintPlayingSong(UIView *row, UIView *title, UIView *indicator, UIColor *field);
 
 // Every label under `view` in the gray Spotify writes on black (#B3B3B3, 3.9:1 on a page's field) set to
 // SGRPageSecondary, which can be read on it.

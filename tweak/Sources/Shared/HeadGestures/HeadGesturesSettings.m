@@ -24,7 +24,7 @@ static void say(NSString *title, NSString *message) {
 
 static BOOL headTracking(void) {
     if (SGHeadGesturesAvailable()) return YES;
-    say(SGL(@"No head tracking"), SGL(@"This iPhone cannot read the motion of headphones."));
+    say(SGL(@"No Head Tracking"), SGL(@"This iPhone cannot read the motion of headphones."));
     return NO;
 }
 
@@ -39,7 +39,7 @@ static BOOL anythingLearned(void) {
 
 // Both learned sizes back to the defaults, asked first; `done` runs once they are.
 static void forget(void (^done)(void)) {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Forget your nod and shake?")
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Forget Your Nod and Shake?")
         message:SGL(@"Both go back to the default sizes. You can teach them again.") preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Forget") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         SGSetInt(SGKeyHeadNod, 0);
@@ -109,7 +109,7 @@ UIViewController *SGHeadGesturesSettingsPage(void) {
     for (SGModRow *row in @[nodAction, shakeAction, chime, teach, sensitivity, tryRow, forgetRow]) row.waitsOn = SGKeyHeadGestures;
 
     SGModPage *shown = [[SGModPage alloc] initWithTitle:@"AirPods gestures" intro:nil sections:@[
-        SGSection(nil, @[SGWithSymbol(toggle, @"airpods.pro")]),
+        SGSection(nil, @[SGWithSymbol(toggle, @"airpodspro")]),
         SGNotedSection(@"Gestures", @[nodAction, shakeAction, chime],
             @"Needs AirPods Pro, AirPods Max, AirPods 3 or later, or some Beats. iOS asks once for Motion & Fitness access."),
         SGNotedSection(@"Fit to you", @[teach, sensitivity, tryRow, forgetRow],

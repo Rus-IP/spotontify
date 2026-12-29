@@ -66,7 +66,7 @@ static NSString *const kFooter = @"Listening Activity unlocks Spotify's native S
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
     } else if (indexPath.row == 1) {
         BOOL parentOn = SGFlag(SGKeyListeningActivity, NO);
-        SGFillCell(cell, @"Home avatar ring", @"Pulse ring on Home when a friend is listening", nil, @"circle.dotted.circle");
+        SGFillCell(cell, @"Home avatar ring", @"Pulse ring on Home when a friend is listening", nil, @"circle.dashed");
         UISwitch *toggle = [UISwitch new];
         toggle.onTintColor = SGGreen();
         toggle.on = SGFlag(SGKeyListeningActivityHomeRing, YES);

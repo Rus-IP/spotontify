@@ -1,4 +1,5 @@
 #import "Core/SGCore.h"
+#import "Settings/SGMotion.h"
 #import "SGRField.h"
 #import "SGRFlow.h"
 #import "SGRFluid.h"
@@ -632,6 +633,7 @@ static BOOL ancestorFading(UIView *page, UIView *host) {
                                       SGRCoveringWindowDidChangeNotification]) {
         [center addObserver:self selector:@selector(updateMotionSoon) name:name object:nil];
     }
+    [center addObserver:self selector:@selector(frameRateChanged) name:SGMotionChangedNotification object:nil];
     SGRObservePlayerTransition(self, ^(id owner) { [owner updateMotion]; }, ^(id owner) { [owner updateMotion]; });
 }
 
@@ -653,6 +655,12 @@ static BOOL ancestorFading(UIView *page, UIView *host) {
 // The power state is reported off the main thread.
 - (void)updateMotionSoon {
     dispatch_async(dispatch_get_main_queue(), ^{ [self updateMotion]; });
+}
+
+// The discs go on from where they are at the new rate (SGRKeyFlowSmooth).
+- (void)frameRateChanged {
+    _flow.moving = NO;
+    [self updateMotion];
 }
 
 - (void)updateMotion {

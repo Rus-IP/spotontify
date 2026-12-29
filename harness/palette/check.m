@@ -4,10 +4,12 @@
 #import "Redesigned/Kit/SGRPalette.h"
 #import "Redesigned/Kit/SGRTokens.h"
 
-// SGRTokens.m's accent comes from SGRAccent.x, which this does not compile: green picked since the launch, red before it.
+// SGRTokens.m's accent comes from SGRAccent.x, which this does not compile: green picked since the launch, red before it,
+// or white before it.
+static BOOL sWhiteAccent;
 UIColor *SGRAccentColor(void) { return UIColor.greenColor; }
 BOOL SGRAccentSwap(CGFloat *r, CGFloat *g, CGFloat *b) {
-    *r = 1; *g = 0; *b = 0;
+    *r = 1; *g = *b = sWhiteAccent;
     return YES;
 }
 
@@ -58,9 +60,28 @@ static int checkPlayingRow(void) {
     SGRTintPlayingRow(row, UIColor.blackColor);
     [title.textColor getRed:&r green:&g blue:&b alpha:&a];
     BOOL exact = r > 0.99 && g < 0.01 && b < 0.01;
+    // Handed its title and its indicator, the row is tinted the same; without an indicator the title is still found.
+    UIView *dots = [UIView new];
+    dots.accessibilityIdentifier = @"Components.UI.PlayIndicator";
+    for (NSInteger i = 0; i < 2; i++) {
+        SGRTintPlayingSong(row, title, i ? nil : dots, blue);
+        [title.textColor getRed:&r green:&g blue:&b alpha:&a];
+        tinted = tinted && b > r + 0.05;
+        SGRTintPlayingSong(row, i ? nil : title, dots, UIColor.blackColor);
+        [title.textColor getRed:&r green:&g blue:&b alpha:&a];
+        exact = exact && r > 0.99 && g < 0.01 && b < 0.01;
+    }
+    // A white accent is the color of every title, the ones that do not play too.
+    UILabel *other = [UILabel new];
+    other.textColor = UIColor.whiteColor;
+    sWhiteAccent = YES;
+    SGRTintPlayingSong(row, other, dots, blue);
+    sWhiteAccent = NO;
+    BOOL white = [other.textColor isEqual:UIColor.whiteColor];
+    printf("white accent: a title %s\n", white ? "stays white" : "takes the field's color");
     printf("playing row: %s, then %s, %s, %s on black\n", tinted ? "the field's color" : "not tinted", back ? "the launch's accent" : "another color",
            readable ? "readable" : "too dark", exact ? "as it was" : "changed");
-    return !tinted + !back + !readable + !exact;
+    return !tinted + !back + !readable + !exact + !white;
 }
 
 // A page's color on covers of every hue and of no hue: never black, never too light for the text under a title, and the

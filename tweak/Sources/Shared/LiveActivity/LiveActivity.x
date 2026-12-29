@@ -37,6 +37,7 @@ API_AVAILABLE(ios(17.0))
 + (NSDate *)startedAtFor:(NSString *)id;
 @property (class, nonatomic, readonly) NSString *lifeDescription;
 + (void)watchStates;
+@property (class, nonatomic, readonly) BOOL mayBeLeft;
 @property (class, nonatomic, readonly) BOOL canStart;
 + (BOOL)showWithView:(NSInteger)view paused:(BOOL)paused line:(NSString *)line nextLine:(NSString *)nextLine
               titles:(NSArray<NSString *> *)titles artists:(NSArray<NSString *> *)artists uris:(NSArray<NSString *> *)uris
@@ -296,6 +297,25 @@ static NSString *uriOf(SPTPlayerTrack *track) {
     return [uri isKindOfClass:NSString.class] ? uri : nil;
 }
 
+// What a card asks for a track by: its URI, and after a space its UID when the same song comes before it in `uris`. A URI
+// alone is the first of them, as on a card drawn by a version before this.
+static NSString *cardURI(SPTPlayerTrack *track, NSArray<NSString *> *uris) {
+    NSString *uri = uriOf(track);
+    return [uris containsObject:uri] ? [NSString stringWithFormat:@"%@ %@", uri, track.UID] : uri;
+}
+
+// The track a card asks for. A UID that is no longer up next leaves its URI.
+static SPTPlayerTrack *trackAskedFor(NSString *asked, NSArray<SPTPlayerTrack *> *tracks) {
+    NSArray<NSString *> *parts = [asked componentsSeparatedByString:@" "];
+    SPTPlayerTrack *first = nil;
+    for (SPTPlayerTrack *track in tracks) {
+        if (![uriOf(track) isEqualToString:parts[0]]) continue;
+        if (parts.count < 2 || [track.UID isEqualToString:parts[1]]) return track;
+        if (!first) first = track;
+    }
+    return first;
+}
+
 // The state's first `limit` tracks up next, skipping what is not a track or has no title or URI. The queue can
 // hold hundreds, and the cards show three.
 static NSArray<SPTPlayerTrack *> *upNext(SPTPlayerState *state, NSUInteger limit) {
@@ -308,6 +328,17 @@ static NSArray<SPTPlayerTrack *> *upNext(SPTPlayerState *state, NSUInteger limit
         if (tracks.count == limit) break;
     }
     return tracks;
+}
+
+// The lyrics' player, or the mod's own while nothing reads the lyrics (the %ctor of Shared/Lyrics/KaraokeSource.x).
+static id<SPTPlayer> songPlayer(void) {
+    return SGKaraokePlayer() ?: SGPlayer();
+}
+
+// SGKaraokePositionMs of that player, -1 without a state.
+static NSInteger songMs(void) {
+    SPTPlayerState *state = songPlayer().state;
+    return state ? (NSInteger)((state.isPaused ? state.positionAsOfTimestamp : state.position) * 1000) : -1;
 }
 
 // 0 off, 1 the playlist or album, 2 the track.
@@ -767,7 +798,7 @@ static NSString *queueMark(SPTPlayerState *state) {
 static BOOL awaitingCover(void) {
     static NSString *track;
     static CFAbsoluteTime since;
-    NSString *playing = artKey([(id<SPTPlayer>)SGKaraokePlayer() state]);
+    NSString *playing = artKey(songPlayer().state);
     if (playing == sg_artTrack || [playing isEqualToString:sg_artTrack]) return NO;
     if (!(playing == track || [playing isEqualToString:track])) {
         track = playing;
@@ -793,7 +824,7 @@ static void arm(NSInteger changeMs) API_AVAILABLE(ios(17.0)) {
     NSTimeInterval line = changeMs > 0 ? (changeMs + 1) / 1000.0 / speed : -1;
     BOOL exact = line > 0 && line < wait;
     if (exact) wait = line;
-    sg_armedMs = SGKaraokePositionMs();
+    sg_armedMs = songMs();
     sg_armedSpeed = speed;
     sg_armedAt = CFAbsoluteTimeGetCurrent();
     sg_armedQueue = queueMark(state);
@@ -823,7 +854,7 @@ static void endWhenEmpty(void) API_AVAILABLE(ios(17.0)) {
 // Answers the song ms until the lyrics' line can next change, -1 for none.
 static NSInteger update(void) API_AVAILABLE(ios(17.0)) {
     NSInteger changeMs = -1;
-    id<SPTPlayer> player = SGKaraokePlayer();
+    id<SPTPlayer> player = songPlayer();
     SPTPlayerState *state = SGPlayerVoiceShown(player.state);
     SPTPlayerTrack *track = state.track;
     BOOL paused = !state || state.isPaused;
@@ -868,7 +899,7 @@ static NSInteger update(void) API_AVAILABLE(ios(17.0)) {
     BOOL progressBar = SGEnabled(SGKeyLiveActivityProgressBar);
     // The bar runs by itself from where the track started; paused, it holds at the share played.
     double duration = [state respondsToSelector:@selector(duration)] ? state.duration : 0;
-    NSInteger position = SGKaraokePositionMs();
+    NSInteger position = songMs();
     NSDate *trackStart = nil, *trackEnd = nil;
     NSNumber *pausedAt = nil;
     static NSDate *sentStart;
@@ -892,7 +923,7 @@ static NSInteger update(void) API_AVAILABLE(ios(17.0)) {
         for (SPTPlayerTrack *upcoming in upNext(state, limit)) {
             [titles addObject:upcoming.trackTitle];
             [artists addObject:upcoming.artistName ?: @""];
-            [uris addObject:uriOf(upcoming)];
+            [uris addObject:cardURI(upcoming, uris)];
         }
     }
 
@@ -1018,16 +1049,13 @@ NSString *SGLiveActivityAccentHex(NSInteger colors, NSString *cover) {
     return [NSString stringWithFormat:@"%06lX", (long)rgb];
 }
 
-// A tap on a track up next: skips ahead to it, found again by its URI in case the queue moved since
-// the card was drawn. NO while nothing is up next, as at a launch in the background.
+// A tap on a track up next: skips ahead to it, found again in case the queue moved since the card
+// was drawn (trackAskedFor). NO while nothing is up next, as at a launch in the background.
 static BOOL playQueued(NSString *uri) {
-    id<SPTPlayer> player = SGKaraokePlayer();
-    SPTPlayerTrack *target = nil;
+    id<SPTPlayer> player = songPlayer();
     NSArray<SPTPlayerTrack *> *tracks = upNext(player.state, NSUIntegerMax);
     if (!tracks.count) return NO;
-    for (SPTPlayerTrack *track in tracks) {
-        if ([uriOf(track) isEqualToString:uri]) { target = track; break; }
-    }
+    SPTPlayerTrack *target = trackAskedFor(uri, tracks);
     if (!target || ![player respondsToSelector:@selector(skipToNextTrackWithOptions:track:)]) {
         SGLog(@"live activity: cannot play %@ (in the queue: %@, player %@)", uri, target ? @"yes" : @"no", player ? NSStringFromClass([player class]) : @"nil");
         return YES;
@@ -1047,7 +1075,7 @@ static void refused(NSString *action) {
 
 // A tap in the control menu, one of SGLiveActivityActionIntent's actions.
 static void runAction(NSString *action) {
-    id<SPTPlayer> player = SGKaraokePlayer();
+    id<SPTPlayer> player = songPlayer();
     SPTPlayerState *state = player.state ?: SGPlayerState();
     NSArray<NSString *> *parts = [action componentsSeparatedByString:@":"];
     NSString *name = parts.firstObject, *value = parts.count > 1 ? parts[1] : @"";
@@ -1132,7 +1160,7 @@ static void runAction(NSString *action) {
         else if ([value isEqualToString:@"chapter"]) {
             NSString *trackURI = SGURIString(state.track.URI);
             BOOL isEpisode = [trackURI hasPrefix:@"spotify:episode:"];
-            if (SGPodcastChapterAt(state, SGKaraokePositionMs()) || (isEpisode && !SGPodcastChaptersForURI(trackURI) && !SGPodcastChaptersFailedForURI(trackURI))) {
+            if (SGPodcastChapterAt(state, songMs()) || (isEpisode && !SGPodcastChaptersForURI(trackURI) && !SGPodcastChaptersFailedForURI(trackURI))) {
                 SGSetSleepTimer(SGSleepTimerEndOfChapter, 0);
             } else {
                 SGSetSleepTimer(SGSleepTimerEndOfTrack, 0);
@@ -1149,7 +1177,7 @@ static void runAction(NSString *action) {
 
 // What a shortcut set the sleep timer to, for Siri to say.
 static NSString *sleepTimerText(void) {
-    SPTPlayerState *state = [(id<SPTPlayer>)SGKaraokePlayer() state] ?: SGPlayerState();
+    SPTPlayerState *state = songPlayer().state ?: SGPlayerState();
     BOOL isEpisode = [SGURIString(state.track.URI) hasPrefix:@"spotify:episode:"];
     BOOL isPodcast = isEpisode || [SGURIString(state.contextURI) hasPrefix:@"spotify:show:"];
     switch (SGSleepTimerCurrentMode()) {
@@ -1168,7 +1196,7 @@ static NSString *sleepTimerText(void) {
 // with "said" or "failed"; left unanswered while the player has no track, which a launch in the background
 // takes a moment to load, and the intent asks again.
 static void runShortcut(NSString *action, NSMutableDictionary *reply) API_AVAILABLE(ios(17.0)) {
-    id<SPTPlayer> player = SGKaraokePlayer();
+    id<SPTPlayer> player = songPlayer();
     NSString *title = player.state.track.trackTitle;
     if ([action hasPrefix:@"dj:"]) {
         SGVitrineDJShortcut([action substringFromIndex:3], reply);
@@ -1336,7 +1364,7 @@ static void setLiveActivityEnabled(BOOL on, BOOL allowPausedStart) API_AVAILABLE
         [center addObserverForName:@"SGLiveActivityAction" object:nil queue:nil usingBlock:^(NSNotification *note) {
             NSMutableDictionary *reply = replyIn(note);
             NSString *action = note.object;
-            if (!reply || (![action hasPrefix:@"tab:"] && ![(id<SPTPlayer>)SGKaraokePlayer() state].track)) return;
+            if (!reply || (![action hasPrefix:@"tab:"] && !songPlayer().state.track)) return;
             runAction(action);
             tick();
             reply[@"said"] = @"";
@@ -1452,7 +1480,7 @@ void SGSetLiveActivityEnabled(BOOL on) {
         // CarPlay or the lock screen) keeps it, since no new one can start there, and the first tick updates it.
         // Off, it is ended only if one shows, so nothing is queued for the many who never turned it on.
         dispatch_async(dispatch_get_main_queue(), ^{
-            if ((!on && SGLiveActivityBridge.isShowing) || (on && UIApplication.sharedApplication.applicationState != UIApplicationStateBackground))
+            if ((!on && SGLiveActivityBridge.mayBeLeft && SGLiveActivityBridge.isShowing) || (on && UIApplication.sharedApplication.applicationState != UIApplicationStateBackground))
                 [SGLiveActivityBridge end];
             readLastLife();
             if (on) setLiveActivityEnabled(YES, NO);

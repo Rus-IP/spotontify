@@ -1,5 +1,6 @@
 #import <CoreText/SFNTLayoutTypes.h>
 #import "SGModPage.h"
+#import "SGMotion.h"
 #import "SGPageStyle.h"
 #import "SGPictureCell.h"
 #import "SGGlowSwitch.h"
@@ -108,6 +109,13 @@ SGModRow *SGWarningRow(NSString *title, NSString *subtitle, void (^action)(void)
     SGModRow *row = SGActionRow(title, subtitle, action);
     row.color = SGRed();
     row.symbol = @"exclamationmark.triangle.fill";
+    return row;
+}
+
+SGModRow *SGExplainRow(SGModRow *row, NSString *title, NSString *(^text)(void)) {
+    row.explanationTitle = title;
+    row.explanation = text;
+    if (!row.action) row.action = ^{};   // what makes it look and read as a row to tap
     return row;
 }
 
@@ -304,6 +312,11 @@ SGModRow *SGAppliesAtOnce(SGModRow *row) {
     return row;
 }
 
+SGModRow *SGMotionRow(SGModRow *row) {
+    row.changed = ^(BOOL on) { [NSNotificationCenter.defaultCenter postNotificationName:SGMotionChangedNotification object:nil]; };
+    return SGAppliesAtOnce(row);
+}
+
 // What a page row carrying a value shows on the right: the value, then the chevron, the same
 // distance apart as Spotify's own rows keep them.
 // A value never takes more than this much of the row, so a long one ends in "…" and leaves the title its room.
@@ -332,6 +345,20 @@ static UIView *endOf(UITableViewCell *cell) {
 // A row whose value stands before a chevron: a page, or an editor.
 static BOOL opensWithValue(SGModRow *row) {
     return row.value && !row.menu && (row.page || (row.action && row.actionStyle == SGActionStyleEdit));
+}
+
+static char kUnderKey;   // on a cell, whether it was laid out with its value under the title
+
+static BOOL hasInfo(SGModRow *row) {
+    return row.info || row.looks || row.help;
+}
+
+// Whether the row's value stands under its title and not at its end: at the accessibility sizes, and where it is too
+// wide for the end, which cut it and squeezed the title beside it. A switch's row has no value at its end.
+static BOOL valueGoesUnder(SGModRow *row) {
+    if (!row.value) return NO;
+    if (SGAccessibilityTextSize()) return YES;
+    return !row.key && SGValueTooWide(shownValue(row), hasInfo(row));
 }
 
 static UIColor *titleColor(SGModRow *row) {
@@ -741,11 +768,11 @@ static UIImage *colorDotImage(UIColor *fill, CGFloat side) {
 - (void)segmentChanged {
     NSInteger index = _segmentedControl.selectedSegmentIndex;
     if (_row.setSegmentIndex) _row.setSegmentIndex(index);
-    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+    [[UISelectionFeedbackGenerator new] selectionChanged];
 }
 
 - (void)colorTapped {
-    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+    [[UISelectionFeedbackGenerator new] selectionChanged];
     if (_row.colorAction) {
         _row.colorAction();
     } else if (_row.action) {
@@ -840,6 +867,7 @@ static void markRestartRows(NSArray<SGModSection *> *sections, BOOL page) {
 @implementation SGModPage {
     SGModRow *_picking;   // the picture row a card was tapped on, while the rows that follow come in
     NSArray<SGModSection *> *_sections;
+    BOOL _opened;
     NSArray<NSArray<SGModRow *> *> *_shown;   // each section's rows that show now (SGModRow.visible)
     UIView *_intro;
     UIView *_footer;
@@ -1170,14 +1198,14 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
     if (path) [self nudgeAt:path];
 }
 
-// The switch leans 6pt toward on and settles back, with a light tap, so the eye and the finger find what to
+// The switch leans 6pt toward on and settles back, with a warning tap, so the eye and the finger find what to
 // turn on first. Each nudge starts from wherever the last one has the switch, so taps in a row never jump it.
 // With Reduce Motion nothing moves: the switch's row lights up for a moment instead.
 - (void)nudgeAt:(NSIndexPath *)path {
     UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:path];
     UIView *toggle = controlsIn(cell).lastObject;
     if (!toggle) return;
-    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+    [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeWarning];
     UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, toggle);
     if (UIAccessibilityIsReduceMotionEnabled()) {
         UIColor *card = cell.backgroundColor;
@@ -1355,6 +1383,9 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
     // Reloaded whether or not anything ticks: a choice row is showing whatever was picked on the
     // page it opened, which is gone by the time this one comes back, and may bring rows or take them.
     _shown = [self rowsToShow];
+    // Not on the way back from a page of its own.
+    if (!_opened) for (NSArray<SGModRow *> *rows in _shown) for (SGModRow *row in rows) if (row.glows) [SGGlowRing turnOnce];
+    _opened = YES;
     [self.tableView reloadData];
     // The row the page left through stays lit under the slide back and fades with it.
     if (left && left.section < self.tableView.numberOfSections && left.row < [self.tableView numberOfRowsInSection:left.section]) {
@@ -1431,7 +1462,12 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
             continue;
         }
         SGModRow *row = [self rowAt:[self.tableView indexPathForCell:cell]];
-        if (SGAccessibilityTextSize() && row.value && !row.number
+        NSNumber *laid = objc_getAssociatedObject(cell, &kUnderKey);
+        if (laid && row.value && !row.number && laid.boolValue != valueGoesUnder(row)) {
+            [self.tableView reloadRowsAtIndexPaths:@[[self.tableView indexPathForCell:cell]] withRowAnimation:UITableViewRowAnimationNone];
+            continue;
+        }
+        if (row.value && !row.number && valueGoesUnder(row)
             && [cell.contentConfiguration isKindOfClass:UIListContentConfiguration.class]) {
             UIListContentConfiguration *content = (UIListContentConfiguration *)cell.contentConfiguration;
             NSString *value = stackedValue(row);
@@ -1464,7 +1500,7 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
 
 // What a row ends in, behind its ⓘ when it has one, as bright as the row is.
 - (void)setEnd:(UIView *)end of:(UITableViewCell *)cell row:(SGModRow *)row {
-    cell.accessoryView = row.info || row.looks || row.help ? [self infoButtonBeside:end] : end;
+    cell.accessoryView = hasInfo(row) ? [self infoButtonBeside:end] : end;
     SGSetEndAlpha(cell, cell.contentView.alpha);
     [cell setNeedsLayout];
 }
@@ -1567,7 +1603,9 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
     // That label stands in for the row's own text, its value among it.
     cell.accessibilityValue = isNew && row.value ? shownValue(row) : nil;
     UIListContentConfiguration *content = (UIListContentConfiguration *)cell.contentConfiguration;
-    if (SGAccessibilityTextSize() && row.value) content.secondaryText = stackedValue(row);
+    BOOL under = valueGoesUnder(row);
+    objc_setAssociatedObject(cell, &kUnderKey, @(under), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (under) content.secondaryText = stackedValue(row);
     if (row.color) content.secondaryTextProperties.color = row.color;
     BOOL tile = row.symbol && !row.color && self.tiles;
     if (tile) content.image = row.tint ? SGTileImageTinted(row.symbol, row.tint) : SGTileImage(row.symbol);
@@ -1609,7 +1647,7 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
         [self setEnd:toggle of:cell row:row];
         cell.selectionStyle = locked ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
     } else if (row.page) {
-        [self setEnd:row.value && !SGAccessibilityTextSize() ? SGValueAndChevron(shownValue(row)) : SGChevronView() of:cell row:row];
+        [self setEnd:row.value && !valueGoesUnder(row) ? SGValueAndChevron(shownValue(row)) : SGChevronView() of:cell row:row];
         NSAttributedString *marked = isNew ? titleWithCapsule(row, table, tile, cell.accessoryView) : nil;
         if (marked) {
             content.attributedText = marked;
@@ -1619,10 +1657,10 @@ BOOL SGModRowIsWaiting(SGModRow *row, NSArray<SGModSection *> *sections) {
     } else if (row.menu) {
         [self setEnd:[self menuButtonFor:row] of:cell row:row];
     } else if (row.action && row.actionStyle == SGActionStyleEdit) {
-        [self setEnd:row.value && !SGAccessibilityTextSize() ? SGValueAndChevron(shownValue(row)) : SGChevronView() of:cell row:row];
+        [self setEnd:row.value && !valueGoesUnder(row) ? SGValueAndChevron(shownValue(row)) : SGChevronView() of:cell row:row];
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     } else if (row.value) {
-        [self setEnd:SGAccessibilityTextSize() ? nil : valueView(row) of:cell row:row];
+        [self setEnd:valueGoesUnder(row) ? nil : valueView(row) of:cell row:row];
         cell.selectionStyle = row.action ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
     } else if (row.action) {
         if (row.actionStyle == SGActionStyleLeave) [self setEnd:SGOutsideArrow() of:cell row:row];
@@ -1699,9 +1737,18 @@ static void showBusy(UITableViewCell *cell, BOOL busy, NSNumber *fraction) {
         [table deselectRowAtIndexPath:path animated:NO];
         return;
     }
+    UITableViewCell *cell = [table cellForRowAtIndexPath:path];
+    UIView *end = SGEndWithoutInfo(cell.accessoryView) ?: cell;   // what a popover points at
     if (flagRowLocked(row)) {
         [table deselectRowAtIndexPath:path animated:YES];
-        [self explainLock];
+        // A locked row will not move, and nothing on it says why.
+        SGShowInfo(SGL(@"Overridden by another setting"),
+                   SGL(@"Another switch is forcing this flag, so the row shows what it forces instead of taking a value of its own."), end);
+        return;
+    }
+    if (row.explanation) {
+        [table deselectRowAtIndexPath:path animated:YES];
+        SGShowInfo(SGL(row.explanationTitle ?: row.title), row.explanation(), end);
         return;
     }
     if (row.opened) row.opened();
@@ -1734,7 +1781,7 @@ static void showBusy(UITableViewCell *cell, BOOL busy, NSNumber *fraction) {
         item.state = [name isEqualToString:current] ? UIMenuElementStateOn : UIMenuElementStateOff;
         [items addObject:item];
     }];
-    return SGMenuButton(SGL(row.title), SGL(current), items);
+    return SGMenuButton(SGL(row.title), SGL(current), hasInfo(row), items);
 }
 
 // The ⓘ to the left of the switch (or of a choice's name and chevron), the gray of a subtitle. Its touch target
@@ -1759,10 +1806,7 @@ static void showBusy(UITableViewCell *cell, BOOL busy, NSNumber *fraction) {
         [self showLooksOf:row from:button];
         return;
     }
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(row.title) message:SGL(row.info) preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:SGL(@"OK") style:UIAlertActionStyleCancel handler:nil]];
-    SGPresentDark(alert);
-    [self presentViewController:alert animated:YES completion:nil];
+    SGShowInfo(SGL(row.title), SGL(row.info), button);
 }
 
 // A pick closes the popover and flips the row's own switch, so it is stored, counted and followed as a flip by hand is.
@@ -1865,19 +1909,8 @@ static const NSTimeInterval kGlassSwitchSettle = 0.95;
     if (on && row.warning) [self warn:row];
 }
 
-// A locked row will not move, and nothing on it says why.
-- (void)explainLock {
-    UIAlertController *alert = [UIAlertController
-        alertControllerWithTitle:SGL(@"Overridden by another setting")
-                         message:SGL(@"Another switch is forcing this flag, so the row shows what it forces instead of taking a value of its own.")
-                  preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:SGL(@"OK") style:UIAlertActionStyleCancel handler:nil]];
-    SGPresentDark(alert);
-    [self presentViewController:alert animated:YES completion:nil];
-}
-
 - (void)warn:(SGModRow *)row {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:SGL(@"%@ is unstable"), SGL(row.title)]
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:SGL(@"%@ Is Unstable"), SGL(row.title)]
                                                                   message:SGL(row.warning)
                                                            preferredStyle:UIAlertControllerStyleAlert];
     if (SGRepoURL) [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Open GitHub") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {

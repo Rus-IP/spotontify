@@ -276,7 +276,7 @@ static UIColor *seedColorForPlaylistURI(NSString *uri) {
         @"ios-feature-freetierplaylist.pin_curation_actions": @NO,
     });
     if (!SGRedesignedUI()) return;
-    NSString *list = NSClassFromString(@"_TtC35ListUXPlatform_FreeTierPlaylistImpl25FTPPlaylistCollectionView")
+    NSString *list = SGFindClass(@"_TtC35ListUXPlatform_FreeTierPlaylistImpl25FTPPlaylistCollectionView")
         ? @"_TtC35ListUXPlatform_FreeTierPlaylistImpl25FTPPlaylistCollectionView"
         : @"_TtC35ListUXPlatform_FreeTierPlaylistImpl32FTPTouchCancellingCollectionView";
     %init(SGRPlaylistList = NSClassFromString(list));

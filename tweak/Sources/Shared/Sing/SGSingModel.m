@@ -47,9 +47,9 @@ static const int kCombined[] = {SGSingModelFull, SGSingModelStems};
 
 // Indexed by SGSingModelKind. The full model's names are the ones it had before there was a choice.
 static const SGModelFiles kModels[] = {
-    {@"separator-ane.mlmodelc", @"download-ane", @"spotifyglass.sing.downloadPaused", kFullFiles, kFileCount},
-    {@"separator-light.mlmodelc", @"download-light", @"spotifyglass.sing.light.downloadPaused", kLightFiles, kFileCount},
-    {@"separator-stems.mlmodelc", @"download-stems", @"spotifyglass.sing.stems.downloadPaused", kStemsFiles, kFileCount},
+    {@"separator-ane.mlmodelc", @"download-ane", @"spotifyglass.sing.downloadPaused", kFullFiles, .count = kFileCount},
+    {@"separator-light.mlmodelc", @"download-light", @"spotifyglass.sing.light.downloadPaused", kLightFiles, .count = kFileCount},
+    {@"separator-stems.mlmodelc", @"download-stems", @"spotifyglass.sing.stems.downloadPaused", kStemsFiles, .count = kFileCount},
     {.folder = @"separator-ane.mlmodelc with separator-stems.mlmodelc", .partCount = 2, .parts = kCombined},
 };
 // The old model's, checked by size only: it was checked as it came in.
@@ -123,9 +123,9 @@ NSArray<NSURL *> *SGSingModelURLs(void) {
 }
 
 NSString *SGSingModelIdentity(NSArray<NSURL *> *urls) {
-    static NSArray<NSURL *> *last;
-    static NSString *identity;
-    if (!urls || [urls isEqual:last]) return urls ? identity : nil;
+    // Combined asks for its own and for its voice model's by turns.
+    static NSMutableDictionary<NSArray<NSURL *> *, NSString *> *known;
+    if (!urls || known[urls]) return urls ? known[urls] : nil;
     NSMutableArray<NSString *> *names = [NSMutableArray array];
     for (NSURL *url in urls) {
         NSString *name = nil;
@@ -143,8 +143,8 @@ NSString *SGSingModelIdentity(NSArray<NSURL *> *urls) {
         }
         [names addObject:name];
     }
-    last = urls;
-    return identity = [names componentsJoinedByString:@"+"];
+    if (!known) known = [NSMutableDictionary dictionary];
+    return known[urls] = [names componentsJoinedByString:@"+"];
 }
 
 NSURL *SGSingModelURL(void) { return SGSingModelURLs().firstObject; }

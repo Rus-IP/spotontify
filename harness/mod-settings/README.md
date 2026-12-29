@@ -39,6 +39,9 @@ when a result was opened in between:
 
     xcrun simctl launch --console-pty <udid> com.vitrine.modsettingsharness redesign search type=player tap=0.0 back close scroll=500 ticks
 
+`rainbow` checks the colors round Redesigned UI's switch: one turn as the page opens and one as it is switched on, each ending
+where it began, none for a reload or for off. It ends 13 s later. `endless` checks Keep the rainbow turning and Keep moving in Low Power Mode, on and off, in 7 s.
+
 `gated` pushes a page of `SGModPage` itself: a switch over ten rows, then a section with a heading and a note
 whose twelve rows show only while the switch is on, then a row that `later` lets come by itself. `layout` logs
 the scroll offset and each section's rows, heading and note heights; `top` scrolls back up.
@@ -56,8 +59,8 @@ each of its subviews as Spotify can, and lays it out again. It logs how many Mod
 both. With main's ModSettings.x before the fix it read 0 and 0 for the drawer and 1 then 0 for the settings list.
 
 `needs` pushes the Lock screen page's artwork section as iOS 18 to 25 get it (the real
-`AnimatedArtworkSettings.m`'s `SGLockScreenArtworkNeedsRow`), and `tap=<section>.<row>` selects a row and logs the
-alert it brings up: "Full-screen artwork", "Needs iOS 26", and an alert naming the iOS version.
+`AnimatedArtworkSettings.m`'s `SGLockScreenArtworkNeedsRow`), and `tap=<section>.<row>` selects a row and logs an
+alert it brings up. This row's note, "Needs iOS 26" with the iOS version, is a popover: look at it on the screen.
 
 `styles` pushes the same section as iOS 26 gets it, with Full-screen artwork on Lyrics, so the Lyrics style cards show.
 It logs how long the page took to lay out, without the cards, which fill in as they are drawn.

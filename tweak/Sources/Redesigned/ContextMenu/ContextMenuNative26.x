@@ -87,9 +87,9 @@ static __weak UIViewController *sg_pageSheet;
 // without case) and that row's item number, the accessibility identifier of its Encore ListRow on 9.1.78. The
 // number is matched first, so a sheet in another language still finds them; the title is the fallback.
 static NSArray<NSArray<NSString *> *> *quickItems(void) {
-    return @[@[@"Share", @"square.and.arrow.up", @"share", @"9"],
-             @[@"Add to Playlist", @"text.badge.plus", @"add to playlist", @"19"],
-             @[@"Add to Queue", @"text.line.last.and.arrowtriangle.forward", @"add to queue", @"11"]];
+    return @[@[SGL(@"Share"), @"square.and.arrow.up", @"share", @"9"],
+             @[SGL(@"Add to Playlist"), @"text.badge.plus", @"add to playlist", @"19"],
+             @[SGL(@"Add to Queue"), @"text.line.last.and.arrowtriangle.forward", @"add to queue", @"11"]];
 }
 
 // Spotify's switch for lyrics in the player, kept with the quick items: its row's name here, and its item numbers, one for
@@ -554,6 +554,8 @@ static void openAnchorMenu(SGR26MenuAnchor *anchor, BOOL (^up)(void)) {
     BOOL _waiting;
     // The quick row as the menu shows it, to know whether the rows changed it.
     NSString *_quickShown;
+    // The same for Go to Album and Go to Artist: the numbers of those shown.
+    NSString *_goShown;
     BOOL _switchShown;   // the lyrics switch is among the menu's items
     NSTimer *_poll;
     CFTimeInterval _openedAt, _askedAt;
@@ -795,11 +797,13 @@ static void openAnchorMenu(SGR26MenuAnchor *anchor, BOOL (^up)(void)) {
     NSMutableArray<UIMenuElement *> *children = [NSMutableArray array];
     UIMenu *quick = [self quickRow];
     if (quick) [children addObject:quick];
+    UIMenu *go = [self goGroup];
+    if (go) [children addObject:go];
     NSArray<UIMenuElement *> *ours = [self ownItems];
     if (ours.count) [children addObject:[UIMenu menuWithTitle:@"" image:nil identifier:kOwnMenu options:UIMenuOptionsDisplayInline children:ours]];
     // More opens Spotify's rows as a submenu over the menu: as a section of the menu itself they made a long menu that
     // scrolled badly.
-    UIMenu *more = [UIMenu menuWithTitle:@"More" image:[UIImage systemImageNamed:@"ellipsis.circle"] identifier:kMoreMenu options:0 children:@[[self deferredRows]]];
+    UIMenu *more = [UIMenu menuWithTitle:SGL(@"More") image:[UIImage systemImageNamed:@"ellipsis.circle"] identifier:kMoreMenu options:0 children:@[[self deferredRows]]];
     [children addObject:inlineGroup(@[more])];
     return [UIMenu menuWithTitle:@"" image:nil identifier:kTopMenu options:0 children:children];
 }
@@ -1192,7 +1196,7 @@ static BOOL spotifyTimerRuns(void) {
 // The page's rows as a menu of their own from the ⋯, under the page's heading, with a way back to the menu.
 - (void)showPageMenu {
     __weak SGR26MenuSession *weakSelf = self;
-    UIAction *back = [UIAction actionWithTitle:@"Back" image:[UIImage systemImageNamed:@"chevron.backward"] identifier:nil handler:^(UIAction *picked) {
+    UIAction *back = [UIAction actionWithTitle:SGL(@"Back") image:[UIImage systemImageNamed:@"chevron.backward"] identifier:nil handler:^(UIAction *picked) {
         weakSelf.pick = ^{ [weakSelf backFromPage]; };
     }];
     UIMenu *menu = [UIMenu menuWithTitle:_pageTitle ?: _pageRow.title image:nil identifier:pageMenuIdentifier(_pageRow.title) options:0
@@ -1380,7 +1384,7 @@ static BOOL spotifyTimerRuns(void) {
 
 // Shown when Spotify's sheet never came, so More is not left loading.
 - (NSArray<UIMenuElement *> *)unavailable {
-    UIAction *none = [UIAction actionWithTitle:@"Spotify's options did not load" image:nil identifier:nil handler:^(UIAction *action) {}];
+    UIAction *none = [UIAction actionWithTitle:SGL(@"Spotify's options did not load") image:nil identifier:nil handler:^(UIAction *action) {}];
     none.attributes = UIMenuElementAttributesDisabled;
     return @[none];
 }
@@ -1436,6 +1440,8 @@ static void rememberPage(NSString *kind) {
             NSString *title = [row isKindOfClass:NSDictionary.class] ? row[@"title"] : nil;
             if (![title isKindOfClass:NSString.class] || [self hidesPinnedSortRow:title identifier:row[@"identifier"]]) continue;
             NSString *identifier = [row[@"identifier"] isKindOfClass:NSString.class] ? row[@"identifier"] : nil;
+            // Rows stored before the menu itself had them.
+            if (self.items && SGRMenuIsGoRow(identifier) && ![row[@"enabled"] isEqual:@NO]) continue;
             UIImage *image = SGRContextMenuStoredGlyph(title, row);
             UIAction *action = [UIAction actionWithTitle:title image:image identifier:nil handler:^(UIAction *picked) {
                 weakSelf.pick = ^{ [weakSelf fireTitle:title identifier:identifier]; };
@@ -1519,6 +1525,8 @@ static void rememberPage(NSString *kind) {
         weakSelf.pick = ^{ [weakSelf fire:row]; };
     }];
     action.subtitle = row.subtitle;
+    // The mod's own rows alone: a row of Spotify's counts as checked for any glyph at its end.
+    if (row.control && row.checked) action.state = UIMenuElementStateOn;
     if (!row.enabled) action.attributes = UIMenuElementAttributesDisabled;
     return action;
 }
@@ -1557,6 +1565,23 @@ static void rememberPage(NSString *kind) {
     return row;
 }
 
+// Go to Album and Go to Artist, those Spotify's sheet has: once its rows are in, by them; before, by the last sheet of this
+// kind, or by the kind.
+- (UIMenu *)goGroup {
+    NSArray<NSString *> *seen = sg_quickSeen[self.kind ?: @""];
+    NSMutableString *shown = [NSMutableString string];
+    __weak SGR26MenuSession *weakSelf = self;
+    UIMenu *group = SGRMenuGoGroup(^BOOL(NSString *number) {
+        BOOL has = self->_groups ? [self rowForQuick:number] != nil : seen ? [seen containsObject:number] : SGRMenuKindGoes(self.kind);
+        if (has) [shown appendFormat:@"%@; ", number];
+        return has;
+    }, ^(NSString *number) {
+        weakSelf.pick = ^{ [weakSelf fireQuick:number]; };
+    });
+    _goShown = shown;
+    return group;
+}
+
 // The mod's items for the player, the lyrics switch among them only while Spotify's sheet has its row: by the rows once
 // they are in, by the last sheet of this kind before.
 - (NSArray<UIMenuElement *> *)ownItems {
@@ -1583,23 +1608,30 @@ static void rememberPage(NSString *kind) {
     return items;
 }
 
-// The rows came in while the menu is up: the quick row is put right if they changed it.
+// The group `identifier` of a menu's groups put right: replaced, taken out (nil), or put in at `place`.
+static void putGroup(NSMutableArray<UIMenuElement *> *children, NSString *identifier, UIMenu *group, NSUInteger place) {
+    NSUInteger at = [children indexOfObjectPassingTest:^BOOL(UIMenuElement *child, NSUInteger index, BOOL *stop) {
+        return [child isKindOfClass:UIMenu.class] && [((UIMenu *)child).identifier isEqualToString:identifier];
+    }];
+    if (at != NSNotFound && group) children[at] = group;
+    else if (at != NSNotFound) [children removeObjectAtIndex:at];
+    else if (group) [children insertObject:group atIndex:place];
+}
+
+// The rows came in while the menu is up: the quick row, and Go to Album and Go to Artist, are put right if they changed them.
 - (void)refreshQuickRow {
     if (!self.items || !self.displayed || self.ended) return;
-    NSString *before = _quickShown;
-    UIMenu *quick = [self quickRow];
-    if ([before isEqualToString:_quickShown]) return;
-    SGLog(@"system menu: the quick row is now %@(was %@)", _quickShown.length ? _quickShown : @"empty ", before.length ? before : @"empty");
+    NSString *before = _quickShown, *goBefore = _goShown;
+    UIMenu *quick = [self quickRow], *go = [self goGroup];
+    BOOL quickChanged = ![before isEqualToString:_quickShown], goChanged = ![goBefore isEqualToString:_goShown];
+    if (!quickChanged && !goChanged) return;
+    if (quickChanged) SGLog(@"system menu: the quick row is now %@(was %@)", _quickShown.length ? _quickShown : @"empty ", before.length ? before : @"empty");
     [self.anchor.contextMenuInteraction updateVisibleMenuWithBlock:^UIMenu *(UIMenu *visible) {
         // Only the top level, never a submenu that happens to be showing.
         if (![visible.identifier isEqualToString:kTopMenu]) return visible;
         NSMutableArray<UIMenuElement *> *children = [visible.children mutableCopy];
-        NSUInteger at = [children indexOfObjectPassingTest:^BOOL(UIMenuElement *child, NSUInteger index, BOOL *stop) {
-            return [child isKindOfClass:UIMenu.class] && [((UIMenu *)child).identifier isEqualToString:kQuickMenu];
-        }];
-        if (at != NSNotFound && quick) children[at] = quick;
-        else if (at != NSNotFound) [children removeObjectAtIndex:at];
-        else if (quick) [children insertObject:quick atIndex:0];
+        if (quickChanged) putGroup(children, kQuickMenu, quick, 0);
+        if (goChanged) putGroup(children, SGRMenuGoIdentifier, go, quick ? 1 : 0);
         return [visible menuByReplacingChildren:children];
     }];
 }
@@ -1746,6 +1778,7 @@ static void rememberPage(NSString *kind) {
         row.title = control.accessibilityLabel;
         row.image = SGRContextMenuGlyph(control, row.title);
         row.enabled = YES;
+        row.checked = control.selected;
         [rows addObject:row];
     }
     return rows;
@@ -1785,6 +1818,11 @@ static void rememberPage(NSString *kind) {
                 if (!([row.identifier isEqualToString:item[3]] || [title isEqualToString:item[2]]) || [found containsObject:item[2]]) continue;
                 row.quick = item[2];
                 [found addObject:item[2]];
+            }
+            // One that Spotify grays out leads nowhere, and stays under More as Spotify has it.
+            if (self.items && row.enabled && SGRMenuIsGoRow(row.identifier) && ![found containsObject:row.identifier]) {
+                row.quick = row.identifier;
+                [found addObject:row.identifier];
             }
             // Out of More only where the mod's item stands for it.
             if (self.items && SGRPlayerLyricLineOn() && ([row.identifier isEqualToString:kLyricsOffNumber] || [row.identifier isEqualToString:kLyricsOnNumber])) {
@@ -2028,7 +2066,7 @@ static SGR26MenuFront *frontOver(UIView *button) {
     // The words are read on every pass: a row's cell is used again for another song.
     if (button.accessibilityLabel.length) front.accessibilityLabel = button.accessibilityLabel;
     if (button.isAccessibilityElement) button.isAccessibilityElement = NO;
-    if (!front.accessibilityLabel.length) front.accessibilityLabel = @"More";
+    if (!front.accessibilityLabel.length) front.accessibilityLabel = SGL(@"More");
     if (front.superview != button) [button addSubview:front];
     else if (button.subviews.lastObject != front) [button bringSubviewToFront:front];
     if (!CGRectEqualToRect(front.frame, button.bounds)) front.frame = button.bounds;
@@ -2210,13 +2248,15 @@ static void rowKinds(UIView *button, SGR26MenuSession *session) {
     session.kind = identity.length ? [@"row." stringByAppendingString:identity] : session.fallbackKind;
 }
 
-// The card a row sits in, which its light fills: Search draws one behind its first result (Search/SearchTopCard.x), and a
-// podcast's About tab has the episode's row filled by Encore's own background layer. Nil for a row straight on the page.
+// The card a row sits in, which its light fills: a podcast's About tab has the episode's row filled by Encore's own
+// background layer. Also the mark of a row that takes no light (SGRUnlitRowIdentifier, Search's first result). Nil for a
+// row straight on the page.
 static UIView *cardBehind(UIView *row) {
     for (UIView *view = row; view.superview; view = view.superview) {
         if ([view isKindOfClass:UICollectionViewCell.class] || [view isKindOfClass:UITableViewCell.class]) return nil;
         for (UIView *behind in view.superview.subviews) {
             if (behind == view) break;
+            if ([behind.accessibilityIdentifier isEqualToString:SGRUnlitRowIdentifier]) return behind;
             if (behind.backgroundColor && behind.layer.cornerRadius > 0 && behind.bounds.size.height >= row.bounds.size.height) return behind;
         }
     }
@@ -2247,6 +2287,7 @@ static void lightRow(UIView *button, BOOL lit) {
     if (light || !row) return;
     CAShapeLayer *fill = cardFillOf(row);
     UIView *card = fill ? row : cardBehind(row), *under = card ?: row;
+    if ([card.accessibilityIdentifier isEqualToString:SGRUnlitRowIdentifier]) return;
     light = [[UIView alloc] initWithFrame:card ? card.bounds : CGRectInset(row.bounds, kLitInset, 0)];
     light.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     light.userInteractionEnabled = NO;

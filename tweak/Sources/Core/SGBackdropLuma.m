@@ -1,19 +1,20 @@
 #import <objc/runtime.h>
 #import "Core/SGCore.h"
-#import "SGRBackdropLuma.h"
+#import "Core/SGGlass.h"
+#import "SGBackdropLuma.h"
 
 // -[_UILumaTrackingBackdropView] (UIKitCore, iOS 27.2). It starts paused, and calls its delegate with 1 for a light
 // background and 2 for a dark one as the mean luminance leaves the two boundaries.
-typedef struct { double minimum, maximum; } SGRLumaBounds;
-@interface NSObject (SGRLumaTracker)
-- (instancetype)initWithTransitionBoundaries:(SGRLumaBounds)bounds delegate:(id)delegate frame:(CGRect)frame;
+typedef struct { double minimum, maximum; } SGLumaBounds;
+@interface NSObject (SGLumaTracker)
+- (instancetype)initWithTransitionBoundaries:(SGLumaBounds)bounds delegate:(id)delegate frame:(CGRect)frame;
 - (void)setPaused:(BOOL)paused;
 - (void)unpauseAfterSeedingWithLumaLevel:(NSUInteger)level;
 @end
 
 static const NSUInteger kLight = 1, kDark = 2;
 // Of the mean over one tracker's area. Wider hysteresis keeps bright covers from chattering across gutters.
-static const SGRLumaBounds kBounds = {0.05, 0.10};
+static const SGLumaBounds kBounds = {0.05, 0.10};
 // Asymmetric debounce: light turns on quickly so text stays legible, dark waits past black card gutters.
 static const NSTimeInterval kBrightDebounce = 0.05, kDarkDebounce = 0.30;
 // Text takes light from this far around it, as glass blurs what is behind. A tracker tells a mean, in which one cover under
@@ -34,7 +35,7 @@ static BOOL canDriveBottomBright(UIView *target) {
     return target && !target.hidden && target.alpha >= 0.01 && target.bounds.size.width >= kBottomCoordMinWidth && isInBottomQuarter(target);
 }
 
-@interface SGRLumaWatch : UIView
+@interface SGLumaWatch : UIView
 @property (nonatomic, weak) UIView *target;
 @property (nonatomic) CGRect part;   // in the target's coordinates, null for all of it
 @property (nonatomic, copy) void (^changed)(UIView *view);
@@ -45,7 +46,7 @@ static BOOL canDriveBottomBright(UIView *target) {
 - (void)applySyncedBright:(BOOL)bright;
 @end
 
-@implementation SGRLumaWatch {
+@implementation SGLumaWatch {
     NSMutableArray<UIView *> *_trackers;
     NSHashTable<UIView *> *_lit;   // the trackers that have something bright behind them
     NSArray<NSLayoutConstraint *> *_edges;
@@ -64,7 +65,7 @@ static BOOL canDriveBottomBright(UIView *target) {
     _trackers = [NSMutableArray array];
     _lit = [NSHashTable weakObjectsHashTable];
     _observers = [NSMutableArray array];
-    __weak SGRLumaWatch *weakSelf = self;
+    __weak SGLumaWatch *weakSelf = self;
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     for (NSNotificationName name in @[UIApplicationWillEnterForegroundNotification, UIApplicationDidBecomeActiveNotification]) {
         id token = [center addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
@@ -181,7 +182,7 @@ static BOOL canDriveBottomBright(UIView *target) {
     if (_changed) _changed(target);
     if (drivesBottom && sg_bottomWatches) {
         UIWindow *window = target.window;
-        for (SGRLumaWatch *other in sg_bottomWatches.allObjects) {
+        for (SGLumaWatch *other in sg_bottomWatches.allObjects) {
             if (other == self || other.frozen || other.target.window != window) continue;
             // Sync collapsed/narrow bottom-row siblings with the wide bar's committed brightness.
             if (other.target && other.target.bounds.size.width < kBottomCoordMinWidth && isInBottomQuarter(other.target)) {
@@ -213,9 +214,9 @@ static BOOL canDriveBottomBright(UIView *target) {
     _hasPending = YES;
     _pendingBright = rawBright;
     NSTimeInterval delay = rawBright ? kBrightDebounce : kDarkDebounce;
-    __weak SGRLumaWatch *weakSelf = self;
+    __weak SGLumaWatch *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        SGRLumaWatch *strong = weakSelf;
+        SGLumaWatch *strong = weakSelf;
         if (!strong || strong->_pendingEpoch != epoch) return;
         [strong commitBright:rawBright];
     });
@@ -260,20 +261,20 @@ static BOOL trackerAvailable(void) {
 
 static char kWatchKey;
 
-static SGRLumaWatch *watchOf(UIView *view) {
-    SGRLumaWatch *watch = objc_getAssociatedObject(view, &kWatchKey);
+static SGLumaWatch *watchOf(UIView *view) {
+    SGLumaWatch *watch = objc_getAssociatedObject(view, &kWatchKey);
     if (!watch) {
-        watch = [SGRLumaWatch new];
+        watch = [SGLumaWatch new];
         watch.target = view;
         objc_setAssociatedObject(view, &kWatchKey, watch, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     return watch;
 }
 
-BOOL SGRBrightBehind(UIView *view, void (^changed)(UIView *view)) {
+BOOL SGBrightBehind(UIView *view, void (^changed)(UIView *view)) {
     if (!trackerAvailable()) return YES;
     BOOL isNew = (objc_getAssociatedObject(view, &kWatchKey) == nil);
-    SGRLumaWatch *watch = watchOf(view);
+    SGLumaWatch *watch = watchOf(view);
     watch.changed = changed;
     if (view.window && isInBottomQuarter(view)) {
         if (!sg_bottomWatches) sg_bottomWatches = [NSHashTable weakObjectsHashTable];
@@ -289,7 +290,7 @@ BOOL SGRBrightBehind(UIView *view, void (^changed)(UIView *view)) {
     if (watch.superview != host) {
         // The watch of a pane that UIKit has replaced here would go on measuring for nobody.
         for (UIView *old in host.subviews) {
-            if ([old isKindOfClass:SGRLumaWatch.class] && ![((SGRLumaWatch *)old).target isDescendantOfView:host]) [old removeFromSuperview];
+            if ([old isKindOfClass:SGLumaWatch.class] && ![((SGLumaWatch *)old).target isDescendantOfView:host]) [old removeFromSuperview];
         }
         [host insertSubview:watch belowSubview:under];
     }
@@ -301,38 +302,64 @@ BOOL SGRBrightBehind(UIView *view, void (^changed)(UIView *view)) {
     return watch.bright;
 }
 
-void SGRMeasureBehind(UIView *view, CGRect part) {
+void SGMeasureBehind(UIView *view, CGRect part) {
     if (!trackerAvailable()) return;
-    SGRLumaWatch *watch = watchOf(view);
+    SGLumaWatch *watch = watchOf(view);
     if (CGRectEqualToRect(watch.part, part)) return;
     watch.part = part;
     if (watch.superview) [watch place];
     [watch setNeedsLayout];
 }
 
-void SGRStopBehind(UIView *view) {
-    SGRLumaWatch *watch = objc_getAssociatedObject(view, &kWatchKey);
+void SGStopBehind(UIView *view) {
+    SGLumaWatch *watch = objc_getAssociatedObject(view, &kWatchKey);
     // A report on its way would ask for the brightness again, and put the watch back.
     [watch cancelPending];
     watch.changed = nil;
     [watch removeFromSuperview];
 }
 
-void SGRSeedBehind(UIView *view, BOOL bright) {
+void SGSeedBehind(UIView *view, BOOL bright) {
     if (!trackerAvailable() || !view) return;
-    SGRLumaWatch *watch = watchOf(view);
+    SGLumaWatch *watch = watchOf(view);
     [watch seedBright:bright];
 }
 
-BOOL SGRLastBottomBright(void) {
+BOOL SGLastBottomBright(void) {
     return sg_lastBottomBright;
 }
 
-void SGRFreezeBehind(UIView *view, BOOL frozen) {
+void SGFreezeBehind(UIView *view, BOOL frozen) {
     if (!view) return;
-    SGRLumaWatch *watch = objc_getAssociatedObject(view, &kWatchKey);
+    SGLumaWatch *watch = objc_getAssociatedObject(view, &kWatchKey);
     if (!watch) return;
     watch.frozen = frozen;
     if (frozen) [watch cancelPending];
     else [watch resumeAndReevaluate];
+}
+
+UIColor *SGGlassDimmedTint(void) {
+    UIVisualEffect *effect = SGGlassEffect();
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if (![effect isKindOfClass:UIBlurEffect.class]) [(UIColor *)[effect valueForKey:@"tintColor"] getRed:&r green:&g blue:&b alpha:&a];
+    CGFloat under = a * (1 - SGGlassBrightDim), alpha = SGGlassBrightDim + under;
+    return [UIColor colorWithRed:r * under / alpha green:g * under / alpha blue:b * under / alpha alpha:alpha];
+}
+
+void SGKeepGlassReadable(UIView *surface, UIVisualEffectView *glass) {
+    SGKeepGlassReadableThen(surface, glass, nil);
+}
+
+void SGKeepGlassReadableThen(UIView *surface, UIVisualEffectView *glass, void (^turned)(UIView *surface, BOOL dimmed)) {
+    static char kDimmedKey;
+    if (SGBelowiOS26() || !surface || !glass.effect) return;
+    __weak UIVisualEffectView *weakGlass = glass;
+    BOOL bright = SGBrightBehind(surface, ^(UIView *view) { SGKeepGlassReadableThen(view, weakGlass, turned); });
+    NSNumber *was = objc_getAssociatedObject(glass, &kDimmedKey);
+    if (was ? was.boolValue == bright : !bright) return;
+    objc_setAssociatedObject(glass, &kDimmedKey, @(bright), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UIVisualEffect *effect = SGGlassEffect();
+    if (bright) [effect setValue:SGGlassDimmedTint() forKey:@"tintColor"];
+    [UIView animateWithDuration:glass.window ? 0.25 : 0 animations:^{ glass.effect = effect; }];
+    if (turned) turned(surface, bright);
 }

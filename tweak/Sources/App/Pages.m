@@ -5,6 +5,7 @@
 #import "Shared/LyricsTranslation/LyricsTranslation.h"
 #import "Redesigned/Player/Player.h"
 #import "Settings/SGModPage.h"
+#import "Settings/SGMotion.h"
 #import "Settings/SGPageStyle.h"
 #import "Pages.h"
 #import "RedesignHelp.h"
@@ -95,7 +96,7 @@ static SGModRow *untestedRow(void) {
             return;
         }
         SGSetEnabled(SGKeyRedesignUntested, NO);   // the page reloads to off; the warning's button turns it on
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Turn on the redesign?")
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Turn On the Redesign?")
             message:[NSString stringWithFormat:SGL(@"%@\n\nSpotify restarts to turn it on."), SGRedesignUntestedWarning()]
             preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
@@ -119,7 +120,25 @@ SGModRow *SGRedesignedUIRow(void) {
     return SGNeedsRestart(SGWithTile(redesign, @"sparkles", SGColorRGB(SGLookTile)));
 }
 
-// The stored look's own rows, then the Font card, the app icon and the AI badges, which work under either look on any iOS.
+// The motion that speed changes took away, for those who want it back. Native draws the scrolling label only on Karaoke's
+// card, where a paused song never stopped it, and has no download ring.
+static SGModSection *motionSection(void) {
+    BOOL redesigned = SGRedesignedUIStored();
+    SGModRow *titles = SGOptionRow(@"Keep long titles scrolling", redesigned ? @"Over and over, even while a song is paused. Uses more battery"
+                                                                            : @"On the Karaoke card, over and over. Uses more battery", SGKeyMotionTitles);
+    titles.info = redesigned ? @"When this is off, a title that does not fit scrolls twice and then rests. It stands still while the song is paused."
+                             : @"When this is off, a title that does not fit scrolls twice and then rests.";
+    titles.searchTerms = @[@"Marquee", @"Song title", @"Artist name", @"Scrolling text", @"Mini player", @"Battery"];
+    SGModRow *rainbow = SGOptionRow(@"Keep the rainbow turning", @"Around the Redesigned UI switch. Uses more battery while it shows", SGKeyMotionRainbow);
+    rainbow.searchTerms = @[@"Redesigned UI", @"Glow", @"Animation", @"Colors", @"Battery"];
+    SGModRow *lowPower = SGOptionRow(@"Keep moving in Low Power Mode", redesigned ? @"Long titles, the rainbow and waiting downloads. Uses more battery"
+                                                                                 : @"Long titles and the rainbow. Uses more battery", SGKeyMotionLowPower);
+    lowPower.info = @"They move as they do without Low Power Mode. Animated covers and moving backgrounds still stand still.";
+    lowPower.searchTerms = @[@"Battery saver", @"Low Power", @"Animation", @"Download", @"Long titles"];
+    return SGNotedSection(@"Motion", @[SGMotionRow(titles), SGMotionRow(rainbow), SGMotionRow(lowPower)], @"Reduce Motion stops all of these.");
+}
+
+// The stored look's own rows, then the Font card, the app icon, the AI badges and Motion, which work under either look on any iOS.
 // Redesigned UI itself leads Mod Settings' main page.
 UIViewController *SGAppearancePage(void) {
     NSMutableArray<SGModSection *> *sections = [@[
@@ -131,6 +150,7 @@ UIViewController *SGAppearancePage(void) {
     SGModRow *icon = SGAppIconRow();
     if (icon) [sections addObject:SGSection(nil, @[icon])];
     [sections addObject:SGSection(nil, @[SGRWithLooks(SGAIBadgesRow(), SGRMiniatureArtists, SGRMiniatureAIBadge)])];
+    [sections addObject:motionSection()];
     return [[SGModPage alloc] initWithTitle:@"Appearance" intro:SGRestartNote sections:sections footer:nil];
 }
 
@@ -164,7 +184,7 @@ static UIViewController *lyricsPage(void) {
             timing,
             SGNotedSection(@"Translation", [[[@[SGLyricsTranslationLanguageRow(), SGTranslateEverySongRow()] arrayByAddingObjectsFromArray:SGOnDeviceTranslatorRows()]
                                           arrayByAddingObjectsFromArray:SGAITranslatorRows()] arrayByAddingObject:SGSavedTranslationsRow()],
-                @"A translator needs your own key, set in Vitrine settings under API keys."),
+                @"Translate on iPhone and Apple Intelligence need no key. Every other translator uses your own, set in Vitrine settings under API keys."),
             SGSection(nil, @[SGLyricsMeaningsRow()]),
         ]];
     } else {
@@ -239,7 +259,7 @@ UIViewController *SGPlayerSettingsPage(void) {
     // Spotify's own, under either look: a tap on the cover opens it full screen, where it turns a little with the phone.
     SGModRow *tilt = SGAppliesAtOnce(SGFormerly(SGShownRow(@"Tap the cover for full screen", @"Not while Double tap the player is on", SGKeyHideFullScreenCover), @"Full screen cover"));
     SGModRow *files = SGNeedsRestart(SGOptionRow(@"Lossless files", @"Your own FLACs in place of Spotify's stream", SGKeyLossless));
-    files.info = @"Put FLAC or ALAC files in Files › Spotify › Lossless. A file plays when its title and length match the song "
+    files.info = @"A file plays when its title and length match the song "
        @"and its sound matches what Spotify plays, from about 4 s after the song starts or you seek. Spotify still "
        @"streams its own copy, at its lowest quality while the next song has a file. Karaoke, Stage once it changes "
        @"the song, and speeds other than 1x keep Spotify's sound.";

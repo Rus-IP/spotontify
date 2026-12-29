@@ -21,12 +21,7 @@ static SGModRow *legacyGlassRow(void) {
         return SGWithSymbol(SGNeedsRestart(row), @"cube.transparent");
     }
     NSString *reason = [NSString stringWithFormat:SGL(@"This phone (iOS %@) doesn't have the private APIs it leans on, so glass panes stay a plain blur."), UIDevice.currentDevice.systemVersion];
-    SGModRow *row = SGStatActionRow(@"Liquid Glass", nil, ^NSString *{ return @"Unavailable"; }, ^{
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Liquid Glass") message:reason preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:SGL(@"OK") style:UIAlertActionStyleCancel handler:nil]];
-        SGPresentDark(alert);
-        [SGTopController() presentViewController:alert animated:YES completion:nil];
-    });
+    SGModRow *row = SGExplainRow(SGStatActionRow(@"Liquid Glass", nil, ^NSString *{ return @"Unavailable"; }, nil), nil, ^NSString *{ return reason; });
     return SGWithStyle(SGWithSymbol(SGFormerly(row, @"Legacy Liquid Glass"), @"cube.transparent"), SGActionStylePlain);
 }
 
@@ -55,13 +50,31 @@ static SGModRow *coverRow(void) {
     return row;
 }
 
+// An imported file can hold any number.
+SGRSaveLook SGRSaveLookPicked(void) {
+    NSInteger look = SGInt(SGRKeySaveLook, SGRSaveLookCircle);
+    return look == SGRSaveLookPlain || look == SGRSaveLookStar ? look : SGRSaveLookCircle;
+}
+
+static SGModRow *saveRow(void) {
+    SGModRow *row = SGPictureRow(@"Save button", @[@"Circle", @"No circle", @"Star"], ^NSInteger { return SGRSaveLookPicked(); },
+                                 ^(NSInteger index) { SGSetInt(SGRKeySaveLook, index); }, ^UIImage *(NSInteger index, CGSize size) {
+        SGRMiniature looks[] = {SGRMiniatureCircledTick, SGRMiniaturePlainTick, SGRMiniatureStarTick};
+        return SGRMiniatureImage(looks[index], size);
+    });
+    row.pictureSize = CGSizeMake(72, 96);
+    row.picturesLead = YES;
+    row.subtitle = @"On songs, albums and playlists, before and after you save them";
+    row.searchTerms = @[@"Like"];
+    return SGNeedsRestart(SGFormerly(row, @"Plain checkmark"));
+}
+
 // The redesign's rows of the Appearance page (App/Pages.m): the accent's color circles (SGRAccentSwatches.m) first.
 // AMOLED has no row: the redesign is always black.
 NSArray<SGModRow *> *SGRAppearanceRows(void) {
     NSMutableArray<SGModRow *> *rows = [@[
         SGRAccentRow(),
-        SGRWithLooks(SGWithSymbol(SGOptionRow(@"Plain checkmark", @"No circles: a plus to add a song, a checkmark in the accent once saved", SGRKeyPlainCheck), @"checkmark"),
-                     SGRMiniatureCircledTick, SGRMiniaturePlainTick),
+        saveRow(),
         coverRow(),
         SGRLookRow(),
     ] mutableCopy];

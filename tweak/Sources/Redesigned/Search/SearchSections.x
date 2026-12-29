@@ -117,7 +117,6 @@ static void shiftHeading(UIView *view) {
     objc_setAssociatedObject(view, &kHeadingBaseTransformKey, [NSValue valueWithCGAffineTransform:base], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(view, &kHeadingAppliedTransformKey, [NSValue valueWithCGAffineTransform:moved], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     view.transform = moved;
-    logOnce([NSString stringWithFormat:@"[DIAG:search-head] shifted %@ by %.0fpt", NSStringFromClass(view.class), -gap]);
 }
 
 static void shiftVisibleItems(UICollectionView *list) {

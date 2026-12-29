@@ -434,7 +434,6 @@ static char kSearchPillGlassKey, kSearchPillDimKey, kSearchPillFilmKey;
             self->_prompt.alpha = 0;
             [self layoutIfNeeded];
             SGRShowGlass(self->_glass, YES);
-            SGRSeedBehind(self->_glass, SGRLastBottomBright());
             SGRTintBarGlass(self->_glass);
         }];
     }

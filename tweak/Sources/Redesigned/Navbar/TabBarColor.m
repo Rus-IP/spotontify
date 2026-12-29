@@ -60,42 +60,34 @@ UIColor *SGRBarTint(void) {
 }
 
 void SGRTintBarGlass(UIView *pane) {
-    static char kTintedKey, kTintedEffectKey;
+    static char kTintedEffectKey;
+    if (!pane) return;
+    SGRStopBehind(pane);
     // A pane switched off (SGRShowGlass) has no effect to change, and is looked at again once it shows.
     if (!SGRBarTint() || ![pane isKindOfClass:UIVisualEffectView.class]) return;
-    BOOL bright = SGRBrightBehind(pane, ^(UIView *view) { SGRTintBarGlass(view); });
     UIVisualEffectView *glass = (UIVisualEffectView *)pane;
     if (!glass.effect) {
-        objc_setAssociatedObject(pane, &kTintedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(pane, &kTintedEffectKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
-    NSNumber *was = objc_getAssociatedObject(pane, &kTintedKey);
     UIVisualEffect *tintedEffect = objc_getAssociatedObject(pane, &kTintedEffectKey);
-    if (was && was.boolValue == bright && (!bright || glass.effect == tintedEffect)) return;
-    if (!was && !bright) return;
-    objc_setAssociatedObject(pane, &kTintedKey, @(bright), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (glass.effect == tintedEffect) return;
     UIVisualEffect *effect = SGGlassEffect();
-    if (bright) [effect setValue:SGRBarTint() forKey:@"tintColor"];
-    objc_setAssociatedObject(pane, &kTintedEffectKey, bright ? effect : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    NSTimeInterval duration = (was && was.boolValue != bright && pane.window && !SGRReduceMotion()) ? 0.18 : 0;
-    if (duration > 0) [UIView animateWithDuration:duration delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{ glass.effect = effect; } completion:nil];
-    else glass.effect = effect;
+    [effect setValue:SGRBarTint() forKey:@"tintColor"];
+    objc_setAssociatedObject(pane, &kTintedEffectKey, effect, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    glass.effect = effect;
 }
 
 void (^SGRPlatterTinted)(void);
 
 UIColor *SGRTabBarGlassTint(UIView *platter) {
+    if (platter) SGRStopBehind(platter);
     UIColor *picked = SGRTabBarColor();
-    if (picked && platter) SGRStopBehind(platter);
     if (picked || !SGRBarTint()) return picked;
     static UIColor *dark;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ dark = [UIColor colorWithWhite:0 alpha:SGRBarDim]; });
-    return SGRBrightBehind(platter, ^(UIView *view) {
-        SGRTintTabBarPlatter(view);
-        if (SGRPlatterTinted) SGRPlatterTinted();
-    }) ? dark : nil;
+    return dark;
 }
 
 UIView *SGRTabBarPlatter(UIView *bar) {

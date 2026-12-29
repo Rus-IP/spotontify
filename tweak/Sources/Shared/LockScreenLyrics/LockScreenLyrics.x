@@ -320,12 +320,17 @@ static void lookNow(void) {
     // The lyrics' delay applies at once, and moves the next change. Every write in the app posts this on the
     // writing thread (including CoreThread), so coalesce onto main before reading SGKaraokeDelayMs() / player state.
     static NSInteger delay;
+    static atomic_bool delayPending;
     delay = SGKaraokeDelayMs();
     void (^compare)(void) = ^{
-        NSInteger now = SGKaraokeDelayMs();
-        if (now == delay) return;
-        delay = now;
-        dispatch_async(dispatch_get_main_queue(), ^{ lookNow(); });
+        if (atomic_exchange(&delayPending, true)) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            atomic_store(&delayPending, false);
+            NSInteger now = SGKaraokeDelayMs();
+            if (now == delay) return;
+            delay = now;
+            lookNow();
+        });
     };
     SGObservePrefs(compare);
     [NSNotificationCenter.defaultCenter addObserverForName:SGLyricsDelayDidChangeNotification object:nil queue:nil

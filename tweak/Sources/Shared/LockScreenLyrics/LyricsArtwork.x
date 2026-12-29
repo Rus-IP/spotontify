@@ -484,6 +484,7 @@ static void tick(void) {
         // and the cached settings are never touched off-main or nested inside a defaults write notification.
         static SGLockArtwork choice;
         static NSInteger style, delay;
+        static atomic_bool prefsPending;
         static BOOL translated, romanised;
         choice = SGLockScreenArtwork();
         style = SGInt(SGKeyLockScreenLyricsStyle, SGLyricsClipStill);
@@ -491,20 +492,22 @@ static void tick(void) {
         translated = SGFlag(SGKeyLockScreenLyricsTranslation, NO);
         romanised = romanisedInPlace();
         void (^compare)(void) = ^{
-            // The style, the translations, the Latin letters and the lyrics' delay apply at once, and move the artwork or its next change.
-            NSInteger nowStyle = SGInt(SGKeyLockScreenLyricsStyle, SGLyricsClipStill), nowDelay = SGKaraokeDelayMs();
-            BOOL nowTranslated = SGFlag(SGKeyLockScreenLyricsTranslation, NO), nowRomanised = romanisedInPlace();
-            if (nowStyle != style || nowDelay != delay || nowTranslated != translated || nowRomanised != romanised) {
-                style = nowStyle;
-                delay = nowDelay;
-                translated = nowTranslated;
-                romanised = nowRomanised;
-                dispatch_async(dispatch_get_main_queue(), ^{ tickSoon(); });
-            }
-            SGLockArtwork picked = SGLockScreenArtwork();
-            if (picked == choice) return;
-            choice = picked;
+            if (atomic_exchange(&prefsPending, true)) return;
             dispatch_async(dispatch_get_main_queue(), ^{
+                atomic_store(&prefsPending, false);
+                // The style, the translations, the Latin letters and the lyrics' delay apply at once, and move the artwork or its next change.
+                NSInteger nowStyle = SGInt(SGKeyLockScreenLyricsStyle, SGLyricsClipStill), nowDelay = SGKaraokeDelayMs();
+                BOOL nowTranslated = SGFlag(SGKeyLockScreenLyricsTranslation, NO), nowRomanised = romanisedInPlace();
+                if (nowStyle != style || nowDelay != delay || nowTranslated != translated || nowRomanised != romanised) {
+                    style = nowStyle;
+                    delay = nowDelay;
+                    translated = nowTranslated;
+                    romanised = nowRomanised;
+                    tickSoon();
+                }
+                SGLockArtwork picked = SGLockScreenArtwork();
+                if (picked == choice) return;
+                choice = picked;
                 SGLog(@"lock lyrics: %@", !SGLockArtworkShowsLyrics(picked) ? @"no longer picked" : picked == SGLockArtworkLyrics ? @"picked" : @"picked over the moving artwork");
                 [observer playerStateDidChange:SGPlayerState()];
             });

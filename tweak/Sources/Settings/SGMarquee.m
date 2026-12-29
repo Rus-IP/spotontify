@@ -180,7 +180,11 @@ static BOOL endless(void) {
 }
 
 - (void)resetScroll {
-    _scrolled = NAN;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [_strip.layer removeAnimationForKey:kScroll];
+    [_fade removeAnimationForKey:kScroll];
+    [CATransaction commit];
     [self rewind];
 }
 

@@ -1202,6 +1202,7 @@ static CGFloat hideChat(UIView *root, UIView **outReactions) {
     if (!reactions) return 0;
     NSMutableArray<UIView *> *gone = [NSMutableArray arrayWithObject:reactions];
     UIView *inner = reactions.superview, *outer = inner.superview;
+    if (!inner || !outer || reactions.bounds.size.height < 1 || CGRectGetHeight(inner.frame) < 1) return 0;
     for (UIView *v in outer.subviews) {
         // A plain view with a label and nothing to tap or of Jam's in it: Go to chat, never Jam's row.
         if (v == inner || v.class != UIView.class || CGRectGetMinY(v.frame) < CGRectGetMaxY(inner.frame) - 1) continue;

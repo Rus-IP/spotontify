@@ -419,7 +419,7 @@ static void colorPlatters(UITabBarController *container) {
             UIImageView *nativeImg = (UIImageView *)SGFirstView(button, ^BOOL(UIView *v) {
                 if (![v isKindOfClass:UIImageView.class] || v.hidden) return NO;
                 for (UIView *up = v.superview; up && up != button; up = up.superview) {
-                    if ([NSStringFromClass(up.class) containsString:@"SGRHomeFriendsTabOverlay"]) return NO;
+                    if (SGClassNamed(up.class, @"SGRHomeFriendsTabOverlay")) return NO;
                 }
                 return YES;
             });

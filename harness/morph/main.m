@@ -69,6 +69,8 @@ void SGRPlayerCoverShadowValues(BOOL paused, CGFloat *opacity, CGFloat *radius, 
 }
 BOOL SGRPlayerMotionShowing(void) { return NO; }
 BOOL SGRPlayerCoverReplaced(void) { return NO; }
+@class SPTPlayerState;
+SPTPlayerState *SGPlayerState(void) { return nil; }
 id SGRPlayerField(void) { return nil; }
 UIImage *SGRNowPlayingArtwork(NSString **uri, NSString **identity) { return sg_art; }
 const CGFloat SGRRadiusArtwork = 12;
@@ -425,7 +427,6 @@ UIView *SGRDarkenGlass(UIView *pane, const void *key, CGFloat radius, CGFloat al
     [self _prepareTransitionWithContext:transitionContext interactive:YES];
 }
 
-@end
 @end
 
 #pragma mark - the page

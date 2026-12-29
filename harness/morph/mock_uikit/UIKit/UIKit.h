@@ -244,6 +244,9 @@ typedef NSString *UIContentSizeCategory;
 - (void)cancelInteractiveTransition;
 @end
 
+static inline BOOL UIAccessibilityIsVoiceOverRunning(void) { return NO; }
+static inline BOOL UIAccessibilityIsSwitchControlRunning(void) { return NO; }
+
 NS_ASSUME_NONNULL_END
 
 #endif

@@ -1725,7 +1725,7 @@ static void followScroll(UIScrollView *scroll) {
     BOOL menuOpen = SGRGlassGroupMenuOpen(buttons.filter);
     if (!menuOpen) riseGlass(glass, glassFading ? CGAffineTransformMakeTranslation(0, -scrolled) : up, alpha);
     CALayer *ring = objc_getAssociatedObject(glass, &kFridayKey);
-    if (ring && !ring.hidden && !(SGRHomeFriendsListening() > 0 || showFridayRingWhileScrolling())) {
+    if (ring && !ring.hidden && !(showHomeFriendsRing() || showFridayRingWhileScrolling())) {
         ring.hidden = YES;
         stopRing(ring);
     }

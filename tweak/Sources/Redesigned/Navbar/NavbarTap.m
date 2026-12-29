@@ -5,6 +5,10 @@
 #import "Shared/Navigation/TabItems.h"
 
 void SGRNavbarPassTap(UIView *source, UIView *stockBar, UIView *was) {
+    if (SGRIsFriendsTabSource(source)) {
+        forwardTap(source);
+        return;
+    }
     // Create pops its menu and opens no tab. The row holds it in a wrapper of Spotify's.
     BOOL create = SGFirstView(source, ^BOOL(UIView *v) { return SGClassNamed(v.class, @"CreateMenuTabBarItemView"); }) != nil;
     if (create) {

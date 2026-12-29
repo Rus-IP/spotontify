@@ -25,6 +25,7 @@
 #import "Shared/Navigation/StockTabs.h"
 #import "Shared/Player/PlayerEvents.h"
 #import "Home.h"
+#import "Redesigned/Navbar/Navbar.h"
 
 static char kTitleKey, kPillGlassKey, kPillDimKey, kGlassKey, kButtonsKey, kConnectKey, kTintKey, kWatchKey;
 // The title row's pill: a glass capsule around the filter button and the avatar, 44pt tall, as the reference has
@@ -864,10 +865,14 @@ static BOOL showFridayRing(void) {
     return refreshFridayAccentDay() && sg_fridayAccent != nil;
 }
 
+static BOOL showHomeFriendsRing(void) {
+    return !SGRNavbarHasFriendsTab() && SGRHomeFriendsListening() > 0;
+}
+
 // The pill's ring shows for friends listening now or for New Music Friday: the one test layoutFriday and
 // followScroll both ask.
 static BOOL showPillRing(void) {
-    return SGRHomeFriendsListening() > 0 || showFridayRing();
+    return showHomeFriendsRing() || showFridayRing();
 }
 
 // showFridayRing for each scroll frame: the calendar is asked at most once a second, the accent read every time.
@@ -885,7 +890,7 @@ static BOOL showFridayRingWhileScrolling(void) {
 
 static void layoutFriday(UIView *holder, CGSize size) {
     CALayer *ring = objc_getAssociatedObject(holder, &kFridayKey);
-    BOOL friends = SGRHomeFriendsListening() > 0;
+    BOOL friends = showHomeFriendsRing();
     BOOL friday = showPillRing() && size.width > 1;
     if (!friday) {
         stopRing(ring);
@@ -1752,6 +1757,7 @@ static __weak UIView *sg_pageView;
 
 void SGRHomeHeaderRefresh(void) {
     [sg_pageView setNeedsLayout];
+    [sg_header setNeedsLayout];
 }
 
 
@@ -2143,14 +2149,24 @@ static void layoutHeader(UIViewController *page) {
         if (SGRIsAvatar(part) && !face) face = part;
         else vanish(part);
     }
-    // A face that stopped being the avatar drops the scroll's transform and fade.
-    if (sg_face && sg_face != face) rise(sg_face, CGAffineTransformIdentity, 1);
-    sg_face = face;
-    // Brought back if an earlier pass took it for a pill (vanish). Its alpha is otherwise the scroll's (followScroll).
-    if (!face.userInteractionEnabled && face.accessibilityElementsHidden) {
-        face.alpha = 1;
-        face.userInteractionEnabled = YES;
-        face.accessibilityElementsHidden = NO;
+    if (face) SGRHomeFriendsCaptureFace(face);
+    BOOL friendsInBar = SGRNavbarHasFriendsTab();
+    if (friendsInBar && face) {
+        if (sg_face && sg_face != face) rise(sg_face, CGAffineTransformIdentity, 1);
+        sg_face = nil;
+        face.transform = CGAffineTransformIdentity;
+        vanish(face);
+        face = nil;
+    } else {
+        // A face that stopped being the avatar drops the scroll's transform and fade.
+        if (sg_face && sg_face != face) rise(sg_face, CGAffineTransformIdentity, 1);
+        sg_face = face;
+        // Brought back if an earlier pass took it for a pill (vanish) or the Friends tab was removed. Its alpha is otherwise the scroll's (followScroll).
+        if (face && !face.userInteractionEnabled && face.accessibilityElementsHidden) {
+            face.alpha = 1;
+            face.userInteractionEnabled = YES;
+            face.accessibilityElementsHidden = NO;
+        }
     }
     // Against the page's own direction, which puts the avatar, Spotify's first, at the trailing edge.
     BOOL rtl = SGRRightToLeft(header);

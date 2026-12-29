@@ -25,6 +25,7 @@
 #import "Shared/Navigation/Links.h"
 #import "Shared/Player/SGLastTrack.h"
 #import <CommonCrypto/CommonDigest.h>
+#import <UIKit/UIGestureRecognizerSubclass.h>
 #import <objc/message.h>
 #import <substrate.h>
 #import "Home.h"
@@ -278,12 +279,45 @@ static void loadPicture(UIImageView *view, NSString *url) {
     fetchPictureURL(url, view);
 }
 
+// Cached photo of the user's own avatar, learned from pages where Spotify renders the real photo (Home/Library).
+// On Search (Browse), Spotify often places a visible initial label ("R") over a silhouette placeholder UIImageView;
+// skipping such placeholder faces prevents overwriting or showing the silhouette inside the popover.
+static UIImage *sg_ownAvatar;
+
+static BOOL isInitialPlaceholderFace(UIView *view) {
+    if (!view || view.hidden || view.alpha <= 0.01) return NO;
+    if ([view isKindOfClass:UILabel.class] && ((UILabel *)view).text.length > 0) return YES;
+    for (UIView *sub in view.subviews) {
+        if (isInitialPlaceholderFace(sub)) return YES;
+    }
+    return NO;
+}
+
+static UIImage *faceImageIn(UIView *view) {
+    if (!view || view.hidden || view.alpha <= 0.01) return nil;
+    if ([view isKindOfClass:UIImageView.class] && ((UIImageView *)view).image) return ((UIImageView *)view).image;
+    for (UIView *sub in view.subviews) {
+        UIImage *image = faceImageIn(sub);
+        if (image) return image;
+    }
+    return nil;
+}
+
+static void cacheOwnPicture(UIView *face) {
+    if (!face || isInitialPlaceholderFace(face)) return;
+    UIImage *image = faceImageIn(face);
+    if (image) sg_ownAvatar = image;
+}
+
 static UIImage *ownPicture(UIView *face) {
-    __block UIImage *image = nil;
-    SGForEachView(face, ^(UIView *v) {
-        if (!image && [v isKindOfClass:UIImageView.class] && ((UIImageView *)v).image) image = ((UIImageView *)v).image;
-    });
-    return image;
+    if (face && !isInitialPlaceholderFace(face)) {
+        UIImage *live = faceImageIn(face);
+        if (live) {
+            sg_ownAvatar = live;
+            return live;
+        }
+    }
+    return sg_ownAvatar ?: faceImageIn(face);
 }
 
 #pragma mark - the feed
@@ -511,7 +545,15 @@ static NSAttributedString *nowPlaying(NSString *track) {
 @property (nonatomic, weak) SGRHomeFriendsPopover *popover;
 @end
 
-@interface SGRHomeFriendsPopover : UIView
+@interface SGRHomeFriendsDismissTap : UITapGestureRecognizer
+@end
+@implementation SGRHomeFriendsDismissTap
+- (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)other {
+    return ![other isKindOfClass:UIPanGestureRecognizer.class] && ![other isKindOfClass:UISwipeGestureRecognizer.class];
+}
+@end
+
+@interface SGRHomeFriendsPopover : UIView <UIGestureRecognizerDelegate>
 @property (nonatomic, weak) UIView *anchor;   // the capsule's buttons, which the panel hangs under
 @property (nonatomic, strong) SGRHomeFriendsWatch *watch;
 @property (nonatomic) BOOL closing;
@@ -522,20 +564,41 @@ static NSAttributedString *nowPlaying(NSString *track) {
 @property (nonatomic, strong) SGRSkeleton *skeleton;
 @property (nonatomic, copy) NSString *skeletonKey;
 @property (nonatomic, strong) UIControl *drawerRow;
+@property (nonatomic, strong) SGRHomeFriendsDismissTap *outsideTap;
+@property (nonatomic, strong) UIPanGestureRecognizer *outsidePan;
 - (void)showPanel:(BOOL)shown;
 - (void)dismiss;
+- (void)detachOutsideGestures;
 @end
 
 static __weak SGRHomeFriendsPopover *sg_popover;
+static CFTimeInterval sg_popoverClosedAt;
+static __weak UIView *sg_drawerFace;
+
+static void activateDrawerFace(UIView *face) {
+    if (!face) return;
+    __block UIControl *button = [face isKindOfClass:UIControl.class] ? (UIControl *)face : nil;
+    if (!button) SGForEachView(face, ^(UIView *v) {
+        if (!button && [v isKindOfClass:UIControl.class]) button = (UIControl *)v;
+    });
+    SGRActivate(button ?: face);
+}
 
 @implementation SGRHomeFriendsPopover
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.accessibilityViewIsModal = YES;
-    UITapGestureRecognizer *outside = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tappedOutside:)];
-    outside.cancelsTouchesInView = NO;
-    [self addGestureRecognizer:outside];
+    _outsideTap = [[SGRHomeFriendsDismissTap alloc] initWithTarget:self action:@selector(tappedOutside:)];
+    _outsideTap.cancelsTouchesInView = YES;
+    _outsideTap.delaysTouchesBegan = NO;
+    _outsideTap.delaysTouchesEnded = YES;
+    _outsideTap.delegate = self;
+    _outsidePan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(pannedOutside:)];
+    _outsidePan.cancelsTouchesInView = NO;
+    _outsidePan.delaysTouchesBegan = NO;
+    _outsidePan.delaysTouchesEnded = NO;
+    _outsidePan.delegate = self;
 
     _panel = [UIView new];
     _panel.layer.cornerRadius = kPanelRadius;
@@ -592,11 +655,50 @@ static __weak SGRHomeFriendsPopover *sg_popover;
     return self;
 }
 
-// Taps inside the panel are the panel's; a tap anywhere else closes it. Spotify's sheets stand above this view, so a
-// tap on one never reaches it, and the popover stays under a friend's sheet until that is put away.
+- (void)dealloc {
+    [_outsideTap.view removeGestureRecognizer:_outsideTap];
+    [_outsidePan.view removeGestureRecognizer:_outsidePan];
+}
+
+- (void)detachOutsideGestures {
+    [self.outsideTap.view removeGestureRecognizer:self.outsideTap];
+    [self.outsidePan.view removeGestureRecognizer:self.outsidePan];
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (self.closing) return nil;
+    if (CGRectContainsPoint(self.panel.frame, point)) {
+        return [super hitTest:point withEvent:event];
+    }
+    return nil;
+}
+
+// Taps inside the panel are the panel's; a tap or swipe anywhere else closes it while letting swipes scroll the page underneath.
 - (void)tappedOutside:(UITapGestureRecognizer *)tap {
-    if (CGRectContainsPoint(self.panel.frame, [tap locationInView:self])) return;
+    if (self.closing || CGRectContainsPoint(self.panel.frame, [tap locationInView:self])) return;
     [self dismiss];
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldReceiveTouch:(UITouch *)touch {
+    if (self.closing) return NO;
+    CGPoint loc = [touch locationInView:self];
+    if (CGRectContainsPoint(self.panel.frame, loc)) return NO;
+    if (recognizer == self.outsideTap && self.anchor.window) {
+        CGRect anchorRect = [self.anchor convertRect:self.anchor.bounds toView:self];
+        if (CGRectContainsPoint(anchorRect, loc)) return NO;
+    }
+    return YES;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    (void)other;
+    return recognizer == self.outsidePan;
+}
+
+- (void)pannedOutside:(UIPanGestureRecognizer *)pan {
+    if (pan.state == UIGestureRecognizerStateBegan || pan.state == UIGestureRecognizerStateChanged) {
+        [self dismiss];
+    }
 }
 
 - (BOOL)accessibilityPerformEscape {
@@ -614,6 +716,8 @@ static __weak SGRHomeFriendsPopover *sg_popover;
 - (void)dismiss {
     if (self.closing) return;
     self.closing = YES;
+    sg_popoverClosedAt = CACurrentMediaTime();
+    [self detachOutsideGestures];
     self.watch.popover = nil;
     [self.watch removeFromSuperview];
     if (sg_popover == self) sg_popover = nil;
@@ -628,14 +732,10 @@ static __weak SGRHomeFriendsPopover *sg_popover;
 }
 
 - (void)openDrawer {
-    UIView *face = self.face;
+    UIView *face = self.face ?: sg_drawerFace;
     [self dismiss];
     if (!face) return;
-    __block UIControl *button = [face isKindOfClass:UIControl.class] ? (UIControl *)face : nil;
-    if (!button) SGForEachView(face, ^(UIView *v) {
-        if (!button && [v isKindOfClass:UIControl.class]) button = (UIControl *)v;
-    });
-    SGRActivate(button ?: face);
+    activateDrawerFace(face);
 }
 
 - (void)layoutSubviews {
@@ -645,7 +745,17 @@ static __weak SGRHomeFriendsPopover *sg_popover;
     CGFloat width = self.bounds.size.width - kPanelMargin * 2;
     CGFloat height = kItemTop + itemHeight() + kItemBottom + kRowHeight;
     self.panel.bounds = CGRectMake(0, 0, width, height);
-    self.panel.center = CGPointMake(kPanelMargin + width / 2, CGRectGetMaxY(capsule) + kPanelGap + height / 2);
+    CGFloat centerY;
+    if (CGRectGetMidY(capsule) > self.bounds.size.height * 0.5) {
+        centerY = CGRectGetMinY(capsule) - kPanelGap - height / 2;
+        CGFloat minCenterY = self.safeAreaInsets.top + kPanelMargin + height / 2;
+        if (centerY < minCenterY) centerY = minCenterY;
+    } else {
+        centerY = CGRectGetMaxY(capsule) + kPanelGap + height / 2;
+        CGFloat maxCenterY = self.bounds.size.height - self.safeAreaInsets.bottom - kPanelMargin - height / 2;
+        if (centerY > maxCenterY) centerY = maxCenterY;
+    }
+    self.panel.center = CGPointMake(kPanelMargin + width / 2, centerY);
     self.glass.frame = self.panel.bounds;
     SGShapeGlass(self.glass, kPanelRadius, NO);
     self.carousel.frame = CGRectMake(0, kItemTop, width, itemHeight());
@@ -856,6 +966,8 @@ static void openPopover(UIView *anchor, UIView *face) {
     popover.watch = watch;
     [anchor addSubview:watch];
     [window addSubview:popover];
+    [window addGestureRecognizer:popover.outsideTap];
+    [window addGestureRecognizer:popover.outsidePan];
     sg_popover = popover;
     // Posted on the main thread only (refreshFriends' completion), so no queue is needed.
     [NSNotificationCenter.defaultCenter addObserver:popover selector:@selector(friendsChanged) name:SGRHomeFriendsChanged object:nil];
@@ -884,9 +996,195 @@ static void openPopover(UIView *anchor, UIView *face) {
 @end
 
 static char kTargetKey, kBadgeKey, kHostFaceViewKey, kHostFaceRectKey, kHostRefreshKey, kFriendsRimKey, kFriendsRimHostKey;
+static char kTabOverlayKey, kTabOverlayCircleKey;
 static const CGFloat kFriendsRingWidth = 2, kFriendsRingGlow = 3;
 static const CFTimeInterval kFriendsRingTurn = 2.2;
 static NSHashTable<UIView *> *sg_friendsHosts;
+static NSHashTable<UIView *> *sg_tabOverlays;
+
+static void refreshTabOverlays(void);
+static void notifyFriendsHostsChanged(void);
+
+static void ensureFriendsObserver(void) {
+    // Posted on the main thread only (refreshFriends' completion).
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        [NSNotificationCenter.defaultCenter addObserverForName:SGRHomeFriendsChanged object:nil queue:nil usingBlock:^(NSNotification *n) {
+            (void)n;
+            notifyFriendsHostsChanged();
+        }];
+    });
+}
+
+void SGRHomeFriendsCaptureFace(UIView *face) {
+    if (!face) return;
+    if (face.window || !sg_drawerFace) sg_drawerFace = face;
+    UIImage *before = sg_ownAvatar;
+    cacheOwnPicture(face);
+    if (sg_ownAvatar && sg_ownAvatar != before) refreshTabOverlays();
+}
+
+UIImage *SGRHomeFriendsOwnPicture(void) {
+    return sg_ownAvatar;
+}
+
+void SGRHomeFriendsToggleFromView(UIView *anchor) {
+    if (sg_popover && !sg_popover.closing) {
+        [sg_popover dismiss];
+        return;
+    }
+    if (CACurrentMediaTime() - sg_popoverClosedAt < 0.2) return;
+    if (!sg_friendsOn) {
+        if (sg_drawerFace) activateDrawerFace(sg_drawerFace);
+        return;
+    }
+    if (!anchor.window) return;
+    openPopover(anchor, sg_drawerFace);
+}
+
+@interface SGRHomeFriendsTabOverlay : UIView
+@property (nonatomic, strong) UIImageView *avatar;
+@property (nonatomic, strong) UIView *ringHost;
+@property (nonatomic, strong) SGRHomeFriendsBadge *badge;
+@end
+
+@implementation SGRHomeFriendsTabOverlay
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.userInteractionEnabled = NO;
+    self.isAccessibilityElement = NO;
+    self.accessibilityElementsHidden = YES;
+    self.clipsToBounds = NO;
+    _ringHost = [UIView new];
+    _ringHost.userInteractionEnabled = NO;
+    _ringHost.clipsToBounds = NO;
+    [self addSubview:_ringHost];
+    _avatar = [UIImageView new];
+    _avatar.userInteractionEnabled = NO;
+    [self addSubview:_avatar];
+    _badge = [SGRHomeFriendsBadge new];
+    _badge.layer.zPosition = 102;
+    [self addSubview:_badge];
+    return self;
+}
+@end
+
+static CGFloat tabAvatarCenterY(UIView *container, CGFloat avatarSize, BOOL isCircle) {
+    CGRect bounds = container.bounds;
+    if (isCircle) return CGRectGetMidY(bounds);
+    __block CGFloat labelTop = CGFLOAT_MAX;
+    SGForEachView(container, ^(UIView *v) {
+        if (![v isKindOfClass:UILabel.class] || v.hidden || v.alpha <= 0.01) return;
+        for (UIView *up = v.superview; up && up != container; up = up.superview) {
+            if ([up isKindOfClass:SGRHomeFriendsTabOverlay.class]) return;
+        }
+        UILabel *label = (UILabel *)v;
+        if (!label.text.length) return;
+        CGRect f = [container convertRect:label.bounds fromView:label];
+        if (CGRectGetMinY(f) > CGRectGetMidY(bounds) * 0.8 && CGRectGetMinY(f) < labelTop) {
+            labelTop = CGRectGetMinY(f);
+        }
+    });
+    if (labelTop < CGFLOAT_MAX) {
+        CGFloat topSpace = MAX(0, labelTop - 2);
+        return MAX(avatarSize / 2 + 2, topSpace / 2);
+    }
+    return CGRectGetMidY(bounds);
+}
+
+void SGRHomeFriendsLayoutTabOverlay(UIView *buttonOrPlatter, BOOL isCircle) {
+    if (!buttonOrPlatter) return;
+    if (!sg_tabOverlays) sg_tabOverlays = [NSHashTable weakObjectsHashTable];
+    [sg_tabOverlays addObject:buttonOrPlatter];
+    objc_setAssociatedObject(buttonOrPlatter, &kTabOverlayCircleKey, @(isCircle), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    ensureFriendsObserver();
+
+    SGRHomeFriendsTabOverlay *overlay = objc_getAssociatedObject(buttonOrPlatter, &kTabOverlayKey);
+    if (!overlay) {
+        overlay = [SGRHomeFriendsTabOverlay new];
+        objc_setAssociatedObject(buttonOrPlatter, &kTabOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (overlay.superview != buttonOrPlatter) [buttonOrPlatter addSubview:overlay];
+    [buttonOrPlatter bringSubviewToFront:overlay];
+    overlay.hidden = NO;
+    CGRect bounds = buttonOrPlatter.bounds;
+    if (!CGRectEqualToRect(overlay.frame, bounds)) overlay.frame = bounds;
+    if (bounds.size.width < 1 || bounds.size.height < 1) return;
+
+    CGFloat avatarSize = isCircle ? 30 : 24;
+    CGFloat centerX = CGRectGetMidX(bounds);
+    CGFloat centerY = tabAvatarCenterY(buttonOrPlatter, avatarSize, isCircle);
+    CGRect avatarFrame = CGRectMake(round(centerX - avatarSize / 2), round(centerY - avatarSize / 2), avatarSize, avatarSize);
+    overlay.avatar.frame = avatarFrame;
+    if (sg_ownAvatar) {
+        if (overlay.avatar.image != sg_ownAvatar) overlay.avatar.image = sg_ownAvatar;
+        overlay.avatar.contentMode = UIViewContentModeScaleAspectFill;
+        overlay.avatar.layer.cornerRadius = avatarSize / 2;
+        overlay.avatar.clipsToBounds = YES;
+        overlay.avatar.tintColor = nil;
+    } else {
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:avatarSize weight:UIImageSymbolWeightRegular];
+        UIImage *fallback = [[UIImage systemImageNamed:@"person.crop.circle.fill" withConfiguration:cfg]
+            imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        overlay.avatar.image = fallback;
+        overlay.avatar.contentMode = UIViewContentModeScaleAspectFit;
+        overlay.avatar.layer.cornerRadius = 0;
+        overlay.avatar.clipsToBounds = NO;
+        overlay.avatar.tintColor = UIColor.whiteColor;
+    }
+
+    NSArray *live = (sg_friendsOn && settingState(@selector(isViewOthersListeningActivityEnabled)) != 0) ? liveFriends() : @[];
+    CGFloat wide = [overlay.badge showFriends:live];
+    if (wide > 0) {
+        CGFloat badgeX = CGRectGetMaxX(avatarFrame) + 4 - wide;
+        CGFloat minX = isCircle ? 0 : -4;
+        CGFloat maxX = (isCircle ? bounds.size.width : bounds.size.width + 4) - wide;
+        if (maxX >= minX) badgeX = MIN(MAX(badgeX, minX), maxX);
+        CGFloat badgeY = CGRectGetMaxY(avatarFrame) + 3 - kBadgeFace;
+        if (badgeY + kBadgeFace > bounds.size.height) badgeY = bounds.size.height - kBadgeFace;
+        overlay.badge.frame = CGRectMake(round(badgeX), round(badgeY), wide, kBadgeFace);
+        overlay.badge.hidden = NO;
+        [overlay bringSubviewToFront:overlay.badge];
+    } else {
+        overlay.badge.hidden = YES;
+    }
+
+    if (sg_friendsOn) {
+        if (isCircle) {
+            SGRHomeFriendsLayoutRing(overlay.ringHost, CGSizeZero, 0);
+            SGRHomeFriendsLayoutRing(buttonOrPlatter, bounds.size, 1);
+        } else {
+            SGRHomeFriendsLayoutRing(buttonOrPlatter, CGSizeZero, 0);
+            CGFloat ringSize = avatarSize + 6;
+            overlay.ringHost.frame = CGRectMake(round(centerX - ringSize / 2), round(centerY - ringSize / 2), ringSize, ringSize);
+            SGRHomeFriendsLayoutRing(overlay.ringHost, overlay.ringHost.bounds.size, 1);
+        }
+        refreshFriends(NO);
+    } else {
+        SGRHomeFriendsLayoutRing(buttonOrPlatter, CGSizeZero, 0);
+        SGRHomeFriendsLayoutRing(overlay.ringHost, CGSizeZero, 0);
+    }
+}
+
+void SGRHomeFriendsClearTabOverlay(UIView *buttonOrPlatter) {
+    if (!buttonOrPlatter) return;
+    SGRHomeFriendsTabOverlay *overlay = objc_getAssociatedObject(buttonOrPlatter, &kTabOverlayKey);
+    if (overlay) {
+        SGRHomeFriendsLayoutRing(overlay.ringHost, CGSizeZero, 0);
+        overlay.hidden = YES;
+        [overlay removeFromSuperview];
+    }
+    SGRHomeFriendsLayoutRing(buttonOrPlatter, CGSizeZero, 0);
+    [sg_tabOverlays removeObject:buttonOrPlatter];
+}
+
+static void refreshTabOverlays(void) {
+    for (UIView *v in sg_tabOverlays.allObjects) {
+        if (!v.window || v.hidden) continue;
+        BOOL isCircle = [objc_getAssociatedObject(v, &kTabOverlayCircleKey) boolValue];
+        SGRHomeFriendsLayoutTabOverlay(v, isCircle);
+    }
+}
 
 static void turnFriendsRing(CALayer *ring, BOOL turns) {
     CALayer *colors = ring.sublayers.firstObject;
@@ -984,6 +1282,7 @@ static void notifyFriendsHostsChanged(void) {
         dispatch_block_t refresh = objc_getAssociatedObject(h, &kHostRefreshKey);
         if (refresh) refresh();
     }
+    refreshTabOverlays();
     // The capsule's green ring (HomeHeader.x) comes and goes with the friends listening now.
     SGRHomeHeaderRefresh();
 }
@@ -1008,14 +1307,7 @@ void SGRHomeFriendsLayout(UIView *host, CGRect face, UIView *faceView) {
         objc_setAssociatedObject(host, &kTargetKey, target, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         badge = [SGRHomeFriendsBadge new];
         objc_setAssociatedObject(host, &kBadgeKey, badge, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        // Posted on the main thread only (refreshFriends' completion).
-        static dispatch_once_t once;
-        dispatch_once(&once, ^{
-            [NSNotificationCenter.defaultCenter addObserverForName:SGRHomeFriendsChanged object:nil queue:nil usingBlock:^(NSNotification *n) {
-                (void)n;
-                notifyFriendsHostsChanged();
-            }];
-        });
+        ensureFriendsObserver();
     }
     if (target.superview != host) [host addSubview:target];
     if (badge.superview != host) [host addSubview:badge];
@@ -1036,6 +1328,7 @@ void SGRHomeFriendsLayout(UIView *host, CGRect face, UIView *faceView) {
     target.hidden = !faceView;
     badge.hidden = !faceView;
     if (!faceView) return;
+    SGRHomeFriendsCaptureFace(faceView);
     // Spotify's own green pulse round the avatar gives way to the capsule's turning segment. By alpha:
     // FriendsActivityGating.x hides and shows the container itself as the feed goes.
     SGForEachView(faceView, ^(UIView *v) {
@@ -1052,6 +1345,17 @@ void SGRHomeFriendsLayout(UIView *host, CGRect face, UIView *faceView) {
             : (dx < 0);
     }
     CGFloat badgeX = onLeft ? CGRectGetMinX(face) - 9 : CGRectGetMaxX(face) + 9 - wide;
+    if (wide > 0) {
+        if (host.bounds.size.width >= wide) {
+            badgeX = MIN(MAX(badgeX, 0), host.bounds.size.width - wide);
+        }
+        if (host.window) {
+            CGRect winInHost = [host.window convertRect:CGRectInset(host.window.bounds, 4, 0) toView:host];
+            if (winInHost.size.width >= wide) {
+                badgeX = MIN(MAX(badgeX, CGRectGetMinX(winInHost)), CGRectGetMaxX(winInHost) - wide);
+            }
+        }
+    }
     badge.frame = CGRectMake(badgeX, CGRectGetMaxY(face) + 6 - kBadgeFace, MAX(wide, 1), kBadgeFace);
     badge.hidden = wide <= 0;
     target.accessibilityValue = live.count ? [NSString stringWithFormat:SGL(@"%lu listening now"), (unsigned long)live.count] : nil;
@@ -1156,6 +1460,7 @@ static CGFloat hideChat(UIView *root, UIView **outReactions) {
     if (!reactions) return 0;
     NSMutableArray<UIView *> *gone = [NSMutableArray arrayWithObject:reactions];
     UIView *inner = reactions.superview, *outer = inner.superview;
+    if (!inner || !outer || reactions.bounds.size.height < 1 || CGRectGetHeight(inner.frame) < 1) return 0;
     for (UIView *v in outer.subviews) {
         // A plain view with a label and nothing to tap or of Jam's in it: Go to chat, never Jam's row.
         if (v == inner || v.class != UIView.class || CGRectGetMinY(v.frame) < CGRectGetMaxY(inner.frame) - 1) continue;

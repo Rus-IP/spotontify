@@ -11,6 +11,76 @@ static __weak SPTLinkDispatcherImplementation *sg_linkDispatcher;
 static os_unfair_lock sg_recentLock = OS_UNFAIR_LOCK_INIT;
 static NSString *sg_recentURI;
 static CFTimeInterval sg_recentURIAt = -1;
+static os_unfair_lock sg_readyLock = OS_UNFAIR_LOCK_INIT;
+static BOOL sg_dispatcherReady;
+static uint64_t sg_readyGen;
+static dispatch_block_t sg_readyAction;
+static CFTimeInterval sg_readyDeadline = -1;
+
+static BOOL isReadyGenCurrent(uint64_t gen) {
+    os_unfair_lock_lock(&sg_readyLock);
+    BOOL current = (sg_readyGen == gen);
+    os_unfair_lock_unlock(&sg_readyLock);
+    return current;
+}
+
+static void dispatchReadyAction(dispatch_block_t action, uint64_t gen) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (isReadyGenCurrent(gen)) action();
+    });
+}
+
+static void captureDispatcher(SPTLinkDispatcherImplementation *dispatcher, BOOL ready) {
+    if (!dispatcher) return;
+    dispatch_block_t action = nil;
+    CFTimeInterval deadline = -1;
+    uint64_t gen = 0;
+    os_unfair_lock_lock(&sg_readyLock);
+    if (ready) {
+        sg_linkDispatcher = dispatcher;
+        sg_dispatcherReady = YES;
+        action = sg_readyAction;
+        deadline = sg_readyDeadline;
+        gen = sg_readyGen;
+        sg_readyAction = nil;
+        sg_readyDeadline = -1;
+    }
+    os_unfair_lock_unlock(&sg_readyLock);
+    if (action && CACurrentMediaTime() <= deadline) {
+        SGLog(@"[DIAG:links-ready] flushing deferred link open");
+        dispatchReadyAction(action, gen);
+    }
+}
+
+void SGWhenLinkDispatcherReady(NSTimeInterval maxAge, dispatch_block_t action) {
+    if (!action) {
+        SGCancelLinkDispatcherReady();
+        return;
+    }
+    dispatch_block_t copy = [action copy];
+    BOOL readyNow = NO;
+    uint64_t gen = 0;
+    os_unfair_lock_lock(&sg_readyLock);
+    gen = ++sg_readyGen;
+    if (sg_dispatcherReady && sg_linkDispatcher) {
+        sg_readyAction = nil;
+        sg_readyDeadline = -1;
+        readyNow = YES;
+    } else {
+        sg_readyAction = copy;
+        sg_readyDeadline = CACurrentMediaTime() + MAX(0, maxAge);
+    }
+    os_unfair_lock_unlock(&sg_readyLock);
+    if (readyNow) dispatchReadyAction(copy, gen);
+}
+
+void SGCancelLinkDispatcherReady(void) {
+    os_unfair_lock_lock(&sg_readyLock);
+    ++sg_readyGen;
+    sg_readyAction = nil;
+    sg_readyDeadline = -1;
+    os_unfair_lock_unlock(&sg_readyLock);
+}
 
 static void noteNavigatedURI(NSURL *uri) {
     NSString *text = [uri.absoluteString copy];
@@ -34,7 +104,10 @@ NSString *SGConsumeRecentNavigatedURI(CFTimeInterval maxAge) {
 }
 
 id SGLinkDispatcher(void) {
-    return sg_linkDispatcher;
+    os_unfair_lock_lock(&sg_readyLock);
+    SPTLinkDispatcherImplementation *dispatcher = sg_dispatcherReady ? sg_linkDispatcher : nil;
+    os_unfair_lock_unlock(&sg_readyLock);
+    return dispatcher;
 }
 
 // 9.1.88 dropped -navigateToURI:options:interactionID:. In 9.1.78 it only wraps
@@ -42,7 +115,7 @@ id SGLinkDispatcher(void) {
 // [[SPTUBINavigationReason alloc] initWithSourceApplication:nil interactionID:<its interactionID>] and no handlers
 // (read off the 9.1.78 binary), so later versions get the same. A nil reason crashes: Swift reads it as an enum.
 BOOL SGOpenSpotifyURI(NSURL *uri) {
-    SPTLinkDispatcherImplementation *dispatcher = sg_linkDispatcher;
+    SPTLinkDispatcherImplementation *dispatcher = SGLinkDispatcher();
     if (!uri || !dispatcher) return NO;
     if ([dispatcher respondsToSelector:@selector(navigateToURI:options:interactionID:)]) {
         [dispatcher navigateToURI:uri options:0 interactionID:nil];
@@ -336,11 +409,16 @@ static BOOL mayRewriteURL(NSURL *url) {
 %hook SPTLinkDispatcherImplementation
 - (void)setMainUILoaded:(BOOL)loaded {
     %orig;
-    sg_linkDispatcher = (SPTLinkDispatcherImplementation *)self;
+    static BOOL loggedReady;
+    if (loaded && !loggedReady) {
+        loggedReady = YES;
+        SGLog(@"[DIAG:links-ready] setMainUILoaded:YES");
+    }
+    captureDispatcher((SPTLinkDispatcherImplementation *)self, loaded);
 }
 
 - (void)navigateToURI:(NSURL *)uri options:(long long)options reason:(id)reason completionHandler:(id)completionHandler resultHandler:(id)resultHandler {
-    sg_linkDispatcher = (SPTLinkDispatcherImplementation *)self;
+    captureDispatcher((SPTLinkDispatcherImplementation *)self, YES);
     NSURL *rewritten = rewrittenURI(uri.absoluteString);
     if (rewritten) SGLog(@"links: navigateToURI rewriting to %@", logged(rewritten));
     NSURL *target = rewritten ?: uri;
@@ -349,7 +427,7 @@ static BOOL mayRewriteURL(NSURL *url) {
 }
 
 - (BOOL)navigateToInternalURI:(NSURL *)uri options:(long long)options reason:(id)reason resultHandler:(id)resultHandler {
-    sg_linkDispatcher = (SPTLinkDispatcherImplementation *)self;
+    captureDispatcher((SPTLinkDispatcherImplementation *)self, YES);
     NSURL *rewritten = rewrittenURI(uri.absoluteString);
     if (rewritten) SGLog(@"links: navigateToInternalURI rewriting to %@", logged(rewritten));
     NSURL *target = rewritten ?: uri;
@@ -358,7 +436,7 @@ static BOOL mayRewriteURL(NSURL *url) {
 }
 
 - (void)URISchemeDispatcher:(id)dispatcher showInvalidSpotifyLinkMessageForURI:(NSURL *)uri {
-    sg_linkDispatcher = (SPTLinkDispatcherImplementation *)self;
+    captureDispatcher((SPTLinkDispatcherImplementation *)self, YES);
     NSURL *rewritten = rewrittenURI(uri.absoluteString);
     if (rewritten && SGOpenSpotifyURI(rewritten)) {
         SGLog(@"links: intercepted invalid spotify link alert, opened %@", logged(rewritten));
@@ -368,7 +446,7 @@ static BOOL mayRewriteURL(NSURL *url) {
 }
 
 - (void)URISchemeDispatcher:(id)dispatcher showInvalidLinkMessageForURI:(NSURL *)uri {
-    sg_linkDispatcher = (SPTLinkDispatcherImplementation *)self;
+    captureDispatcher((SPTLinkDispatcherImplementation *)self, YES);
     NSURL *rewritten = rewrittenURI(uri.absoluteString);
     if (rewritten && SGOpenSpotifyURI(rewritten)) {
         SGLog(@"links: intercepted invalid link alert, opened %@", logged(rewritten));

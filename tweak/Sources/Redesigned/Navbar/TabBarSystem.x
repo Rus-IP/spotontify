@@ -9,6 +9,7 @@
 #import "Core/SGCore.h"
 #import "Navbar.h"
 #import "Redesigned/Kit/SGRTokens.h"
+#import "Redesigned/Home/Home.h"
 #import "Settings/SGPage.h"
 #import "Shared/Gestures/TapActions.h"
 #import "Shared/Navigation/BarTabs.h"
@@ -226,10 +227,14 @@ static void openStockTab(SGRNativeTabBarContainer *container, UITab *tab) {
 }
 
 static void openTab(SGRNativeTabBarContainer *container, UITab *tab, BOOL tapped) {
+    NSDictionary *entry = objc_getAssociatedObject(tab, &kEntryKey);
+    if (entry && SGRIsFriendsTabURI(entry[SGRNavbarURI])) {
+        SGRHomeFriendsToggleFromView(buttonOf(tab) ?: container.tabBar);
+        return;
+    }
     // Create opens a menu, not a tab.
     if (tapped && tab != container.selectedTab && ![identOf(tab) isEqualToString:@"tab:create"]) SGPlayTabFeedback();
-    NSDictionary *entry = objc_getAssociatedObject(tab, &kEntryKey);
-    if (entry) SGRNavbarOpenEntry(entry);
+    if (entry) SGRNavbarOpenEntryFromView(entry, buttonOf(tab) ?: container.tabBar);
     else openStockTab(container, tab);
 }
 
@@ -405,6 +410,37 @@ static void colorPlatters(UITabBarController *container) {
         // UIKit leaves a name clear that was empty before (Icons only, then names). None shows at the side, nor on the split tab.
         UIView *name = SGFirstView(button, ^BOOL(UIView *v) { return SGClassNamed(v.class, @"TitleWrapperView"); });
         if (name.alpha < 1 && tab.title.length && [button isDescendantOfView:self.tabBar] && ![tab.identifier isEqualToString:apart]) name.alpha = 1;
+        static char kHiddenFriendsGlyphKey;
+        NSDictionary *entry = objc_getAssociatedObject(tab, &kEntryKey);
+        NSHashTable<UIImageView *> *savedBox = objc_getAssociatedObject(button, &kHiddenFriendsGlyphKey);
+        UIImageView *saved = savedBox.anyObject;
+        if (entry && SGRIsFriendsTabURI(entry[SGRNavbarURI])) {
+            BOOL isProminent = apart && [tab.identifier isEqualToString:apart];
+            UIImageView *nativeImg = (UIImageView *)SGFirstView(button, ^BOOL(UIView *v) {
+                if (![v isKindOfClass:UIImageView.class] || v.hidden) return NO;
+                for (UIView *up = v.superview; up && up != button; up = up.superview) {
+                    if ([NSStringFromClass(up.class) containsString:@"SGRHomeFriendsTabOverlay"]) return NO;
+                }
+                return YES;
+            });
+            if (saved && saved != nativeImg) saved.alpha = 1;
+            if (nativeImg) {
+                nativeImg.alpha = 0;
+                if (!savedBox) {
+                    savedBox = [NSHashTable weakObjectsHashTable];
+                    objc_setAssociatedObject(button, &kHiddenFriendsGlyphKey, savedBox, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                [savedBox removeAllObjects];
+                [savedBox addObject:nativeImg];
+            }
+            SGRHomeFriendsLayoutTabOverlay(button, isProminent);
+        } else {
+            if (saved) {
+                saved.alpha = 1;
+                [savedBox removeAllObjects];
+            }
+            SGRHomeFriendsClearTabOverlay(button);
+        }
     }
     colorPlatters(self);
     if (SGStartPagePending) SGStartPageTabsPlaced();

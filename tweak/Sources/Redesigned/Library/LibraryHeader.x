@@ -55,6 +55,7 @@
 #import "Redesigned/ContextMenu/SGRContextMenuRows.h"
 #import "Redesigned/ContextMenu/ContextMenu.h"
 #import "Redesigned/Search/Search.h"
+#import "Redesigned/Navbar/Navbar.h"
 #import "Redesigned/Theme/AppLook.h"
 
 NSString *const SGRLibraryListIdentifier = @"YourLibraryContent.collectionView";
@@ -62,7 +63,12 @@ NSString *const SGRLibraryListIdentifier = @"YourLibraryContent.collectionView";
 // From the header's trailing edge to the last control's 48pt box. The glass around the controls stops 2pt inside the box
 // (kGroupPad), so it ends at the page's margin of 16, as Home's does.
 static const CGFloat kRowInset = 14;
+static __weak UIView *sg_rootHeader;
 static char kTitleKey, kRowWatchedKey, kGroupGlassKey, kFolderGroupKey, kFriendsHostKey;
+
+void SGRLibraryHeaderRefresh(void) {
+    [sg_rootHeader setNeedsLayout];
+}
 
 // Passes through touches outside the avatar's friends target so sibling controls keep handling theirs.
 @interface SGRLibraryFriendsHost : UIView
@@ -267,6 +273,7 @@ static BOOL isFace(UIView *view) {
 static const CGFloat kGroupPad = -2;
 
 static NSArray<UIView *> *placeRoot(UIView *header) {
+    sg_rootHeader = header;
     UIView *spotifyTitle = SGRFindByIdentifier(header, @"YourLibraryHeader.title", &kHeaderTitleKey);
     UIView *plus = SGRFindByIdentifier(header, @"YourLibraryHeader.plus", &kPlusKey);
     SGRWatchLibraryCreateMenu(plus);
@@ -280,6 +287,18 @@ static NSArray<UIView *> *placeRoot(UIView *header) {
     UIView *face = SGFirstView(header, ^BOOL(UIView *view) {
         return isFace(view) && view.bounds.size.width > 1;
     });
+    if (face) SGRHomeFriendsCaptureFace(face);
+    BOOL friendsInBar = SGRNavbarHasFriendsTab();
+    if (friendsInBar && face) {
+        vanish(face);
+        UIView *faceRound = objc_getAssociatedObject(face, &kRoundGlassKey);
+        if (faceRound) faceRound.hidden = YES;
+        face = nil;
+    } else if (face && !face.userInteractionEnabled && face.accessibilityElementsHidden) {
+        face.alpha = 1;
+        face.userInteractionEnabled = YES;
+        face.accessibilityElementsHidden = NO;
+    }
     if (face) [trailing addObject:face];
     if (!trailing.count) return trailing;
 
@@ -323,6 +342,7 @@ static NSArray<UIView *> *placeRoot(UIView *header) {
             friendsHost.userInteractionEnabled = YES;
         } else if (friendsHost) {
             friendsHost.hidden = YES;
+            SGRHomeFriendsLayoutRing(friendsHost, CGSizeZero, 0);
         }
     }
     for (UIView *control in trailing) watchRow(control.superview, header, placeRoot);

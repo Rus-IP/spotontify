@@ -1195,6 +1195,22 @@ static void paintGlyphs(UITabBar *bar) {
         // its neighbour was filled only in the clipped copy.
         BOOL whiteLensAccent = SGUseLegacyGlass() && !tintedTabs() && !sg_minimized;
         if (whiteLensAccent && item.image) want = item.image;
+        BOOL friends = [bar isKindOfClass:SGRLegacyTabBar.class] && i < ((SGRLegacyTabBar *)bar).sources.count
+            && SGRIsFriendsTabSource(((SGRLegacyTabBar *)bar).sources[i]);
+        if (friends) {
+            overlay.hidden = YES;
+            for (UIView *v in button.subviews) {
+                if (![v isKindOfClass:UILabel.class]) continue;
+                UILabel *name = (UILabel *)v;
+                if (![name.textColor isEqual:UIColor.whiteColor]) name.textColor = UIColor.whiteColor;
+            }
+            for (UIView *view in button.subviews) {
+                if (view != overlay && [view isKindOfClass:UIImageView.class]) view.hidden = YES;
+            }
+            SGRHomeFriendsLayoutTabOverlay(button, NO);
+            continue;
+        }
+        SGRHomeFriendsClearTabOverlay(button);
         // Create is selected while its menu is up, but is no tab to open: turnCreate draws it then.
         BOOL create = [bar isKindOfClass:SGRLegacyTabBar.class] && i < ((SGRLegacyTabBar *)bar).sources.count
             && isCreateSource(((SGRLegacyTabBar *)bar).sources[i]);
@@ -1307,6 +1323,12 @@ static void syncLensAccent(SGRLegacyTabBar *bar, UIView *host, SGRLegacyLens *le
         UIImageView *nativeIcon = objc_getAssociatedObject(button, &kGlyphOverlayKey);
         UITabBarItem *item = i < bar.items.count ? bar.items[i] : nil;
         UIImage *glyph = item.selectedImage ?: nativeIcon.image ?: item.image;
+        BOOL friends = i < bar.sources.count && SGRIsFriendsTabSource(bar.sources[i]);
+        if (friends) {
+            UIImageView *oldAccent = objc_getAssociatedObject(button, &kAccentIconKey);
+            oldAccent.hidden = YES;
+            continue;
+        }
         BOOL createOpen = i < bar.sources.count && isCreateSource(bar.sources[i]) && bar.awaitingCreateClose;
         if (createOpen && nativeIcon.image) glyph = nativeIcon.image;
         if (glyph) {
@@ -1670,6 +1692,14 @@ static void alignTabContent(UITabBar *bar) {
     NSUInteger index = item ? [self.items indexOfObject:item] : NSNotFound;
     if (index == NSNotFound || index >= self.sources.count) return;
     UIView *source = self.sources[index];
+    if (SGRIsFriendsTabSource(source)) {
+        NSArray<UIView *> *buttons = tabButtons(self);
+        UIView *anchor = (index < buttons.count ? buttons[index] : self);
+        UITabBarItem *keep = self.apartSelected ? nil : self.lastRealItem;
+        if (self.selectedItem != keep) self.selectedItem = keep;
+        SGRHomeFriendsToggleFromView(anchor);
+        return;
+    }
     if (isCreateSource(source)) {
         // The pill sits on Create while the menu is up and goes back to the open tab once it is gone.
         UIView *stockBar = self.stockBar;
@@ -1718,6 +1748,12 @@ static void alignTabContent(UITabBar *bar) {
     UIView *source = self.apartSource;
     UIView *stockBar = self.stockBar;
     if (!source) return;
+    if (SGRIsFriendsTabSource(source)) {
+        UIView *host = stockBar ? objc_getAssociatedObject(stockBar, &kHostKey) : nil;
+        UIView *trail = host ? objc_getAssociatedObject(host, &kTrailKey) : nil;
+        SGRHomeFriendsToggleFromView(trail.window ? trail : self);
+        return;
+    }
     if (isCreateSource(source)) {
         [self rememberOpenTab];
         self.createEpoch++;
@@ -1843,7 +1879,8 @@ static const CGFloat kLetGoOutside = 44;
     }
     UITabBarItem *item = [self itemAt:selectedPoint];
     NSUInteger itemIndex = item ? [self.items indexOfObject:item] : NSNotFound;
-    BOOL itemIsCreate = itemIndex != NSNotFound && itemIndex < self.sources.count && isCreateSource(self.sources[itemIndex]);
+    BOOL itemIsFriends = itemIndex != NSNotFound && itemIndex < self.sources.count && SGRIsFriendsTabSource(self.sources[itemIndex]);
+    BOOL itemIsCreate = (itemIndex != NSNotFound && itemIndex < self.sources.count && isCreateSource(self.sources[itemIndex])) || itemIsFriends;
 
     if (g.state == UIGestureRecognizerStateBegan) {
         self.gestureStartItem = self.selectedItem;
@@ -1871,7 +1908,7 @@ static const CGFloat kLetGoOutside = 44;
         setBarPressed(self, NO);
         [self holdPillFor:kLabelRepaint];
         // Create is selected before the bubble is let go, so it settles on Create and not back on the open tab.
-        if (itemIsCreate && !self.apartSelected) {
+        if (itemIsCreate && !itemIsFriends && !self.apartSelected) {
             self.selectedItem = item;
             if (stockBar) syncBar(stockBar);
         }
@@ -2028,7 +2065,7 @@ static void tapItem(UIView *stockBar, UITabBarItem *item) {
     SGRLegacyTabBar *bar = stockBar ? objc_getAssociatedObject(stockBar, &kBarKey) : nil;
     NSUInteger index = item ? [bar.items indexOfObject:item] : NSNotFound;
     if (index >= bar.sources.count) return;
-    if (!isCreateSource(bar.sources[index])) bar.selectedItem = item;
+    if (!isCreateSource(bar.sources[index]) && !SGRIsFriendsTabSource(bar.sources[index])) bar.selectedItem = item;
     [bar openItem:item];
 }
 
@@ -2392,6 +2429,14 @@ static void placeCompact(UIView *stockBar, SGRLegacyTabBar *bar, UIView *host, N
     }
     __weak UIView *weakStock = stockBar;
     if (lead) {
+        UIView *labelSource = sourceForItem(bar, leadItem);
+        BOOL leadIsFriends = SGRIsFriendsTabSource(labelSource);
+        lead.glyph.hidden = leadIsFriends;
+        if (leadIsFriends) {
+            SGRHomeFriendsLayoutTabOverlay(lead, YES);
+        } else {
+            SGRHomeFriendsClearTabOverlay(lead);
+        }
         if (tintedTabs() && leadImage) leadImage = templateOf(leadImage);
         if (lead.glyph.image != leadImage) lead.glyph.image = leadImage;
         // Search occupies the trailing field; the leading circle represents the last active tab.
@@ -2399,7 +2444,6 @@ static void placeCompact(UIView *stockBar, SGRLegacyTabBar *bar, UIView *host, N
         UIColor *leadTint = leadActive ? openTabColor() : UIColor.whiteColor;
         if (![lead.glyph.tintColor isEqual:leadTint]) lead.glyph.tintColor = leadTint;
         lead.item = leadItem;
-        UIView *labelSource = sourceForItem(bar, leadItem);
         lead.accessibilityLabel = labelSource ? labelIn(labelSource).text : nil;
         takeTaps(lead, labelSource);
         if (!lead.onTap) {
@@ -2411,6 +2455,14 @@ static void placeCompact(UIView *stockBar, SGRLegacyTabBar *bar, UIView *host, N
                 SGRLegacyTabBar *legacy = stock ? objc_getAssociatedObject(stock, &kBarKey) : nil;
                 SGRLegacyCircle *circle = weakLead;
                 BOOL musicTaps = SGHidden(SGRKeyNavbarCompact) || SGHidden(SGRKeyNavbarAutoSplit);
+                if (legacy) {
+                    NSUInteger idx = circle.item ? [legacy.items indexOfObject:circle.item] : NSNotFound;
+                    UIView *leadSource = idx != NSNotFound && idx < legacy.sources.count ? legacy.sources[idx] : nil;
+                    if (SGRIsFriendsTabSource(leadSource)) {
+                        SGRHomeFriendsToggleFromView(circle);
+                        return;
+                    }
+                }
                 if (sg_minimized && !musicTaps) {
                     SGRSetTabBarMinimized(NO, YES);
                     return;
@@ -2437,6 +2489,13 @@ static void placeCompact(UIView *stockBar, SGRLegacyTabBar *bar, UIView *host, N
         }
     }
     if (trail) {
+        BOOL trailIsFriends = SGRIsFriendsTabSource(trailSource);
+        trail.glyph.hidden = trailIsFriends;
+        if (trailIsFriends) {
+            SGRHomeFriendsLayoutTabOverlay(trail, YES);
+        } else {
+            SGRHomeFriendsClearTabOverlay(trail);
+        }
         if (tintedTabs() && trailImage) trailImage = templateOf(trailImage);
         if (trail.glyph.image != trailImage) trail.glyph.image = trailImage;
         UIColor *trailTint = trailSelected ? openTabColor() : UIColor.whiteColor;
@@ -2452,6 +2511,16 @@ static void placeCompact(UIView *stockBar, SGRLegacyTabBar *bar, UIView *host, N
                 UIView *stock = weakStock;
                 SGRLegacyTabBar *legacy = stock ? objc_getAssociatedObject(stock, &kBarKey) : nil;
                 SGRLegacyCircle *circle = weakTrail;
+                if (legacy) {
+                    NSUInteger apartIndex = (legacy.folded && legacy.apartItem) ? [legacy.items indexOfObject:legacy.apartItem] : NSNotFound;
+                    UIView *apartSource = legacy.folded
+                        ? (apartIndex < legacy.sources.count ? legacy.sources[apartIndex] : nil)
+                        : legacy.apartSource;
+                    if (SGRIsFriendsTabSource(apartSource)) {
+                        SGRHomeFriendsToggleFromView(circle);
+                        return;
+                    }
+                }
                 BOOL musicTaps = SGHidden(SGRKeyNavbarCompact) || SGHidden(SGRKeyNavbarAutoSplit);
                 if (musicTaps && sg_minimized && legacy && !circle.holdsCreate) {
                     NSUInteger apartIndex = (legacy.folded && legacy.apartItem) ? [legacy.items indexOfObject:legacy.apartItem] : NSNotFound;
@@ -3014,7 +3083,7 @@ static void syncBarCore(UIView *stockBar, BOOL rescanSelection) {
     // button. A modal results page or a missing control falls back to native.
     BOOL wasSearchMode = sg_searchMode;
     UIView *open = bottomSearch ? (bar.apartSelected ? apartSource : sourceForItem(bar, bar.lastRealItem)) : nil;
-    if (open && !SGRIsSearchTab(open) && !isCreateSource(open) && !bar.awaitingCreateClose) bar.lastNonSearchSource = open;
+    if (open && !SGRIsSearchTab(open) && !isCreateSource(open) && !SGRIsFriendsTabSource(open) && !bar.awaitingCreateClose) bar.lastNonSearchSource = open;
     // Browse's controller can return while the item cache still points at the
     // previous presentation. The live selected stock tab is authoritative.
     UIView *active = bottomSearch && rescanSelection ? (activeStockSource(stockBar) ?: open) : open;

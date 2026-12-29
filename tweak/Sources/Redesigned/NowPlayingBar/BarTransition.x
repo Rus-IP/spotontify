@@ -28,6 +28,7 @@
 #import "Core/SGCore.h"
 #import "Redesigned/NowPlayingBar/NowPlayingBar.h"
 #import "Redesigned/Kit/SGRTokens.h"
+#import "Redesigned/Kit/SGRSideways.h"
 #import "Redesigned/Navbar/Navbar.h"
 #import "Redesigned/Navbar/TabBarColor.h"
 
@@ -378,6 +379,8 @@ static id ivarNamed(id object, const char *name) {
 }
 
 static void backCompactSnapshots(id transition, id<UIViewControllerContextTransitioning> context) {
+    if (!SGBelowiOS26() && !SGRReduceMotion() && !SGRSideways(context.containerView.window)
+        && context.containerView.traitCollection.horizontalSizeClass != UIUserInterfaceSizeClassRegular) return;
     UIView *npbView = ivarNamed(transition, "npbView");
     if (!SGRPlayerMeetsMinimizedBar()) backWithGlass(ivarNamed(transition, "npbSnapshotView"), npbView, @"bar", NO);
     backWithGlass(ivarNamed(transition, "tabBarSnapshotView"), ivarNamed(transition, "tabBarView"), @"tab bar", YES);

@@ -38,6 +38,14 @@ void SGRHomeLegacyResetFilterSelection(void);
 // nothing unless Friends Activity and the Home look were on at launch (SGRHomeFriendsOn). Safe on every pass.
 BOOL SGRHomeFriendsOn(void);
 void SGRHomeFriendsLayout(UIView *host, CGRect face, UIView *faceView);
+// Caches the user's real avatar photo and remembers the weak side-drawer face control, even when the header hides it.
+void SGRHomeFriendsCaptureFace(UIView *face);
+UIImage *SGRHomeFriendsOwnPicture(void);
+// Opens or closes the Friends popover anchored to a view (e.g. a bottom tab bar item or circle).
+void SGRHomeFriendsToggleFromView(UIView *anchor);
+// Renders the live avatar, listening badge, and comet ring on a tab bar button or circle platter.
+void SGRHomeFriendsLayoutTabOverlay(UIView *buttonOrPlatter, BOOL isCircle);
+void SGRHomeFriendsClearTabOverlay(UIView *buttonOrPlatter);
 // Optional per-host callback invoked on main when friends listening state changes (e.g. to refresh a header ring).
 void SGRHomeFriendsRegisterRefresh(UIView *host, dispatch_block_t refresh);
 // Draws Home's revolving green comet ring around a header glass capsule while friends are listening now.

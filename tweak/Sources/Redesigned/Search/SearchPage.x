@@ -48,6 +48,10 @@ static __weak UICollectionView *sg_list;
 static __weak UIStackView *sg_row;
 static __weak UIView *sg_scrim;
 
+void SGRSearchHeaderRefresh(void) {
+    [sg_row setNeedsLayout];
+}
+
 static void vanish(UIView *view) {
     if (!view) return;
     if (view.alpha != 0) view.alpha = 0;
@@ -325,12 +329,26 @@ static void layoutHeader(UIStackView *row) {
         row.semanticContentAttribute = turned;
         [row setNeedsLayout];
     }
+    if (face) SGRHomeFriendsCaptureFace(face);
+    BOOL friendsInBar = SGRNavbarHasFriendsTab();
+    UIView *vanishedFace = nil;
+    if (friendsInBar && face) {
+        vanish(face);
+        UIView *facePane = objc_getAssociatedObject(face, &kFaceGlassKey);
+        if (facePane) facePane.hidden = YES;
+        vanishedFace = face;
+        face = nil;
+    } else if (face && !face.userInteractionEnabled && face.accessibilityElementsHidden) {
+        face.alpha = 1;
+        face.userInteractionEnabled = YES;
+        face.accessibilityElementsHidden = NO;
+    }
     // In a pill the avatar stands in the middle of its end, as on Home and in the Library, and the pill ends at the
     // page's margin, where the row does. With no pill (no camera beside it, on iOS 26) the avatar ends there itself,
     // in line with the search field. Leading: the row runs against the page here (above).
     NSDirectionalEdgeInsets margins = row.layoutMarginsRelativeArrangement ? row.directionalLayoutMargins : NSDirectionalEdgeInsetsZero;
     CGFloat inset = face && ((camera && codesEnabled) || SGBelowiOS26()) ? kPillPad : 0;
-    if (face && margins.leading != inset) {
+    if (margins.leading != inset) {
         margins.leading = inset;
         // Or the row's margins take in the status bar as it scrolls under it, and its buttons move apart from the title.
         row.insetsLayoutMarginsFromSafeArea = NO;
@@ -358,11 +376,15 @@ static void layoutHeader(UIStackView *row) {
     // the left edge after we reverse the row to put the avatar on the right;
     // translate the *button* beside the avatar without altering the stack.
     // A transform preserves hit testing and survives the next SwiftUI layout.
-    BOOL grouped = camera && codesEnabled && face;
+    BOOL cameraShown = camera && codesEnabled;
+    BOOL grouped = cameraShown && face != nil;
     if (camera) {
-        if (grouped) {
-            // From the avatar's edge: with friends listening beside it, it is wider.
-            CGFloat x = (rtl ? CGRectGetMaxX(face.frame) + kPillFaceGap : CGRectGetMinX(face.frame) - kPillFaceGap) - camera.bounds.size.width / 2;
+        if (cameraShown) {
+            CGFloat cameraPad = (kPillHeight - camera.bounds.size.width) / 2;
+            CGFloat x = grouped
+                // From the avatar's edge: with friends listening beside it, it is wider.
+                ? (rtl ? CGRectGetMaxX(face.frame) + kPillFaceGap : CGRectGetMinX(face.frame) - kPillFaceGap) - camera.bounds.size.width / 2
+                : (rtl ? cameraPad : row.bounds.size.width - camera.bounds.size.width - cameraPad);
             // The arrangeable's own x remains stable before the transform.
             // A different transform from a previous pass is not included in center.
             CGFloat baseX = camera.center.x - camera.bounds.size.width / 2;
@@ -377,7 +399,7 @@ static void layoutHeader(UIStackView *row) {
             camera.transform = CGAffineTransformIdentity;
         }
     }
-    sg_camera = grouped ? camera : nil;
+    sg_camera = cameraShown ? camera : nil;
     // The group helper measures in row coordinates. Clear its previous
     // scroll transform BEFORE assigning its resting frame, not afterwards.
     UIView *oldHolder = objc_getAssociatedObject(row, &kHeaderGroupKey);
@@ -386,8 +408,11 @@ static void layoutHeader(UIStackView *row) {
     if (SGBelowiOS26()) oldFriendsHost.transform = CGAffineTransformIdentity;
     // The camera is wider than the avatar, and its end of the pill is inside it, so both icons stand half the height in.
     CGFloat cameraPad = (kPillHeight - camera.bounds.size.width) / 2;
-    UIView *pane = SGRGlassGroupPill(row, grouped ? @[camera, face] : @[], &kHeaderGroupKey, kPillHeight, rtl ? kPillPad : cameraPad, rtl ? cameraPad : kPillPad);
-    UIView *facePane = objc_getAssociatedObject(face, &kFaceGlassKey);
+    NSArray<UIView *> *pillViews = grouped ? @[camera, face] : (cameraShown ? @[camera] : @[]);
+    CGFloat leftPad = grouped ? (rtl ? kPillPad : cameraPad) : cameraPad;
+    CGFloat rightPad = grouped ? (rtl ? cameraPad : kPillPad) : cameraPad;
+    UIView *pane = SGRGlassGroupPill(row, pillViews, &kHeaderGroupKey, kPillHeight, leftPad, rightPad);
+    UIView *facePane = objc_getAssociatedObject(face ?: vanishedFace, &kFaceGlassKey);
     if (pane) {
         facePane.hidden = YES;
         if (!SGHidden(SGRKeyBottomSearch) || pane.superview != row) pane.superview.transform = CGAffineTransformIdentity;
@@ -423,14 +448,15 @@ static void layoutHeader(UIStackView *row) {
             friendsHost.hidden = NO;
         } else if (friendsHost) {
             friendsHost.hidden = YES;
+            SGRHomeFriendsLayoutRing(friendsHost, CGSizeZero, 0);
         }
     }
-    CGFloat trailing = face ? CGRectGetMinX(face.frame) - SGRGrid : row.bounds.size.width;
-    if (camera && codesEnabled && face) trailing = MIN(trailing, CGRectGetMinX(camera.frame) - SGRGrid);
+    CGFloat trailing = face ? CGRectGetMinX(face.frame) - SGRGrid : (cameraShown ? CGRectGetMinX(camera.frame) - SGRGrid : row.bounds.size.width);
+    if (cameraShown && face) trailing = MIN(trailing, CGRectGetMinX(camera.frame) - SGRGrid);
     CGFloat height = ceil(font.lineHeight);
     CGFloat leading = 0;
     if (rtl) {
-        leading = face ? CGRectGetMaxX(grouped ? camera.frame : face.frame) + SGRGrid : 0;
+        leading = cameraShown ? CGRectGetMaxX(camera.frame) + SGRGrid : (face ? CGRectGetMaxX(face.frame) + SGRGrid : 0);
         trailing = row.bounds.size.width;
     }
     CGRect frame = CGRectMake(leading, round(CGRectGetMidY(row.bounds) - height / 2), MAX(0, trailing - leading), height);

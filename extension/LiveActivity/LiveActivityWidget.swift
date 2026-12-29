@@ -570,44 +570,85 @@ private struct QueueView: View {
 // What a tap on the strip opens: the page the song plays from, nil in the other views or when it plays from none.
 // The card's widgetURL as well as the name's Link, since a Link on the lock screen is not sure to open anything.
 private func contextURL(_ state: State) -> URL? {
-    guard state.view == .strip, let uri = state.contextURI, state.contextName?.isEmpty == false else { return nil }
+    guard state.view == .strip, let uri = state.contextURI, !uri.isEmpty, state.contextName?.isEmpty == false else { return nil }
     return URL(string: uri)
 }
 
-private func contextSymbol(_ uri: String) -> String {
-    if uri.contains(":collection") { return "heart.text.square" }
-    if uri.hasPrefix("spotify:album:") { return "square.stack" }
-    if uri.hasPrefix("spotify:artist:") { return "music.mic" }
-    if uri.hasPrefix("spotify:show:") { return "mic" }
+private func contextSymbol(uri: String?, kind: String?) -> String {
+    if let kind {
+        switch kind {
+        case "autoplay": return "sparkles"
+        case "queue": return "text.line.last.and.arrowtriangle.forward"
+        case "radio": return "dot.radiowaves.left.and.right"
+        case "search": return "magnifyingglass"
+        case "local": return "folder"
+        case "dj": return "waveform"
+        case "collection": return "heart.text.square"
+        case "album": return "square.stack"
+        case "artist": return "music.mic"
+        case "show": return "mic"
+        case "audiobook": return "book.closed"
+        case "playlist": return "music.note.list"
+        case "track": return "music.note"
+        default: break
+        }
+    }
+    if let uri {
+        if uri.contains(":collection") { return "heart.text.square" }
+        if uri.hasPrefix("spotify:album:") { return "square.stack" }
+        if uri.hasPrefix("spotify:artist:") { return "music.mic" }
+        if uri.hasPrefix("spotify:show:") { return "mic" }
+        if uri.hasPrefix("spotify:station:") || uri.hasPrefix("spotify:radio:") { return "dot.radiowaves.left.and.right" }
+        if uri.hasPrefix("spotify:audiobook:") { return "book.closed" }
+    }
     return "music.note.list"
 }
 
-// One row about 48 points high: the page's name, then a button a repeat mode and the heart. Each button sets one
-// state rather than stepping to the next, so a tap does what it shows however late the card is. One not lit is a
-// Toggle, which the system lights the moment it is tapped; one lit is a button, which the system leaves lit.
+// One row about 48 points high: the page's name (or a non-linkable status label when there is no page),
+// then a button a repeat mode and the heart. Each button sets one state rather than stepping to the next,
+// so a tap does what it shows however late the card is. One not lit is a Toggle, which the system lights
+// the moment it is tapped; one lit is a button, which the system leaves lit.
 private struct StripView: View {
     let state: State
 
     var body: some View {
         HStack(spacing: 4) {
-            if let url = contextURL(state), let name = state.contextName, let uri = state.contextURI {
-                Link(destination: url) {
+            if let name = state.contextName, !name.isEmpty {
+                let symbol = contextSymbol(uri: state.contextURI, kind: state.contextKind)
+                if let url = contextURL(state) {
+                    Link(destination: url) {
+                        HStack(spacing: 6) {
+                            Image(systemName: symbol)
+                                .font(.subheadline.weight(.semibold))
+                            StripName(name: name)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.white.opacity(0.5))
+                        }
+                        .padding(.leading, 8)
+                        .padding(.trailing, 4)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 36)
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Open \(name)")
+                    .invalidatableContent()
+                } else {
                     HStack(spacing: 6) {
-                        Image(systemName: contextSymbol(uri))
+                        Image(systemName: symbol)
                             .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.75))
                         StripName(name: name)
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.white.opacity(0.5))
+                            .foregroundStyle(.white.opacity(0.78))
                     }
                     .padding(.leading, 8)
                     .padding(.trailing, 4)
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .frame(height: 36)
-                    .contentShape(Rectangle())
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(name)
+                    .invalidatableContent()
                 }
-                .accessibilityLabel("Open \(name)")
-                .invalidatableContent()
             } else {
                 Spacer(minLength: 0)
             }

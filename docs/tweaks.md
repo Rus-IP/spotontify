@@ -1030,8 +1030,12 @@ Shared:
                   the mod's own (Player/SleepTimer.m: 15 min, 30 min, 1 hour, End of track, End of album) that fades
                   the sound out and pauses Spotify, and stays set when the card is switched off, or the strip, one row
                   about 48 points high with nothing the system's player has: the playlist, album or artist the song plays
-                  from (the context's URI, its name from the state's contextMetadata context_description), which a tap
-                  opens through the card's widgetURL and a Link, then a button for each repeat mode (repeat:0|1|2, each
+                  from (the context's URI, its name from the state's contextMetadata context_description, resolved
+                  by SGLiveActivityContext.m across playlists, DJ, collections, albums, artists, radio/stations, shows
+                  and audiobooks), which a tap opens through the card's widgetURL and a Link; when there is no openable
+                  page (autoplay recommendations, manual queue, search, local files, or missing context metadata), the
+                  strip shows a muted status label with a matching icon (contextKind) and no chevron instead of leaving
+                  the left side blank, then a button for each repeat mode (repeat:0|1|2, each
                   setting its mode rather than stepping on) and a heart that only adds to Liked Songs. A button not lit
                   is a Toggle, so the system lights it at the tap; a lit one is a plain button. Spotify's state shows a new
                   repeat mode a moment late, so the card shows the mode tapped until the state agrees (6 s at most), or

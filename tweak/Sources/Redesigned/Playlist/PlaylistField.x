@@ -156,6 +156,31 @@ static NSInteger playlistKindForURI(NSString *uri) {
     return -1;
 }
 
+static NSString *diagSafePlaylistURI(NSString *uri) {
+    if (!uri.length) return @"(nil)";
+    if ([uri hasPrefix:@"spotify:local:"]) return @"spotify:local:(redacted)";
+    NSArray<NSString *> *parts = [uri componentsSeparatedByString:@":"];
+    if (parts.count >= 3 && [parts[0] isEqualToString:@"spotify"] && [parts[1] isEqualToString:@"user"]) {
+        NSMutableArray<NSString *> *masked = [parts mutableCopy];
+        masked[2] = @"<user>";
+        return [masked componentsJoinedByString:@":"];
+    }
+    return uri;
+}
+
+static NSString *diagColorString(UIColor *color) {
+    if (!color) return @"nil";
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if ([color getRed:&r green:&g blue:&b alpha:&a]) {
+        return [NSString stringWithFormat:@"rgba(%.3f,%.3f,%.3f,%.2f)", r, g, b, a];
+    }
+    CGFloat w = 0;
+    if ([color getWhite:&w alpha:&a]) {
+        return [NSString stringWithFormat:@"white(%.3f,%.2f)", w, a];
+    }
+    return @"non-rgb";
+}
+
 static UIColor *seedColorForPlaylistURI(NSString *uri) {
     if (!uri.length) return nil;
     BOOL isLiked = [uri isEqualToString:@"spotify:collection:tracks"];
@@ -165,9 +190,12 @@ static UIColor *seedColorForPlaylistURI(NSString *uri) {
                   [parts[1] isEqualToString:@"user"] && [parts[3] isEqualToString:@"collection"];
     }
     BOOL isLocal = !isLiked && [uri containsString:@"local-files"];
-    if (!isLiked && !isLocal) return nil;
-    UIImage *cover = isLiked ? SGRLikedSongsCover() : SGRLocalFilesCover();
-    return cover ? SGRPageColorForImage(cover) : nil;
+    UIImage *cover = (isLiked || isLocal) ? (isLiked ? SGRLikedSongsCover() : SGRLocalFilesCover()) : nil;
+    UIColor *color = cover ? SGRPageColorForImage(cover) : nil;
+    SGLog(@"[DIAG:liked-veil] seed uri=%@ isLiked=%d isLocal=%d cover=%d(%.0fx%.0f) color=%@",
+          diagSafePlaylistURI(uri), isLiked, isLocal, cover != nil,
+          cover ? cover.size.width : 0, cover ? cover.size.height : 0, diagColorString(color));
+    return color;
 }
 
 %hook _TtC35ListUXPlatform_FreeTierPlaylistImpl17FTPViewController

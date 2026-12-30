@@ -116,17 +116,66 @@ void SGRFieldRecordTappedCover(UIImage *image) {
     sg_tappedCoverAt = image ? CACurrentMediaTime() : 0;
 }
 
-static UIColor *resolveVeilColor(NSString *uri, UIColor *fallbackColor) {
+static NSString *diagSafeFieldURI(NSString *uri) {
+    if (!uri.length) return @"(nil)";
+    if ([uri hasPrefix:@"spotify:local:"]) return @"spotify:local:(redacted)";
+    NSArray<NSString *> *parts = [uri componentsSeparatedByString:@":"];
+    if (parts.count >= 3 && [parts[0] isEqualToString:@"spotify"] && [parts[1] isEqualToString:@"user"]) {
+        NSMutableArray<NSString *> *masked = [parts mutableCopy];
+        masked[2] = @"<user>";
+        return [masked componentsJoinedByString:@":"];
+    }
+    return uri;
+}
+
+static NSString *diagColorString(UIColor *color) {
+    if (!color) return @"nil";
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if ([color getRed:&r green:&g blue:&b alpha:&a]) {
+        return [NSString stringWithFormat:@"rgba(%.3f,%.3f,%.3f,%.2f)", r, g, b, a];
+    }
+    CGFloat w = 0;
+    if ([color getWhite:&w alpha:&a]) {
+        return [NSString stringWithFormat:@"white(%.3f,%.2f)", w, a];
+    }
+    return @"non-rgb";
+}
+
+static NSString *diagCGColorString(CGColorRef cg) {
+    if (!cg) return @"nil";
+    return diagColorString([UIColor colorWithCGColor:cg]);
+}
+
+static UIColor *resolveVeilColor(NSString *uri, UIColor *fallbackColor, NSString **outDiag) {
     NSString *clean = cleanPageURI(uri);
     UIImage *cover = sg_tappedCover;
     CFTimeInterval age = CACurrentMediaTime() - sg_tappedCoverAt;
     sg_tappedCover = nil;
     sg_tappedCoverAt = 0;
-    if (isCoverlessPageURI(clean)) return nil;
-    UIColor *cached = [pageColorCache() objectForKey:clean];
-    if (cached) return cached;
-    if (cover && age >= 0 && age <= kTappedCoverAge) return SGRPageColorForImage(cover);
-    return fallbackColor;
+    BOOL coverless = isCoverlessPageURI(clean);
+    UIColor *cached = coverless ? nil : [pageColorCache() objectForKey:clean];
+    BOOL tapValid = (!coverless && !cached && cover && age >= 0 && age <= kTappedCoverAge);
+    UIColor *resolved = nil;
+    NSString *source = @"none";
+    if (coverless) {
+        source = @"coverless";
+    } else if (cached) {
+        resolved = cached;
+        source = @"cache";
+    } else if (tapValid) {
+        resolved = SGRPageColorForImage(cover);
+        source = resolved ? @"tappedCover" : @"tappedCover-nil";
+    } else if (fallbackColor) {
+        resolved = fallbackColor;
+        source = @"fallback";
+    }
+    if (outDiag) {
+        *outDiag = [NSString stringWithFormat:@"src=%@ resolved=%@ cached=%@ tap=%d(%.0fx%.0f age=%.3fs) fallback=%@",
+                    source, diagColorString(resolved), diagColorString(cached),
+                    cover != nil, cover ? cover.size.width : 0, cover ? cover.size.height : 0,
+                    cover ? age : -1, diagColorString(fallbackColor)];
+    }
+    return resolved;
 }
 
 static const NSTimeInterval kSpinnerDelay = 0.10;
@@ -141,6 +190,7 @@ static const NSTimeInterval kSpinnerDelay = 0.10;
 @property (nonatomic) BOOL seenInWindow;
 @property (nonatomic) BOOL hostOwned;
 @property (nonatomic, readonly) BOOL colored;
+- (CGColorRef)paintCGColor;
 - (void)applyBackdropColor:(UIColor *)color;
 - (void)scheduleSpinnerAfter:(NSTimeInterval)delay;
 - (void)stopSpinner;
@@ -156,6 +206,10 @@ static const NSTimeInterval kSpinnerDelay = 0.10;
 
 - (BOOL)colored {
     return _colored;
+}
+
+- (CGColorRef)paintCGColor {
+    return _paint.backgroundColor;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -261,6 +315,24 @@ static const NSTimeInterval kSpinnerDelay = 0.10;
 
 @end
 
+static void diagLogVeilCreated(SGRFieldVeil *veil, NSString *detail) {
+    if (!veil) return;
+    SGLog(@"[DIAG:liked-veil] veilCreate host=%d uri=%@ %@ colored=%d paint=%@ alpha=%.2f sz=%.0fx%.0f",
+          veil.hostOwned, diagSafeFieldURI(veil.pageURI), detail ?: @"",
+          veil.colored, diagCGColorString([veil paintCGColor]), veil.alpha,
+          veil.bounds.size.width, veil.bounds.size.height);
+}
+
+static void diagLogApplyColor(NSString *uri, UIColor *color, BOOL mainColor, BOOL solidBlack,
+                              BOOL wasColored, BOOL applied, CGColorRef paintCG,
+                              CFTimeInterval heldSince, NSString *skip) {
+    BOOL skippedColored = [skip isEqualToString:@"alreadyColored"];
+    SGLog(@"[DIAG:liked-veil] applyColor uri=%@ color=%@ main=%d solidBlack=%d wasColored=%d skipped=%d applied=%d skip=%@ paint=%@ dt=%.0fms",
+          diagSafeFieldURI(uri), diagColorString(color), mainColor, solidBlack,
+          wasColored, skippedColored, applied, skip, diagCGColorString(paintCG),
+          heldSince > 0 ? (CACurrentMediaTime() - heldSince) * 1000 : -1);
+}
+
 static NSMutableArray<SGRPushSkeletonHandler> *sg_pushSkeletonHandlers;
 
 void SGRRegisterPushSkeleton(SGRPushSkeletonHandler handler) {
@@ -302,12 +374,13 @@ static void mountHostVeilInternal(UIView *hostView,
     veil.createdAt = CACurrentMediaTime();
     if (hostView.window) veil.seenInWindow = YES;
 
+    NSString *resolveDiag = nil;
     if (keyForBounds && draw) {
         SGRSkeleton *skeleton = [[SGRSkeleton alloc] initWithFrame:veil.bounds];
         skeleton.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [veil addSubview:skeleton];
         veil.skeleton = skeleton;
-        [veil applyBackdropColor:resolveVeilColor(veil.pageURI, fallbackColor)];
+        [veil applyBackdropColor:resolveVeilColor(veil.pageURI, fallbackColor, &resolveDiag)];
 
         NSString *initialKey = keyForBounds(hostView, frame.size);
         veil.skeletonKey = initialKey;
@@ -327,9 +400,10 @@ static void mountHostVeilInternal(UIView *hostView,
             drawCopy(v.skeleton, h);
         };
     } else {
-        [veil applyBackdropColor:resolveVeilColor(veil.pageURI, fallbackColor)];
+        [veil applyBackdropColor:resolveVeilColor(veil.pageURI, fallbackColor, &resolveDiag)];
         [veil scheduleSpinnerAfter:kSpinnerDelay];
     }
+    diagLogVeilCreated(veil, resolveDiag);
 
     [hostView addSubview:veil];
     objc_setAssociatedObject(hostView, &kHostVeilKey, veil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -689,7 +763,15 @@ static BOOL ancestorFading(UIView *page, UIView *host) {
 }
 
 - (void)applyColor:(UIColor *)color animated:(BOOL)animated {
-    if (!color || _solidBlack || CGColorEqualToColor(color.CGColor, _color.CGColor)) return;
+    BOOL sameColor = (color && CGColorEqualToColor(color.CGColor, _color.CGColor));
+    if (!color || _solidBlack || sameColor) {
+        if (_veil) {
+            diagLogApplyColor(_pageURI, color, _mainColor, _solidBlack, _veil.colored, NO,
+                              [_veil paintCGColor], _heldSince,
+                              !color ? @"nil" : (_solidBlack ? @"solidBlack" : @"sameColor"));
+        }
+        return;
+    }
     CALayer *shown = _solid.presentationLayer ?: _solid;
     id from = (__bridge id)shown.backgroundColor;
     _color = color;
@@ -709,8 +791,17 @@ static BOOL ancestorFading(UIView *page, UIView *host) {
         fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
         [_solid addAnimation:fade forKey:@"backgroundColor"];
     }
+    BOOL hadVeil = (_veil != nil);
+    BOOL veilWasColored = hadVeil ? _veil.colored : NO;
+    BOOL appliedToVeil = NO;
     if (_veil && _mainColor && !_solidBlack && !_veil.colored) {
         [_veil applyBackdropColor:color];
+        appliedToVeil = YES;
+    }
+    if (hadVeil) {
+        NSString *skip = appliedToVeil ? @"none" : (!_mainColor ? @"notMain" : (_solidBlack ? @"solidBlack" : @"alreadyColored"));
+        diagLogApplyColor(_pageURI, color, _mainColor, _solidBlack, veilWasColored, appliedToVeil,
+                          [_veil paintCGColor], _heldSince, skip);
     }
     [NSNotificationCenter.defaultCenter postNotificationName:SGRFieldColorChangedNotification object:self];
 }
@@ -838,6 +929,8 @@ static BOOL listState(UIScrollView *list, NSString **outPrint) {
             if (_mainColor && !_solidBlack && !CGColorEqualToColor(_color.CGColor, SGRPageColorFor(nil).CGColor)) {
                 [_veil applyBackdropColor:_color];
             }
+            diagLogVeilCreated(_veil, [NSString stringWithFormat:@"src=hold field=%@ main=%d solidBlack=%d",
+                                       diagColorString(_color), _mainColor, _solidBlack]);
             if (waits) [_veil scheduleSpinnerAfter:kSpinnerDelay];
             NSString *clean = cleanPageURI(_pageURI);
             _revisit = clean.length && ([pageColorCache() objectForKey:clean] != nil || [layoutCache() objectForKey:clean] != nil);
@@ -989,6 +1082,10 @@ static BOOL listState(UIScrollView *list, NSString **outPrint) {
     static NSUInteger logged;
     if (logged++ < 8) SGLog(@"redesign kit: page shown whole after %.0f ms%@, %@", (CACurrentMediaTime() - _heldSince) * 1000,
                             skeleton ? @" from its skeleton" : @"", why);
+    SGLog(@"[DIAG:liked-veil] reveal uri=%@ host=%d colored=%d paint=%@ alpha=%.2f field=%@ dt=%.0fms why=%@",
+          diagSafeFieldURI(pageURI), veil.hostOwned, veil.colored,
+          diagCGColorString([veil paintCGColor]), veil.alpha,
+          diagColorString(_color), (CACurrentMediaTime() - _heldSince) * 1000, why);
     // Smooth short crossfade so the loaded page settles seamlessly over the ambient veil.
     [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut animations:^{
         veil.alpha = 0;

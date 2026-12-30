@@ -64,9 +64,11 @@ NSString *const SGRLibraryListIdentifier = @"YourLibraryContent.collectionView";
 // (kGroupPad), so it ends at the page's margin of 16, as Home's does.
 static const CGFloat kRowInset = 14;
 static __weak UIView *sg_rootHeader;
-static char kTitleKey, kRowWatchedKey, kGroupGlassKey, kFolderGroupKey, kFriendsHostKey;
+static __weak UIView *sg_rootView;
+static char kTitleKey, kRowWatchedKey, kGroupGlassKey, kFolderGroupKey, kFriendsHostKey, kFaceConcealedKey;
 
 void SGRLibraryHeaderRefresh(void) {
+    [sg_rootView setNeedsLayout];
     [sg_rootHeader setNeedsLayout];
 }
 
@@ -290,14 +292,15 @@ static NSArray<UIView *> *placeRoot(UIView *header) {
     if (face) SGRHomeFriendsCaptureFace(face);
     BOOL friendsInBar = SGRNavbarHasFriendsTab();
     if (friendsInBar && face) {
-        vanish(face);
+        SGRConceal(face);
+        objc_setAssociatedObject(face, &kFaceConcealedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         UIView *faceRound = objc_getAssociatedObject(face, &kRoundGlassKey);
         if (faceRound) faceRound.hidden = YES;
         face = nil;
-    } else if (face && !face.userInteractionEnabled && face.accessibilityElementsHidden) {
-        face.alpha = 1;
-        face.userInteractionEnabled = YES;
-        face.accessibilityElementsHidden = NO;
+    } else if (face && (objc_getAssociatedObject(face, &kFaceConcealedKey) || (!face.userInteractionEnabled && face.accessibilityElementsHidden))) {
+        SGRReveal(face);
+        objc_setAssociatedObject(face, &kFaceConcealedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (face.alpha < 1) face.alpha = 1;
     }
     if (face) [trailing addObject:face];
     if (!trailing.count) return trailing;
@@ -697,6 +700,7 @@ static void clearFilterStripe(UIView *header) {
 }
 
 static void layoutRoot(UIView *page) {
+    sg_rootView = page;
     UIView *header = childNamed(page, @"YourLibraryHeaderView");
     if (!header && SGSpotifyUses92Architecture()) {
         static char kModernHeaderKey;

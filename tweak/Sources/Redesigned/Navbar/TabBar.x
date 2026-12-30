@@ -44,7 +44,7 @@ static inline BOOL SGRIsBarAutoSplit(void) {
     return SGHidden(SGRKeyNavbarAutoSplit);
 }
 
-static char kBarKey, kApartBarKey, kHostKey, kFadeKey, kSearchPillKey, kTabNameKey, kPlatterSubKey, kPlatterTouchedKey;
+static char kBarKey, kApartBarKey, kHostKey, kFadeKey, kSearchPillKey, kTabNameKey, kPlatterSubKey, kPlatterTouchedKey, kFriendsCatcherKey;
 // On a UITabBarItem: the names of the Encore icons its image and selectedImage were drawn from (see fillBar).
 static char kGlyphNamesKey, kAppleIconsKey, kOwnIconKey, kModeTagKey, kActiveTintKey, kDrawnFromKey;
 // The glass row and inline slot in the window as the now playing card was last told of them (syncBar), CGRectNull for none.
@@ -432,6 +432,69 @@ static UIImage *clearTabGlyph(void) {
     return image;
 }
 
+// Intercepts taps on the Friends tab from SGRTabBarHost before touches reach UITabBar / _UILiquidLensView.
+@interface SGRFriendsTabCatcher : UIControl
+@property (nonatomic, weak) UIView *anchor;
+@property (nonatomic, weak) UIView *ownerBar;
+@end
+
+@implementation SGRFriendsTabCatcher
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.backgroundColor = UIColor.clearColor;
+    self.isAccessibilityElement = NO;
+    self.accessibilityElementsHidden = YES;
+    [self addTarget:self action:@selector(tapped) forControlEvents:UIControlEventTouchUpInside];
+    return self;
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *bar = self.ownerBar;
+    if (!bar || bar.hidden || bar.alpha < 0.01) return nil;
+    return [super hitTest:point withEvent:event];
+}
+
+- (void)tapped {
+    UIView *anchor = self.anchor;
+    if (anchor.window) SGRHomeFriendsToggleFromView(anchor);
+}
+@end
+
+static void updateFriendsCatcher(SGRSystemTabBar *bar, UIView *anchor, UIView *platter, BOOL isCircle) {
+    SGRFriendsTabCatcher *catcher = objc_getAssociatedObject(bar, &kFriendsCatcherKey);
+    UIView *host = bar.superview;
+    if (!anchor || !host || bar.hidden || bar.alpha < 0.01) {
+        if (catcher) {
+            catcher.anchor = nil;
+            catcher.hidden = YES;
+        }
+        return;
+    }
+    CGRect rect = [host convertRect:anchor.bounds fromView:anchor];
+    if (!isCircle && platter && platter.bounds.size.height > 1) {
+        CGRect platterRect = [host convertRect:platter.bounds fromView:platter];
+        rect.origin.y = MIN(rect.origin.y, platterRect.origin.y);
+        rect.size.height = MAX(CGRectGetMaxY(rect), CGRectGetMaxY(platterRect)) - rect.origin.y;
+    }
+    if (rect.size.width < 1 || rect.size.height < 1) {
+        if (catcher) {
+            catcher.anchor = nil;
+            catcher.hidden = YES;
+        }
+        return;
+    }
+    if (!catcher) {
+        catcher = [SGRFriendsTabCatcher new];
+        catcher.ownerBar = bar;
+        objc_setAssociatedObject(bar, &kFriendsCatcherKey, catcher, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    catcher.anchor = anchor;
+    if (catcher.superview != host) [host addSubview:catcher];
+    else if (host.subviews.lastObject != catcher) [host bringSubviewToFront:catcher];
+    if (!CGRectEqualToRect(catcher.frame, rect)) catcher.frame = rect;
+    catcher.hidden = NO;
+}
+
 static void layoutFriendsOverlays(SGRSystemTabBar *bar) {
     if (!bar) return;
     UIView *platter = SGRTabBarPlatter(bar);
@@ -440,6 +503,7 @@ static void layoutFriendsOverlays(SGRSystemTabBar *bar) {
         SGRHomeFriendsClearTabOverlay(bar);
         SGRHomeFriendsClearTabOverlay(platter);
         for (UIView *btn in buttons) SGRHomeFriendsClearTabOverlay(btn);
+        updateFriendsCatcher(bar, nil, nil, NO);
         return;
     }
     BOOL singleFriends = bar.sources.count == 1 && SGRIsFriendsTabSource(bar.sources.firstObject);
@@ -451,17 +515,21 @@ static void layoutFriendsOverlays(SGRSystemTabBar *bar) {
         } else {
             SGRHomeFriendsLayoutTabOverlay(bar, YES);
         }
+        updateFriendsCatcher(bar, platter ?: bar, platter, YES);
         return;
     }
     SGRHomeFriendsClearTabOverlay(bar);
     SGRHomeFriendsClearTabOverlay(platter);
+    UIView *friendsAnchor = nil;
     for (NSUInteger i = 0; i < buttons.count; i++) {
         if (i < bar.sources.count && SGRIsFriendsTabSource(bar.sources[i])) {
             SGRHomeFriendsLayoutTabOverlay(buttons[i], NO);
+            if (!friendsAnchor) friendsAnchor = buttons[i];
         } else {
             SGRHomeFriendsClearTabOverlay(buttons[i]);
         }
     }
+    updateFriendsCatcher(bar, friendsAnchor, platter, NO);
 }
 
 @implementation SGRSystemTabBar

@@ -42,7 +42,7 @@ static NSMutableDictionary<NSString *, UITab *> *sg_ownTabs; // the mod's own, b
 static NSString *sg_stockProminent;
 static BOOL sg_started, sg_applying, sg_leaving;
 
-static char kIdentKey, kTitleKey, kImageKey, kSelectedImageKey, kEntryKey, kHoldKey, kGlassKey, kGlassTintKey;
+static char kIdentKey, kTitleKey, kImageKey, kSelectedImageKey, kEntryKey, kHoldKey, kGlassKey, kGlassTintKey, kFriendsCatcherKey;
 
 BOOL SGRSystemTabBarOn(void) {
     return sg_container != nil;
@@ -226,10 +226,19 @@ static void openStockTab(SGRNativeTabBarContainer *container, UITab *tab) {
     [container tabBarController:container didSelectTab:tab previousTab:was];
 }
 
+static UIView *platterOf(UIView *button);
+
 static void openTab(SGRNativeTabBarContainer *container, UITab *tab, BOOL tapped) {
     NSDictionary *entry = objc_getAssociatedObject(tab, &kEntryKey);
     if (entry && SGRIsFriendsTabURI(entry[SGRNavbarURI])) {
-        SGRHomeFriendsToggleFromView(buttonOf(tab) ?: container.tabBar);
+        UIView *button = buttonOf(tab);
+        BOOL isProminent = NO;
+        if (@available(iOS 27.0, *)) {
+            NSString *apart = container.prominentTabIdentifier;
+            isProminent = apart && [tab.identifier isEqualToString:apart];
+        }
+        UIView *anchor = (isProminent && button ? platterOf(button) : nil) ?: button ?: container.tabBar;
+        SGRHomeFriendsToggleFromView(anchor);
         return;
     }
     // Create opens a menu, not a tab.
@@ -296,6 +305,91 @@ static void addHold(UIView *button) {
     [hold addTarget:hold action:@selector(held)];
     [button addGestureRecognizer:hold];
     objc_setAssociatedObject(button, &kHoldKey, hold, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+// Intercepts taps on the Friends tab before touches reach UITabBar / _UILiquidLensView.
+@interface SGRSystemFriendsTabCatcher : UIControl
+@property (nonatomic, weak) UIView *anchor;
+@property (nonatomic, weak) UIView *tabBar;
+@end
+
+@implementation SGRSystemFriendsTabCatcher
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.backgroundColor = UIColor.clearColor;
+    self.isAccessibilityElement = NO;
+    self.accessibilityElementsHidden = YES;
+    [self addTarget:self action:@selector(tapped) forControlEvents:UIControlEventTouchUpInside];
+    return self;
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *anchor = self.anchor;
+    UIView *bar = self.tabBar;
+    if (!anchor || !anchor.window || anchor.hidden || anchor.alpha < 0.01) return nil;
+    if (bar && [anchor isDescendantOfView:bar] && (bar.hidden || bar.alpha < 0.01)) return nil;
+    return [super hitTest:point withEvent:event];
+}
+
+- (void)tapped {
+    UIView *anchor = self.anchor;
+    if (anchor.window) SGRHomeFriendsToggleFromView(anchor);
+}
+@end
+
+static BOOL visibleUpTo(UIView *view, UIView *stop) {
+    if (!view.window) return NO;
+    for (UIView *v = view; v && v != stop; v = v.superview) {
+        if (v.hidden || v.alpha < 0.01) return NO;
+    }
+    return YES;
+}
+
+static void updateSystemFriendsCatcher(SGRNativeTabBarContainer *container, UIView *button, BOOL isProminent) {
+    SGRSystemFriendsTabCatcher *catcher = objc_getAssociatedObject(container, &kFriendsCatcherKey);
+    UIView *platter = button ? platterOf(button) : nil;
+    UIView *target = (isProminent && platter) ? platter : button;
+    UIView *tabBar = container.tabBar;
+    BOOL inTabBar = target && tabBar && [target isDescendantOfView:tabBar];
+    UIView *host = inTabBar ? tabBar.superview : (target && [target isDescendantOfView:container.view] ? container.view : nil);
+    if (!target || !host || !visibleUpTo(target, host)) {
+        if (catcher) {
+            catcher.anchor = nil;
+            catcher.hidden = YES;
+        }
+        return;
+    }
+    CGRect rect = [host convertRect:target.bounds fromView:target];
+    if (!isProminent && inTabBar && platter && platter.bounds.size.height > 1) {
+        CGRect platterRect = [host convertRect:platter.bounds fromView:platter];
+        rect.origin.y = MIN(rect.origin.y, platterRect.origin.y);
+        rect.size.height = MAX(CGRectGetMaxY(rect), CGRectGetMaxY(platterRect)) - rect.origin.y;
+    }
+    if (rect.size.width < 1 || rect.size.height < 1) {
+        if (catcher) {
+            catcher.anchor = nil;
+            catcher.hidden = YES;
+        }
+        return;
+    }
+    if (!catcher) {
+        catcher = [SGRSystemFriendsTabCatcher new];
+        objc_setAssociatedObject(container, &kFriendsCatcherKey, catcher, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    catcher.anchor = target;
+    catcher.tabBar = tabBar;
+    if (inTabBar) {
+        NSUInteger tabIndex = [host.subviews indexOfObjectIdenticalTo:tabBar];
+        if (catcher.superview != host || tabIndex == NSNotFound || tabIndex + 1 >= host.subviews.count || host.subviews[tabIndex + 1] != catcher) {
+            [host insertSubview:catcher aboveSubview:tabBar];
+        }
+    } else if (catcher.superview != host) {
+        [host addSubview:catcher];
+    } else if (host.subviews.lastObject != catcher) {
+        [host bringSubviewToFront:catcher];
+    }
+    if (!CGRectEqualToRect(catcher.frame, rect)) catcher.frame = rect;
+    catcher.hidden = NO;
 }
 
 // The glass a button stands on, the split tab's its own.
@@ -403,6 +497,8 @@ static void colorPlatters(UITabBarController *container) {
     self.tabBar.unselectedItemTintColor = SGRTabBarInk() ?: UIColor.whiteColor;
     NSString *apart = nil;
     if (@available(iOS 27.0, *)) apart = self.prominentTabIdentifier;
+    UIView *friendsButton = nil;
+    BOOL friendsProminent = NO;
     for (UITab *tab in self.tabs) {
         UIView *button = buttonOf(tab);
         if (!button) continue;
@@ -434,6 +530,10 @@ static void colorPlatters(UITabBarController *container) {
                 [savedBox addObject:nativeImg];
             }
             SGRHomeFriendsLayoutTabOverlay(button, isProminent);
+            if (!friendsButton) {
+                friendsButton = button;
+                friendsProminent = isProminent;
+            }
         } else {
             if (saved) {
                 saved.alpha = 1;
@@ -443,6 +543,7 @@ static void colorPlatters(UITabBarController *container) {
         }
     }
     colorPlatters(self);
+    updateSystemFriendsCatcher(self, friendsButton, friendsProminent);
     if (SGStartPagePending) SGStartPageTabsPlaced();
     SGRUIKitTabBarLaidOut();
 }
@@ -450,9 +551,14 @@ static void colorPlatters(UITabBarController *container) {
 - (BOOL)tabBarController:(UITabBarController *)controller shouldSelectTab:(UITab *)tab {
     if (sg_applying) return %orig;
     if (holding()) return NO;
+    NSDictionary *entry = objc_getAssociatedObject(tab, &kEntryKey);
+    if (entry && SGRIsFriendsTabURI(entry[SGRNavbarURI])) {
+        openTab(self, tab, YES);
+        return NO;
+    }
     __weak SGRNativeTabBarContainer *weakSelf = self;
     if (SGTapWaits(identOf(tab), ^{ if (weakSelf) openTab(weakSelf, tab, YES); }, nil)) return NO;
-    if (objc_getAssociatedObject(tab, &kEntryKey)) {
+    if (entry) {
         openTab(self, tab, YES);
         return NO;
     }

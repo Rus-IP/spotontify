@@ -549,7 +549,13 @@ static NSAttributedString *nowPlaying(NSString *track) {
 @end
 @implementation SGRHomeFriendsDismissTap
 - (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)other {
-    return ![other isKindOfClass:UIPanGestureRecognizer.class] && ![other isKindOfClass:UISwipeGestureRecognizer.class];
+    (void)other;
+    return NO;
+}
+
+- (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)preventingGestureRecognizer {
+    (void)preventingGestureRecognizer;
+    return NO;
 }
 @end
 
@@ -590,9 +596,9 @@ static void activateDrawerFace(UIView *face) {
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.accessibilityViewIsModal = YES;
     _outsideTap = [[SGRHomeFriendsDismissTap alloc] initWithTarget:self action:@selector(tappedOutside:)];
-    _outsideTap.cancelsTouchesInView = YES;
+    _outsideTap.cancelsTouchesInView = NO;
     _outsideTap.delaysTouchesBegan = NO;
-    _outsideTap.delaysTouchesEnded = YES;
+    _outsideTap.delaysTouchesEnded = NO;
     _outsideTap.delegate = self;
     _outsidePan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(pannedOutside:)];
     _outsidePan.cancelsTouchesInView = NO;
@@ -692,7 +698,7 @@ static void activateDrawerFace(UIView *face) {
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
     (void)other;
-    return recognizer == self.outsidePan;
+    return recognizer == self.outsidePan || recognizer == self.outsideTap;
 }
 
 - (void)pannedOutside:(UIPanGestureRecognizer *)pan {

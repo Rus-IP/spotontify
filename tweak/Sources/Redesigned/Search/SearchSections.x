@@ -74,6 +74,90 @@ static NSString *describe(UIView *root) {
 
 static CGFloat browseShift(void) { return sg_gap + sg_headerGap; }
 
+static NSUInteger sg_diagReusableCount;
+
+static NSString *diagClassChain(Class cls) {
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    for (Class c = cls; c && parts.count < 6; c = class_getSuperclass(c)) {
+        [parts addObject:NSStringFromClass(c)];
+        if (c == UIView.class) break;
+    }
+    return [parts componentsJoinedByString:@" -> "];
+}
+
+static void diagInspectBrowseList(UICollectionView *list, NSString *where) {
+    static NSUInteger dumps;
+    if (!list || dumps >= 6) return;
+    dumps++;
+    SGLog(@"[DIAG:search-head] inspect(%@) gap=%.1f headerGap=%.1f shift=%.1f bottomSearch=%d sameList=%d subviews=%lu",
+          where, sg_gap, sg_headerGap, browseShift(), (int)SGHidden(SGRKeyBottomSearch), (int)(list == sg_list),
+          (unsigned long)list.subviews.count);
+    NSUInteger loggedSubs = 0;
+    BOOL sawSupplementary = NO;
+    for (UIView *v in list.subviews) {
+        BOOL isSup = SGClassNamed(v.class, @"Supplementary");
+        if (isSup) sawSupplementary = YES;
+        if (!isSup && SGClassIs(v.class, @"Element_List.CollectionViewCell")) continue;
+        if (loggedSubs++ >= 16) break;
+        SGLog(@"[DIAG:search-head]   sub cls=%@ chain=[%@] isCell=%d isReusable=%d frame=%@ ty=%.1f",
+              NSStringFromClass(v.class), diagClassChain(v.class),
+              (int)[v isKindOfClass:UICollectionViewCell.class],
+              (int)[v isKindOfClass:UICollectionReusableView.class],
+              NSStringFromCGRect(v.frame), v.transform.ty);
+    }
+    if (!sawSupplementary) {
+        __block NSUInteger nested = 0;
+        SGForEachView(list, ^(UIView *v) {
+            if (nested >= 6 || !SGClassNamed(v.class, @"Supplementary")) return;
+            nested++;
+            SGLog(@"[DIAG:search-head]   nestedSup cls=%@ chain=[%@] super=%@ isCell=%d isReusable=%d frame=%@ ty=%.1f",
+                  NSStringFromClass(v.class), diagClassChain(v.class), v.superview ? NSStringFromClass(v.superview.class) : @"nil",
+                  (int)[v isKindOfClass:UICollectionViewCell.class],
+                  (int)[v isKindOfClass:UICollectionReusableView.class],
+                  NSStringFromCGRect(v.frame), v.transform.ty);
+        });
+    }
+}
+
+static void diagScheduleSettledInspect(UICollectionView *list) {
+    static BOOL scheduled;
+    if (scheduled || !list) return;
+    scheduled = YES;
+    __weak UICollectionView *weakList = list;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UICollectionView *strongList = weakList;
+        if (strongList) diagInspectBrowseList(strongList, @"settled");
+    });
+}
+
+static void diagLogShiftHeading(UIView *view, BOOL browse, CGFloat gap, CGFloat beforeTy, BOOL sameList, NSString *outcome) {
+    static NSMutableSet<NSString *> *seen;
+    if (!seen) seen = [NSMutableSet set];
+    if (seen.count >= 10) return;
+    NSString *key = [NSString stringWithFormat:@"%@|%d|%.0f|%.0f|%.0f|%@",
+                     NSStringFromClass(view.class), (int)browse, gap, beforeTy, view.transform.ty, outcome];
+    if ([seen containsObject:key]) return;
+    [seen addObject:key];
+    SGLog(@"[DIAG:search-head] shiftHeading(%@) cls=%@ browse=%d gap=%.1f ty=%.1f->%.1f sameList=%d frame=%@",
+          outcome, NSStringFromClass(view.class), (int)browse, gap, beforeTy, view.transform.ty, (int)sameList,
+          NSStringFromCGRect(view.frame));
+}
+
+static void diagLogReusableHook(UIView *view, NSString *hookName, BOOL reachedShift) {
+    static NSMutableSet<NSString *> *seen;
+    if (sg_diagReusableCount >= 12) return;
+    if (!seen) seen = [NSMutableSet set];
+    BOOL isCell = [view isKindOfClass:UICollectionViewCell.class];
+    NSString *key = [NSString stringWithFormat:@"%@|%@|%d|%d|%.0f|%.0f",
+                     hookName, NSStringFromClass(view.class), (int)isCell, (int)reachedShift, browseShift(), view.transform.ty];
+    if ([seen containsObject:key]) return;
+    [seen addObject:key];
+    sg_diagReusableCount++;
+    SGLog(@"[DIAG:search-head] %@ cls=%@ chain=[%@] isCell=%d reachedShift=%d shift=%.1f ty=%.1f frame=%@",
+          hookName, NSStringFromClass(view.class), diagClassChain(view.class), (int)isCell, (int)reachedShift,
+          browseShift(), view.transform.ty, NSStringFromCGRect(view.frame));
+}
+
 static void shift(UICollectionViewCell *cell) {
     CGAffineTransform moved = CGAffineTransformMakeTranslation(0, -browseShift());
     if (!CGAffineTransformEqualToTransform(cell.transform, moved)) cell.transform = moved;
@@ -101,9 +185,11 @@ static void shiftHeading(UIView *view) {
     BOOL browse = [list.accessibilityIdentifier isEqualToString:SGRSearchListIdentifier]
         && (SGHidden(SGRKeyBottomSearch) || browseShift() > 0);
     if (browse && list != sg_list && browseShift() > 0) logOnce(@"section titles moved in a list that is not the one measured last");
+    CGFloat beforeTy = view.transform.ty;
     CGFloat gap = browse ? browseShift() : 0;
     if (gap == 0) {
         restoreHeadingTransform(view);
+        diagLogShiftHeading(view, browse, gap, beforeTy, list == sg_list, @"zero");
         return;
     }
     NSValue *baseValue = objc_getAssociatedObject(view, &kHeadingBaseTransformKey);
@@ -113,10 +199,14 @@ static void shiftHeading(UIView *view) {
         base = baseValue.CGAffineTransformValue;
     }
     CGAffineTransform moved = CGAffineTransformConcat(base, CGAffineTransformMakeTranslation(0, -gap));
-    if (CGAffineTransformEqualToTransform(view.transform, moved)) return;
+    if (CGAffineTransformEqualToTransform(view.transform, moved)) {
+        diagLogShiftHeading(view, browse, gap, beforeTy, list == sg_list, @"same");
+        return;
+    }
     objc_setAssociatedObject(view, &kHeadingBaseTransformKey, [NSValue valueWithCGAffineTransform:base], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(view, &kHeadingAppliedTransformKey, [NSValue valueWithCGAffineTransform:moved], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     view.transform = moved;
+    diagLogShiftHeading(view, browse, gap, beforeTy, list == sg_list, @"applied");
 }
 
 static void shiftVisibleItems(UICollectionView *list) {
@@ -154,9 +244,18 @@ static void expand(UICollectionViewCell *cell) {
 // is not a collection cell and cannot be measured by measure(). Keep
 // Spotify's contentInset (its header tracks it) and reuse the cell shift.
 void SGRSearchSetHostedHeaderGap(UICollectionView *list, CGFloat height) {
+    if (list && list != sg_list) {
+        static BOOL loggedMismatch;
+        if (!loggedMismatch) {
+            loggedMismatch = YES;
+            SGLog(@"[DIAG:search-head] hostedGap skipped list!=sg_list height=%.1f sg_listNil=%d", height, (int)(sg_list == nil));
+        }
+    }
     if (!list || list != sg_list || sg_headerGap == height) return;
     sg_headerGap = height;
     shiftVisibleItems(list);
+    diagInspectBrowseList(list, @"hostedGap");
+    diagScheduleSettledInspect(list);
 }
 
 // The top of the first item with a height, when every item above it has none; 0 when the list starts with one.
@@ -202,6 +301,8 @@ void SGRSearchCloseGap(UICollectionView *list) {
     sg_gap = gap;
     SGLog(@"redesign search: cards moved up %.0fpt, the spacing the collapsed sections above them leave", gap);
     shiftVisibleItems(list);
+    diagInspectBrowseList(list, @"closeGap");
+    diagScheduleSettledInspect(list);
 }
 
 // After the pass that sized the cell: the list's attributes take the new height when that pass ends.
@@ -274,18 +375,41 @@ static void measureSoon(void) {
 // Hook UICollectionReusableView (skipping cells on line 1) so Browse section headings shift regardless of Swift class mangling.
 %hook UICollectionReusableView
 - (void)applyLayoutAttributes:(UICollectionViewLayoutAttributes *)attributes {
-    if ([self isKindOfClass:UICollectionViewCell.class]) { %orig; return; }
+    if ([self isKindOfClass:UICollectionViewCell.class]) {
+        %orig;
+        if (sg_diagReusableCount < 12) {
+            UIView *view = (UIView *)self;
+            if (SGClassNamed(view.class, @"Supplementary") && [view.superview.accessibilityIdentifier isEqualToString:SGRSearchListIdentifier]) {
+                diagLogReusableHook(view, @"applyLayoutAttributes:cellSkip", NO);
+            }
+        }
+        return;
+    }
     UIView *view = (UIView *)self;
     if (objc_getAssociatedObject(view, &kHeadingAppliedTransformKey)) restoreHeadingTransform(view);
     %orig;
-    if (browseShift() > 0 && [view.superview.accessibilityIdentifier isEqualToString:SGRSearchListIdentifier]) shiftHeading(view);
+    BOOL inBrowse = [view.superview.accessibilityIdentifier isEqualToString:SGRSearchListIdentifier];
+    BOOL reached = browseShift() > 0 && inBrowse;
+    if (reached) shiftHeading(view);
+    if (sg_diagReusableCount < 12 && inBrowse) diagLogReusableHook(view, @"applyLayoutAttributes", reached);
 }
 - (void)layoutSubviews {
     %orig;
-    if ([self isKindOfClass:UICollectionViewCell.class]) return;
+    if ([self isKindOfClass:UICollectionViewCell.class]) {
+        if (sg_diagReusableCount < 12) {
+            UIView *view = (UIView *)self;
+            if (SGClassNamed(view.class, @"Supplementary") && [view.superview.accessibilityIdentifier isEqualToString:SGRSearchListIdentifier]) {
+                diagLogReusableHook(view, @"layoutSubviews:cellSkip", NO);
+            }
+        }
+        return;
+    }
     UIView *view = (UIView *)self;
-    if (browseShift() > 0 && [view.superview.accessibilityIdentifier isEqualToString:SGRSearchListIdentifier]) shiftHeading(view);
+    BOOL inBrowse = [view.superview.accessibilityIdentifier isEqualToString:SGRSearchListIdentifier];
+    BOOL reached = browseShift() > 0 && inBrowse;
+    if (reached) shiftHeading(view);
     else if (objc_getAssociatedObject(view, &kHeadingAppliedTransformKey)) restoreHeadingTransform(view);
+    if (sg_diagReusableCount < 12 && inBrowse) diagLogReusableHook(view, @"layoutSubviews", reached);
 }
 - (void)didMoveToSuperview {
     %orig;

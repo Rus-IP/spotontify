@@ -97,7 +97,7 @@ static void diagInspectBrowseList(UICollectionView *list, NSString *where) {
     for (UIView *v in list.subviews) {
         BOOL isSup = SGClassNamed(v.class, @"Supplementary");
         if (isSup) sawSupplementary = YES;
-        if (!isSup && SGClassIs(v.class, @"Element_List.CollectionViewCell")) continue;
+        if (!isSup && SGClassIs(v.class, @"_TtC12Element_List18CollectionViewCell")) continue;
         if (loggedSubs++ >= 16) break;
         SGLog(@"[DIAG:search-head]   sub cls=%@ chain=[%@] isCell=%d isReusable=%d frame=%@ ty=%.1f",
               NSStringFromClass(v.class), diagClassChain(v.class),

@@ -450,7 +450,8 @@ static UIImage *clearTabGlyph(void) {
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *bar = self.ownerBar;
-    if (!bar || bar.hidden || bar.alpha < 0.01) return nil;
+    UIView *anchor = self.anchor;
+    if (!bar || bar.hidden || bar.alpha < 0.01 || !anchor || !anchor.window) return nil;
     return [super hitTest:point withEvent:event];
 }
 

@@ -307,10 +307,20 @@ static void addHold(UIView *button) {
     objc_setAssociatedObject(button, &kHoldKey, hold, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+static BOOL visibleUpTo(UIView *view, UIView *stop) {
+    if (!view.window) return NO;
+    for (UIView *v = view; v && v != stop; v = v.superview) {
+        if (v.hidden || v.alpha < 0.01) return NO;
+    }
+    return YES;
+}
+
 // Intercepts taps on the Friends tab before touches reach UITabBar / _UILiquidLensView.
 @interface SGRSystemFriendsTabCatcher : UIControl
 @property (nonatomic, weak) UIView *anchor;
 @property (nonatomic, weak) UIView *tabBar;
+@property (nonatomic, weak) UIView *platter;
+@property (nonatomic) BOOL prominent;
 @end
 
 @implementation SGRSystemFriendsTabCatcher
@@ -326,8 +336,19 @@ static void addHold(UIView *button) {
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *anchor = self.anchor;
     UIView *bar = self.tabBar;
-    if (!anchor || !anchor.window || anchor.hidden || anchor.alpha < 0.01) return nil;
-    if (bar && [anchor isDescendantOfView:bar] && (bar.hidden || bar.alpha < 0.01)) return nil;
+    UIView *host = self.superview;
+    if (!anchor || !anchor.window || !bar || !bar.window || !host) return nil;
+    if (!visibleUpTo(anchor, host) || !visibleUpTo(bar, host)) return nil;
+    BOOL inTabBar = [anchor isDescendantOfView:bar];
+    if (inTabBar && SGRUIKitTabBarMinimized() && !self.prominent) return nil;
+    CGRect live = [self convertRect:anchor.bounds fromView:anchor];
+    UIView *platter = self.platter;
+    if (!self.prominent && platter.window && platter.bounds.size.height > 1) {
+        CGRect platterRect = [self convertRect:platter.bounds fromView:platter];
+        live.origin.y = MIN(live.origin.y, platterRect.origin.y);
+        live.size.height = MAX(CGRectGetMaxY(live), CGRectGetMaxY(platterRect)) - live.origin.y;
+    }
+    if (CGRectIsEmpty(live) || !CGRectContainsPoint(live, point)) return nil;
     return [super hitTest:point withEvent:event];
 }
 
@@ -337,14 +358,6 @@ static void addHold(UIView *button) {
 }
 @end
 
-static BOOL visibleUpTo(UIView *view, UIView *stop) {
-    if (!view.window) return NO;
-    for (UIView *v = view; v && v != stop; v = v.superview) {
-        if (v.hidden || v.alpha < 0.01) return NO;
-    }
-    return YES;
-}
-
 static void updateSystemFriendsCatcher(SGRNativeTabBarContainer *container, UIView *button, BOOL isProminent) {
     SGRSystemFriendsTabCatcher *catcher = objc_getAssociatedObject(container, &kFriendsCatcherKey);
     UIView *platter = button ? platterOf(button) : nil;
@@ -352,9 +365,11 @@ static void updateSystemFriendsCatcher(SGRNativeTabBarContainer *container, UIVi
     UIView *tabBar = container.tabBar;
     BOOL inTabBar = target && tabBar && [target isDescendantOfView:tabBar];
     UIView *host = inTabBar ? tabBar.superview : (target && [target isDescendantOfView:container.view] ? container.view : nil);
-    if (!target || !host || !visibleUpTo(target, host)) {
+    if (!target || !host || !visibleUpTo(target, host) || (inTabBar && SGRUIKitTabBarMinimized() && !isProminent)) {
         if (catcher) {
             catcher.anchor = nil;
+            catcher.platter = nil;
+            catcher.prominent = NO;
             catcher.hidden = YES;
         }
         return;
@@ -368,6 +383,8 @@ static void updateSystemFriendsCatcher(SGRNativeTabBarContainer *container, UIVi
     if (rect.size.width < 1 || rect.size.height < 1) {
         if (catcher) {
             catcher.anchor = nil;
+            catcher.platter = nil;
+            catcher.prominent = NO;
             catcher.hidden = YES;
         }
         return;
@@ -378,6 +395,8 @@ static void updateSystemFriendsCatcher(SGRNativeTabBarContainer *container, UIVi
     }
     catcher.anchor = target;
     catcher.tabBar = tabBar;
+    catcher.platter = platter;
+    catcher.prominent = isProminent;
     if (inTabBar) {
         NSUInteger tabIndex = [host.subviews indexOfObjectIdenticalTo:tabBar];
         if (catcher.superview != host || tabIndex == NSNotFound || tabIndex + 1 >= host.subviews.count || host.subviews[tabIndex + 1] != catcher) {

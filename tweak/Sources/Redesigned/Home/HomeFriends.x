@@ -313,7 +313,7 @@ static NSString *ownAvatarCacheDir(void) {
 static NSString *ownAvatarDiskPath(NSString *account) {
     if (!account.length) return nil;
     if ([account rangeOfString:@"/"].location != NSNotFound || [account rangeOfString:@".."].location != NSNotFound) return nil;
-    return [ownAvatarCacheDir() stringByAppendingPathComponent:[account stringByAppendingPathExtension:@"png"]];
+    return [ownAvatarCacheDir() stringByAppendingPathComponent:[account stringByAppendingString:@".png"]];
 }
 
 static BOOL isPlaceholderSilhouetteImage(UIImage *image) {
@@ -483,6 +483,7 @@ static void handleOwnAvatarAccountChanged(void) {
         sg_ownAvatarSavedAccount = nil;
         sg_ownAvatarSavedImage = nil;
         sg_lastRejectedOwnAvatar = nil;
+        sg_drawerFace = nil;
         if (had) refreshOwnAvatarViews();
         return;
     }
@@ -500,6 +501,8 @@ static void handleOwnAvatarAccountChanged(void) {
             sg_ownAvatarSavedAccount = nil;
             sg_ownAvatarSavedImage = nil;
             sg_lastRejectedOwnAvatar = nil;
+            // Drop any face captured under a prior account (keep a cold-start face captured before the first sign-in notice).
+            if (sg_ownAvatarHadAccount) sg_drawerFace = nil;
             if (had) refreshOwnAvatarViews();
             loadOwnAvatarFromDisk(account);
         }
@@ -523,6 +526,7 @@ static void ensureOwnAvatarAccountObserver(void) {
 
 static BOOL adoptOwnAvatarFromFace(UIView *face, NSString *source, BOOL notify) {
     if (!face) return NO;
+    if (sg_ownAvatarHadAccount && !SGAccount().length) return NO;
     BOOL initial = isInitialPlaceholderFace(face);
     UIImage *image = initial ? nil : faceImageInView(face, YES, YES);
     if (!image) {

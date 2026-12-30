@@ -23,6 +23,7 @@
 #import "Shared/FriendsActivity/FriendsActivityAPI.h"
 #import "Shared/FriendsActivity/FriendsActivityGating.h"
 #import "Shared/Navigation/Links.h"
+#import "Shared/Player/SGAccount.h"
 #import "Shared/Player/SGLastTrack.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <UIKit/UIGestureRecognizerSubclass.h>
@@ -279,45 +280,350 @@ static void loadPicture(UIImageView *view, NSString *url) {
     fetchPictureURL(url, view);
 }
 
-// Cached photo of the user's own avatar, learned from pages where Spotify renders the real photo (Home/Library).
-// On Search (Browse), Spotify often places a visible initial label ("R") over a silhouette placeholder UIImageView;
-// skipping such placeholder faces prevents overwriting or showing the silhouette inside the popover.
+// Cached photo of the user's own avatar, learned from pages where Spotify renders the real photo (Home/Library),
+// observed asynchronously when Spotify finishes loading into a concealed header face, and cached on disk per account.
+// On Search (Browse), Spotify often places a visible initial label ("R") over a placeholder UIImageView; skipping
+// initial labels and neutral outline silhouettes prevents polluting sg_ownAvatar or the disk cache with placeholders.
 static UIImage *sg_ownAvatar;
+static BOOL sg_ownAvatarLive;
+static BOOL sg_ownAvatarHadAccount;
+static NSString *sg_ownAvatarAccount;
+static NSString *sg_ownAvatarLoadedAccount;
+static NSString *sg_ownAvatarSavedAccount;
+static __weak UIImage *sg_ownAvatarSavedImage;
+static __weak UIImage *sg_lastRejectedOwnAvatar;
+static __weak UIView *sg_drawerFace;
+static char kOwnAvatarImageKey, kOwnAvatarWatchedKey, kOwnAvatarRecheckPendingKey;
+static const unsigned long long kOwnAvatarDiskBytes = 2 * 1000 * 1000;
+static const CGFloat kOwnAvatarMaxPixels = 160;
 
-static BOOL isInitialPlaceholderFace(UIView *view) {
-    if (!view || view.hidden || view.alpha <= 0.01) return NO;
+static void refreshTabOverlays(void);
+static void refreshOwnAvatarViews(void);
+
+static NSString *ownAvatarCacheDir(void) {
+    static NSString *dir;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+        dir = [caches stringByAppendingPathComponent:@"Vitrine/own-avatar"];
+    });
+    return dir;
+}
+
+static NSString *ownAvatarDiskPath(NSString *account) {
+    if (!account.length) return nil;
+    if ([account rangeOfString:@"/"].location != NSNotFound || [account rangeOfString:@".."].location != NSNotFound) return nil;
+    return [ownAvatarCacheDir() stringByAppendingPathComponent:[account stringByAppendingString:@".png"]];
+}
+
+static BOOL isPlaceholderSilhouetteImage(UIImage *image) {
+    CGImageRef cg = image.CGImage;
+    if (!cg) return YES;
+    enum { SIDE = 16 };
+    uint8_t pixels[SIDE * SIDE * 4] = {0};
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef context = CGBitmapContextCreate(pixels, SIDE, SIDE, 8, SIDE * 4, space,
+                                                 kCGBitmapByteOrder32Big | (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(space);
+    if (!context) return NO;
+    CGContextDrawImage(context, CGRectMake(0, 0, SIDE, SIDE), cg);
+    CGContextRelease(context);
+
+    NSUInteger visible = 0, colored = 0, dominant = 0;
+    NSUInteger bins[32] = {0};
+    for (NSUInteger i = 0; i < SIDE * SIDE; i++) {
+        const uint8_t *px = pixels + i * 4;
+        if (px[3] < 60) continue;
+        visible++;
+        int r = px[0], g = px[1], b = px[2];
+        if (MAX(r, MAX(g, b)) - MIN(r, MIN(g, b)) > 22) colored++;
+        NSUInteger level = (NSUInteger)((r + g + b) / 3 / 8);
+        bins[MIN(level, (NSUInteger)31)]++;
+    }
+    NSUInteger nonEmptyBins = 0;
+    for (NSUInteger i = 0; i < 32; i++) {
+        if (bins[i] > 0) nonEmptyBins++;
+        dominant = MAX(dominant, bins[i]);
+    }
+    if (visible < 8) return YES;
+    if (colored * 10 > visible) return NO;
+    // Transparent outline glyph or flat 2-tone neutral silhouette (preserves shaded monochrome portraits).
+    return visible < (SIDE * SIDE * 55) / 100
+        || dominant * 4 > visible * 3
+        || (nonEmptyBins <= 4 && dominant * 2 > visible);
+}
+
+static BOOL isRealOwnAvatarImage(UIImage *image) {
+    if (!image) return NO;
+    if (image == sg_ownAvatar) return YES;
+    if (image == sg_lastRejectedOwnAvatar) return NO;
+    CGImageRef cg = image.CGImage;
+    BOOL real = cg != NULL
+        && !image.isSymbolImage
+        && image.renderingMode != UIImageRenderingModeAlwaysTemplate
+        && CGImageGetWidth(cg) >= 32
+        && CGImageGetHeight(cg) >= 32
+        && !isPlaceholderSilhouetteImage(image);
+    if (!real) sg_lastRejectedOwnAvatar = image;
+    return real;
+}
+
+// The captured root `face` may be concealed by our headers (alpha == 0 or layer.hidden == YES) when the Friends tab
+// is active; allow reading through the root while still skipping hidden descendants (such as a hidden initial label).
+static BOOL hasVisibleInitialLabel(UIView *view, BOOL isRoot) {
+    if (!view) return NO;
+    if (!isRoot && (view.hidden || view.alpha <= 0.01)) return NO;
+    if (!isRoot && SGClassNamed(view.class, @"PulseContainerView")) return NO;
     if ([view isKindOfClass:UILabel.class] && ((UILabel *)view).text.length > 0) return YES;
     for (UIView *sub in view.subviews) {
-        if (isInitialPlaceholderFace(sub)) return YES;
+        if (hasVisibleInitialLabel(sub, NO)) return YES;
     }
     return NO;
 }
 
-static UIImage *faceImageIn(UIView *view) {
-    if (!view || view.hidden || view.alpha <= 0.01) return nil;
-    if ([view isKindOfClass:UIImageView.class] && ((UIImageView *)view).image) return ((UIImageView *)view).image;
+static BOOL isInitialPlaceholderFace(UIView *face) {
+    return hasVisibleInitialLabel(face, YES);
+}
+
+static UIImage *faceImageInView(UIView *view, BOOL isRoot, BOOL realOnly) {
+    if (!view) return nil;
+    if (!isRoot && (view.hidden || view.alpha <= 0.01)) return nil;
+    if (!isRoot && SGClassNamed(view.class, @"PulseContainerView")) return nil;
+    if ([view isKindOfClass:UIImageView.class]) {
+        UIImage *image = ((UIImageView *)view).image;
+        if (image && (!realOnly || isRealOwnAvatarImage(image))) return image;
+    }
     for (UIView *sub in view.subviews) {
-        UIImage *image = faceImageIn(sub);
+        UIImage *image = faceImageInView(sub, NO, realOnly);
         if (image) return image;
     }
     return nil;
 }
 
-static void cacheOwnPicture(UIView *face) {
-    if (!face || isInitialPlaceholderFace(face)) return;
-    UIImage *image = faceImageIn(face);
-    if (image) sg_ownAvatar = image;
+static UIImage *scaledOwnAvatarForDisk(UIImage *image) {
+    CGImageRef cg = image.CGImage;
+    if (!cg) return image;
+    CGFloat w = (CGFloat)CGImageGetWidth(cg);
+    CGFloat h = (CGFloat)CGImageGetHeight(cg);
+    CGFloat longest = MAX(w, h);
+    if (longest <= kOwnAvatarMaxPixels) return image;
+    CGFloat scale = kOwnAvatarMaxPixels / longest;
+    CGSize target = CGSizeMake(MAX(1, round(w * scale)), MAX(1, round(h * scale)));
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+    format.scale = 1;
+    format.opaque = NO;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:target format:format];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        (void)ctx;
+        [image drawInRect:(CGRect){CGPointZero, target}];
+    }];
+}
+
+static void saveOwnAvatarToDisk(UIImage *image, NSString *account) {
+    if (!image || !account.length) return;
+    if ([sg_ownAvatarSavedAccount isEqualToString:account] && sg_ownAvatarSavedImage == image) return;
+    NSString *path = ownAvatarDiskPath(account);
+    if (!path.length) return;
+    sg_ownAvatarSavedAccount = [account copy];
+    sg_ownAvatarSavedImage = image;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        UIImage *sized = scaledOwnAvatarForDisk(image);
+        NSData *data = UIImagePNGRepresentation(sized);
+        if (!data.length) return;
+        NSString *dir = path.stringByDeletingLastPathComponent;
+        [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        NSError *writeError = nil;
+        if ([data writeToFile:path options:NSDataWritingAtomic error:&writeError]) {
+            SGFolderTrim([NSURL fileURLWithPath:dir], kOwnAvatarDiskBytes, nil);
+        } else if (writeError) {
+            SGLog(@"redesign home: own avatar cache write failed (%@)", SGErrorCode(writeError));
+        }
+    });
+}
+
+static void loadOwnAvatarFromDisk(NSString *account) {
+    if (!account.length) return;
+    // Read from disk at most once per account per launch.
+    if ([sg_ownAvatarLoadedAccount isEqualToString:account]) return;
+    sg_ownAvatarLoadedAccount = [account copy];
+    NSString *path = ownAvatarDiskPath(account);
+    if (!path.length) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        UIImage *diskImage = [UIImage imageWithContentsOfFile:path];
+        UIImage *decoded = nil;
+        if (diskImage) {
+            UIImage *prepared = [diskImage imageByPreparingForDisplay];
+            decoded = (prepared && prepared.CGImage) ? prepared : diskImage;
+            SGFileUsed([NSURL fileURLWithPath:path]);
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (![SGAccount() isEqualToString:account]) return;
+            static BOOL loggedLoad;
+            if (!loggedLoad) {
+                loggedLoad = YES;
+                SGLog(@"[DIAG:own-avatar] disk cache %@ (live=%d)", decoded ? @"hit" : @"miss", sg_ownAvatarLive);
+            }
+            if (!decoded || sg_ownAvatarLive) return;
+            if (!isRealOwnAvatarImage(decoded)) return;
+            sg_ownAvatar = decoded;
+            sg_ownAvatarAccount = [account copy];
+            refreshOwnAvatarViews();
+        });
+    });
+}
+
+static void handleOwnAvatarAccountChanged(void) {
+    NSString *account = SGAccount();
+    if (!account.length) {
+        BOOL had = sg_ownAvatar != nil;
+        sg_ownAvatar = nil;
+        sg_ownAvatarLive = NO;
+        sg_ownAvatarAccount = nil;
+        sg_ownAvatarLoadedAccount = nil;
+        sg_ownAvatarSavedAccount = nil;
+        sg_ownAvatarSavedImage = nil;
+        sg_lastRejectedOwnAvatar = nil;
+        sg_drawerFace = nil;
+        if (had) refreshOwnAvatarViews();
+        return;
+    }
+    BOOL sameAccount = [sg_ownAvatarAccount isEqualToString:account];
+    if (!sameAccount) {
+        if (!sg_ownAvatarHadAccount && sg_ownAvatarLive && sg_ownAvatar) {
+            sg_ownAvatarAccount = [account copy];
+            sg_ownAvatarLoadedAccount = [account copy];
+            saveOwnAvatarToDisk(sg_ownAvatar, account);
+        } else {
+            BOOL had = sg_ownAvatar != nil;
+            sg_ownAvatar = nil;
+            sg_ownAvatarLive = NO;
+            sg_ownAvatarAccount = [account copy];
+            sg_ownAvatarSavedAccount = nil;
+            sg_ownAvatarSavedImage = nil;
+            sg_lastRejectedOwnAvatar = nil;
+            // Drop any face captured under a prior account (keep a cold-start face captured before the first sign-in notice).
+            if (sg_ownAvatarHadAccount) sg_drawerFace = nil;
+            if (had) refreshOwnAvatarViews();
+            loadOwnAvatarFromDisk(account);
+        }
+    } else if (!sg_ownAvatar) {
+        loadOwnAvatarFromDisk(account);
+    }
+    sg_ownAvatarHadAccount = YES;
+}
+
+static void ensureOwnAvatarAccountObserver(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        [NSNotificationCenter.defaultCenter addObserverForName:SGAccountChanged object:nil queue:nil
+                                                    usingBlock:^(NSNotification *n) {
+            (void)n;
+            dispatch_async(dispatch_get_main_queue(), ^{ handleOwnAvatarAccountChanged(); });
+        }];
+        if (SGAccount().length) handleOwnAvatarAccountChanged();
+    });
+}
+
+static BOOL adoptOwnAvatarFromFace(UIView *face, NSString *source, BOOL notify) {
+    if (!face) return NO;
+    if (sg_ownAvatarHadAccount && !SGAccount().length) return NO;
+    BOOL initial = isInitialPlaceholderFace(face);
+    UIImage *image = initial ? nil : faceImageInView(face, YES, YES);
+    if (!image) {
+        static NSUInteger diagSkipCount;
+        if (diagSkipCount < 4) {
+            UIImage *raw = faceImageInView(face, YES, NO);
+            if (initial || raw) {
+                diagSkipCount++;
+                CGImageRef cg = raw.CGImage;
+                SGLog(@"[DIAG:own-avatar] skip via %@ (hidden=%d alpha=%.2f initial=%d raw=%d px=%lux%lu tmpl=%d sym=%d)",
+                      source, face.hidden, (double)face.alpha, initial, raw != nil,
+                      (unsigned long)(cg ? CGImageGetWidth(cg) : 0), (unsigned long)(cg ? CGImageGetHeight(cg) : 0),
+                      raw.renderingMode == UIImageRenderingModeAlwaysTemplate, raw.isSymbolImage);
+            }
+        }
+        return NO;
+    }
+    UIImage *before = sg_ownAvatar;
+    BOOL wasLive = sg_ownAvatarLive;
+    NSString *account = SGAccount();
+    if (wasLive && image == before && (!account.length || ([sg_ownAvatarAccount isEqualToString:account] && sg_ownAvatarSavedImage == image))) {
+        return YES;
+    }
+    sg_ownAvatar = image;
+    sg_ownAvatarLive = YES;
+    if (account.length) {
+        if (![sg_ownAvatarAccount isEqualToString:account]) sg_ownAvatarAccount = [account copy];
+        sg_ownAvatarHadAccount = YES;
+        saveOwnAvatarToDisk(image, account);
+    }
+    if (!wasLive || image != before) {
+        static NSUInteger diagHitCount;
+        if (diagHitCount < 4) {
+            diagHitCount++;
+            CGImageRef cg = image.CGImage;
+            SGLog(@"[DIAG:own-avatar] captured via %@ (hidden=%d alpha=%.2f px=%lux%lu hadCache=%d acct=%d)",
+                  source, face.hidden, (double)face.alpha,
+                  (unsigned long)(cg ? CGImageGetWidth(cg) : 0), (unsigned long)(cg ? CGImageGetHeight(cg) : 0),
+                  before != nil && !wasLive, account.length > 0);
+        }
+    }
+    if (notify && image != before) refreshOwnAvatarViews();
+    return YES;
+}
+
+static void watchFaceImageViewsIn(UIView *view, UIView *rootFace, BOOL isRoot) {
+    if (!view || !rootFace) return;
+    if (!isRoot && SGClassNamed(view.class, @"PulseContainerView")) return;
+    if ([view isKindOfClass:UIImageView.class]) {
+        UIImageView *imageView = (UIImageView *)view;
+        NSHashTable<UIView *> *watchedFor = objc_getAssociatedObject(imageView, &kOwnAvatarWatchedKey);
+        if (!watchedFor || watchedFor.anyObject != rootFace) {
+            NSHashTable<UIView *> *holder = [NSHashTable weakObjectsHashTable];
+            [holder addObject:rootFace];
+            objc_setAssociatedObject(imageView, &kOwnAvatarWatchedKey, holder, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            __weak UIView *weakFace = rootFace;
+            SGRObserveImage(imageView, &kOwnAvatarImageKey, ^(UIImageView *changed) {
+                if (!NSThread.isMainThread) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        UIView *mainFace = weakFace;
+                        if (mainFace) adoptOwnAvatarFromFace(mainFace, @"observe", YES);
+                    });
+                    return;
+                }
+                if (!changed.image) return;
+                UIView *strongFace = weakFace;
+                if (!strongFace) return;
+                if (adoptOwnAvatarFromFace(strongFace, @"observe", YES)) return;
+                // Spotify may set imageView.image right before unhiding it or hiding the initial label in the same turn.
+                if (objc_getAssociatedObject(strongFace, &kOwnAvatarRecheckPendingKey)) return;
+                objc_setAssociatedObject(strongFace, &kOwnAvatarRecheckPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    UIView *laterFace = weakFace;
+                    if (!laterFace) return;
+                    objc_setAssociatedObject(laterFace, &kOwnAvatarRecheckPendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    adoptOwnAvatarFromFace(laterFace, @"observe-next", YES);
+                });
+            });
+        }
+    }
+    for (UIView *sub in view.subviews) {
+        watchFaceImageViewsIn(sub, rootFace, NO);
+    }
 }
 
 static UIImage *ownPicture(UIView *face) {
-    if (face && !isInitialPlaceholderFace(face)) {
-        UIImage *live = faceImageIn(face);
-        if (live) {
-            sg_ownAvatar = live;
-            return live;
+    ensureOwnAvatarAccountObserver();
+    UIView *target = face ?: sg_drawerFace;
+    if (target) {
+        UIImage *before = sg_ownAvatar;
+        watchFaceImageViewsIn(target, target, YES);
+        if (adoptOwnAvatarFromFace(target, @"popover", NO) && sg_ownAvatar != before) {
+            refreshTabOverlays();
         }
     }
-    return sg_ownAvatar ?: faceImageIn(face);
+    if (sg_ownAvatar) return sg_ownAvatar;
+    return target ? faceImageInView(target, YES, NO) : nil;
 }
 
 #pragma mark - the feed
@@ -579,7 +885,6 @@ static NSAttributedString *nowPlaying(NSString *track) {
 
 static __weak SGRHomeFriendsPopover *sg_popover;
 static CFTimeInterval sg_popoverClosedAt;
-static __weak UIView *sg_drawerFace;
 
 static void activateDrawerFace(UIView *face) {
     if (!face) return;
@@ -1008,8 +1313,13 @@ static const CFTimeInterval kFriendsRingTurn = 2.2;
 static NSHashTable<UIView *> *sg_friendsHosts;
 static NSHashTable<UIView *> *sg_tabOverlays;
 
-static void refreshTabOverlays(void);
 static void notifyFriendsHostsChanged(void);
+
+static void refreshOwnAvatarViews(void) {
+    refreshTabOverlays();
+    SGRHomeFriendsPopover *popover = sg_popover;
+    if (popover && !popover.closing) [popover setNeedsLayout];
+}
 
 static void ensureFriendsObserver(void) {
     // Posted on the main thread only (refreshFriends' completion).
@@ -1023,14 +1333,20 @@ static void ensureFriendsObserver(void) {
 }
 
 void SGRHomeFriendsCaptureFace(UIView *face) {
+    ensureOwnAvatarAccountObserver();
     if (!face) return;
     if (face.window || !sg_drawerFace) sg_drawerFace = face;
-    UIImage *before = sg_ownAvatar;
-    cacheOwnPicture(face);
-    if (sg_ownAvatar && sg_ownAvatar != before) refreshTabOverlays();
+    watchFaceImageViewsIn(face, face, YES);
+    adoptOwnAvatarFromFace(face, @"capture", YES);
 }
 
 UIImage *SGRHomeFriendsOwnPicture(void) {
+    ensureOwnAvatarAccountObserver();
+    UIView *drawerFace = sg_drawerFace;
+    if (!sg_ownAvatar && drawerFace) {
+        watchFaceImageViewsIn(drawerFace, drawerFace, YES);
+        adoptOwnAvatarFromFace(drawerFace, @"own-picture", YES);
+    }
     return sg_ownAvatar;
 }
 
@@ -1040,12 +1356,13 @@ void SGRHomeFriendsToggleFromView(UIView *anchor) {
         return;
     }
     if (CACurrentMediaTime() - sg_popoverClosedAt < 0.2) return;
+    UIView *drawerFace = sg_drawerFace;
     if (!sg_friendsOn) {
-        if (sg_drawerFace) activateDrawerFace(sg_drawerFace);
+        if (drawerFace) activateDrawerFace(drawerFace);
         return;
     }
     if (!anchor.window) return;
-    openPopover(anchor, sg_drawerFace);
+    openPopover(anchor, drawerFace);
 }
 
 @interface SGRHomeFriendsTabOverlay : UIView
@@ -1104,6 +1421,12 @@ void SGRHomeFriendsLayoutTabOverlay(UIView *buttonOrPlatter, BOOL isCircle) {
     [sg_tabOverlays addObject:buttonOrPlatter];
     objc_setAssociatedObject(buttonOrPlatter, &kTabOverlayCircleKey, @(isCircle), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     ensureFriendsObserver();
+    ensureOwnAvatarAccountObserver();
+    UIView *drawerFace = sg_drawerFace;
+    if (!sg_ownAvatar && drawerFace) {
+        watchFaceImageViewsIn(drawerFace, drawerFace, YES);
+        adoptOwnAvatarFromFace(drawerFace, @"tab-overlay", NO);
+    }
 
     SGRHomeFriendsTabOverlay *overlay = objc_getAssociatedObject(buttonOrPlatter, &kTabOverlayKey);
     if (!overlay) {
@@ -1562,6 +1885,7 @@ static void shrinkSheet(UIViewController *controller, UIView *reactions, CGFloat
 %ctor {
     if (!SGRedesignedUI() || !SGRHomeLook() || !SGFlag(SGKeyListeningActivity, NO)) return;
     sg_friendsOn = YES;
+    ensureOwnAvatarAccountObserver();
     if (objc_getClass("_TtC50ListeningActivity_ListeningActivityDetailsPageImpl38ListeningActivityDetailsViewController")) %init(SGRFriendSheet);
     Class settings = objc_getClass("_TtC30ListeningActivity_SettingsImpl29ListeningActivitySettingsImpl");
     SEL enabled = @selector(isListeningActivityEnabled), others = @selector(isViewOthersListeningActivityEnabled);

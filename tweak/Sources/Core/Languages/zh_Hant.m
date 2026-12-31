@@ -2971,4 +2971,9 @@ const char *const SGLanguage_zh_Hant[] = {
     "repeat off", "repeat off",
     "repeating the playlist, liked", "repeating the playlist, liked",
     "repeating the track, liked", "repeating the track, liked",
+    "Playing track", "正在播放的曲目",
+    "Apple Music playing indicator", "Apple Music 播放指示器",
+    "Shows the equalizer on covers in playlists and in place of the track number on albums", "在播放清單的封面和專輯的曲目編號位置顯示等化器",
+    "Highlight playing track row", "醒目顯示正在播放的曲目列",
+    "A soft borderless tint behind the playing track", "在正在播放的曲目後方顯示無邊框的柔和底色",
 };

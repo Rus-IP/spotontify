@@ -2971,4 +2971,9 @@ const char *const SGLanguage_zh_Hans[] = {
     "%lu listening now", "%lu listening now",
     "Loading", "Loading",
     "Progress", "Progress",
+    "Playing track", "正在播放的曲目",
+    "Apple Music playing indicator", "Apple Music 播放指示器",
+    "Shows the equalizer on covers in playlists and in place of the track number on albums", "在播放列表的封面和专辑的曲目编号位置显示均衡器",
+    "Highlight playing track row", "高亮正在播放的曲目行",
+    "A soft borderless tint behind the playing track", "在正在播放的曲目后方显示无边框的柔和底色",
 };

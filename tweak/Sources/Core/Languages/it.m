@@ -2971,4 +2971,9 @@ const char *const SGLanguage_it[] = {
     "%lu listening now", "%lu listening now",
     "Loading", "Loading",
     "Progress", "Progress",
+    "Playing track", "Brano in riproduzione",
+    "Apple Music playing indicator", "Indicatore di riproduzione Apple Music",
+    "Shows the equalizer on covers in playlists and in place of the track number on albums", "Mostra l'equalizzatore sulla copertina nelle playlist e al posto del numero di traccia negli album",
+    "Highlight playing track row", "Evidenzia la riga del brano in riproduzione",
+    "A soft borderless tint behind the playing track", "Una leggera tinta senza bordi dietro il brano in riproduzione",
 };

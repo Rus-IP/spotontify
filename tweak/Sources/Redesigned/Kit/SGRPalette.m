@@ -444,6 +444,16 @@ void SGRLiftGrays(UIView *view) {
     });
 }
 
+UIColor *SGRPlayingTintColor(UIColor *field) {
+    CGFloat ar = 0x1E / 255.0, ag = 0xD7 / 255.0, ab = 0x60 / 255.0;
+    SGRAccentSwap(&ar, &ag, &ab);
+    UIColor *bright = field ? SGRBrightTint(field) : nil;
+    const CGFloat white[] = {1, 1, 1};
+    if (!bright && nearRGB(white, ar, ag, ab)) return UIColor.whiteColor;
+    UIColor *base = bright ?: [UIColor colorWithRed:ar green:ag blue:ab alpha:1];
+    return field ? readableOn(field, base) : base;
+}
+
 // The views of the row one by one, each with what is under it: the row itself, or its title and its play indicator.
 static void tintPlaying(NSArray<UIView *> *views, UIColor *field) {
     // Spotify draws the title in the accent the app launched with, which another pick changes only at the next launch.

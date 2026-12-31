@@ -157,6 +157,24 @@ static void fitExtender(UIView *content) {
     if (holder) SGRSetRowPadding(holder, kRowPadding);
 }
 
+static UILabel *firstLabelIn(UIView *view) {
+    if (!view) return nil;
+    UIView *found = SGFirstView(view, ^BOOL(UIView *v) {
+        if (![v isKindOfClass:UILabel.class]) return NO;
+        if ([v.accessibilityIdentifier hasPrefix:@"Components.UI.Explicit"]) return NO;
+        return ((UILabel *)v).text.length > 0;
+    });
+    return (UILabel *)found;
+}
+
+static void layOutPlaylistRows(UIView *page) {
+    Class cellCls = %c(_TtC35ListUXPlatform_FreeTierPlaylistImpl25ElementCollectionViewCell);
+    Class tableCellCls = %c(SPTEncoreSwipeableTableViewCell);
+    SGForEachView(page, ^(UIView *v) {
+        if ((cellCls && [v isKindOfClass:cellCls]) || (tableCellCls && [v isKindOfClass:tableCellCls])) [v setNeedsLayout];
+    });
+}
+
 // YES when the cell holds a track row.
 static BOOL applyRow(UIView *cell) {
     clearSurface(cell);
@@ -191,19 +209,29 @@ static BOOL applyRow(UIView *cell) {
     UIView *title = identified(row, @"Track.Row.Content.Title", &kTitleKey);
     SGRRowPlaceMore(row, title);
 
-    SGRTintPlayingSong(row, title, identified(row, @"Components.UI.PlayIndicator", &kPlayingKey), SGRPlaylistFieldColor(cell));
-    applyHairline(row, cell, leading);
+    UIView *nativeIndicator = identified(row, @"Components.UI.PlayIndicator", &kPlayingKey);
+    UIColor *field = SGRPlaylistFieldColor(cell);
+    SGRTintPlayingSong(row, title, nativeIndicator, field);
+    UIView *page = SGRPlaylistPageOf(cell) ?: sgr_playlistRoot;
+    if (page) SGRPlayingRowWatchPage(page, ^(UIView *p) { layOutPlaylistRows(p); });
+    UILabel *titleLabel = firstLabelIn(title);
+    UILabel *subLabel = firstLabelIn(subtitle);
+    BOOL hideHairline = SGRPlayingRowApply(row, title, titleLabel, nativeIndicator, nil, art, nil, field, SGRPlayingRowTrackIDFromRow(row), subLabel.text, nil, YES);
+    if (hideHairline) SGRLayoutHairline(row, &kLineKey, 0, 0);
+    else applyHairline(row, cell, leading);
     return YES;
 }
 
 %hook _TtC35ListUXPlatform_FreeTierPlaylistImpl25ElementCollectionViewCell
 // The cell takes another row, which is measured afresh.
 - (void)prepareForReuse {
+    SGRPlayingRowRestore(rowIn((UIView *)self));
     objc_setAssociatedObject(self, &kMeasuredKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     %orig;
 }
 
 - (void)layoutSubviews {
+    SGRPlayingRowRestore(rowIn((UIView *)self));
     %orig;
     UIView *cell = (UIView *)self;
     if (!SGRPlaylistHeaderOf(cell)) return;
@@ -268,7 +296,13 @@ static BOOL applyRow(UIView *cell) {
 // The rows of the songs liked by one artist are another cell (a UITableView's, Track.Row painted the base surface)
 // with the same row kit in it, so they get the playlist's row: no paint, rounded artwork, the hairline.
 %hook SPTEncoreSwipeableTableViewCell
+- (void)prepareForReuse {
+    SGRPlayingRowRestore(rowIn((UIView *)self));
+    %orig;
+}
+
 - (void)layoutSubviews {
+    SGRPlayingRowRestore(rowIn((UIView *)self));
     %orig;
     UIView *cell = (UIView *)self;
     if (!sgr_playlistRoot || !SGIsInside(cell, sgr_playlistRoot)) return;

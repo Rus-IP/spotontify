@@ -40,6 +40,7 @@
 #import "Redesigned/Kit/SGRAccentSwatches.h"
 #import "Redesigned/Kit/SGRGlassLook.h"
 #import "Redesigned/Kit/SGRMiniatures.h"
+#import "Redesigned/Kit/SGRPlayingRow.h"
 
 // Edited at each release: the main page's rows that wear "New", and the release this list ships in. That is
 // the version after the one in version.txt at the time of editing, since Release Please bumps version.txt
@@ -146,6 +147,7 @@ UIViewController *SGAppearancePage(void) {
     ] mutableCopy];
     SGModSection *glass = SGRedesignedUIStored() ? SGRGlassSection() : nil;
     if (glass) [sections addObject:glass];
+    if (SGRedesignedUIStored()) [sections addObject:SGRPlayingRowSection()];
     [sections addObject:SGAppFontSection([SGFontPreview new])];
     SGModRow *icon = SGAppIconRow();
     if (icon) [sections addObject:SGSection(nil, @[icon])];

@@ -597,8 +597,17 @@ static void applyRow(UIView *cell, UIView *page) {
         [((UICollectionViewCell *)cell).contentView layoutIfNeeded];
         inset = SGRAlbumPlaceLocalRow(row, title, subtitle);
     }
-    applyHairline(row, cell, inset, SGRAlbumIsLocalFiles(page) ? SGRSideMargin : kHairlineEnd);
     applyCredit(cell, row, page, inset);
+    SGRPlayingRowWatchPage(page, ^(UIView *p) { SGRAlbumLayRows(p); });
+    UILabel *titleLabel = onlyLabel(title);
+    UILabel *subLabel = onlyLabel(subtitle);
+    UIView *numberView = inset > 0 ? objc_getAssociatedObject(row, &kNumberKey) : nil;
+    UIView *nativeIndicator = SGRFindByIdentifier(row, @"Components.UI.PlayIndicator", &kPlayingKey);
+    SGRCreditChange *change = objc_getAssociatedObject(cell, &kChangeKey);
+    NSString *albumArtist = objc_getAssociatedObject(page, &kArtistKey);
+    BOOL hideHairline = SGRPlayingRowApply(row, title, titleLabel, nativeIndicator, numberView, nil, change.drawnBadge, SGRAlbumFieldColor(cell), SGRPlayingRowTrackIDFromRow(row), subLabel.text, albumArtist, NO);
+    if (hideHairline) SGRLayoutHairline(row, &kLineKey, 0, 0);
+    else applyHairline(row, cell, inset, SGRAlbumIsLocalFiles(page) ? SGRSideMargin : kHairlineEnd);
     noteSize(row);
 }
 
@@ -697,9 +706,13 @@ static NSUInteger measureMark(UIView *view) {
 
 %hook _TtC12Element_List18CollectionViewCell
 - (void)layoutSubviews {
+    UICollectionViewCell *cell = (UICollectionViewCell *)self;
+    if (isTrackContent(cell.contentView.subviews.firstObject)) {
+        UIView *row = SGRFindByIdentifier(cell, @"Components.UI.RetrievalRow*", &kRowKey);
+        if (row) SGRPlayingRowRestore(row);
+    }
     restoreCredit((UIView *)self);
     %orig;
-    UICollectionViewCell *cell = (UICollectionViewCell *)self;
     if (!isTrackContent(cell.contentView.subviews.firstObject)) return;
     UIView *page = SGRAlbumPageOf(cell);
     if (page) applyRow(cell, page);
@@ -737,7 +750,10 @@ static NSUInteger measureMark(UIView *view) {
     BOOL restored = restoreCredit(cell);
     if (isTrackContent(cell.contentView.subviews.firstObject)) {
         UIView *row = SGRFindByIdentifier(cell, @"Components.UI.RetrievalRow*", &kRowKey);
-        if (row) restoreNumber(row);
+        if (row) {
+            SGRPlayingRowRestore(row);
+            restoreNumber(row);
+        }
         restored = YES;
     }
     if (restored) [cell setNeedsLayout];

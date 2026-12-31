@@ -54,6 +54,7 @@
 #import "SGRChips.h"
 #import "SGRBridges.h"
 #import "SGRPlayingColour.h"
+#import "SGRPlayingRow.h"
 #import "SGRPass.h"
 #import "SGRPhotoPick.h"
 #import "SGRLogo.h"

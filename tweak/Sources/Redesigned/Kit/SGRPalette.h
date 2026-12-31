@@ -68,6 +68,10 @@ UIColor *SGRPageColorForImage(UIImage *image);
 // A cover's or a field's color made bright and clear enough to read as text on the dark page, the hue kept.
 // nil for a gray, which has no hue to keep.
 UIColor *SGRBrightTint(UIColor *color);
+// The readable tint color used for the playing track on `field`: SGRBrightTint(field) when chromatic, else the
+// launch accent, lightened to at least 4.5:1 contrast on `field`. Always nonnull (white when the accent is white
+// and `field` is neutral).
+UIColor *SGRPlayingTintColor(UIColor *field);
 
 // The track that is playing, which Spotify writes in the accent, takes the page's own color instead: every label
 // under `row` in the accent is set to `field` made bright (SGRBrightTint). A gray field leaves the accent. Either is

@@ -215,14 +215,19 @@ static void openStockTab(SGRNativeTabBarContainer *container, UITab *tab, BOOL w
     NSString *ident = identOf(tab);
     if (![ident isEqualToString:@"tab:create"]) SGRNavbarForgetTab();
     UITab *was = container.selectedTab;
-    if (tab == was && !wasOwn) {
+    if (tab == was) {
         UINavigationController *nav = SGRNavigationIn(tab.viewController);
         if (nav.viewControllers.count > 1) {
             [nav popToRootViewControllerAnimated:YES];
-        } else if (![ident isEqualToString:@"tab:search"] && ![ident isEqualToString:@"tab:create"]) {
-            if (SGRScrollPageToTop(tab.viewController) && tapped) SGPlayTabFeedback();
+            if (tapped && wasOwn && ![ident isEqualToString:@"tab:create"]) SGPlayTabFeedback();
+            return;
         }
-        return;
+        if (!wasOwn) {
+            if (![ident isEqualToString:@"tab:search"] && ![ident isEqualToString:@"tab:create"]) {
+                if (SGRScrollPageToTop(tab.viewController) && tapped) SGPlayTabFeedback();
+            }
+            return;
+        }
     }
     sg_applying = YES;
     BOOL opens = [container tabBarController:container shouldSelectTab:tab];

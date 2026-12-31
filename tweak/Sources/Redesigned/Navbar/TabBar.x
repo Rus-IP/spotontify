@@ -505,6 +505,11 @@ static void updateFriendsCatcher(SGRSystemTabBar *bar, UIView *anchor, UIView *p
 
 static void layoutFriendsOverlays(SGRSystemTabBar *bar) {
     if (!bar) return;
+    UIView *stock = bar.stockBar;
+    if (!bar.hidden && sg_apartFadingOut && stock && bar == objc_getAssociatedObject(stock, &kApartBarKey)) {
+        updateFriendsCatcher(bar, nil, nil, NO);
+        return;
+    }
     UIView *platter = SGRTabBarPlatter(bar);
     NSArray<UIView *> *buttons = buttonsOf(bar);
     if (bar.hidden || bar.alpha < 0.01) {
@@ -1161,7 +1166,7 @@ static UIView *activeSource(UIView *stockBar, NSArray<UIView *> *sources) {
     UIView *tappedSearch = sg_tappedSearchSource;
     if (tappedSearch && [sources containsObject:tappedSearch] &&
         CACurrentMediaTime() - sg_tappedSearchAt < 0.35 &&
-        SGRLegacyBrowseSearchField().window == stockBar.window) {
+        stockBar.window && SGRLegacyBrowseSearchField().window == stockBar.window) {
         if (isActive(tappedSearch)) sg_tappedSearchSource = nil;
         return tappedSearch;
     }
@@ -1937,10 +1942,6 @@ static void moveFrom(UIView *host, SGRBarState before, UIView *bar, NSString *ap
             }
         }
     }];
-    __block NSUInteger pendingRemovals = clipView ? 2 : 0;
-    void (^finishClip)(void) = clipView ? ^{
-        if (--pendingRemovals == 0) [clipView removeFromSuperview];
-    } : nil;
     SGRAnimate(SGRIsNavbarCompact() ? SGRMotionCompactBar : SGRMotionBar, ^{
         for (NSUInteger i = 0; i < moved.count; i++) moved[i].frame = targets[i].CGRectValue;
         if (clipView) {
@@ -1948,10 +1949,7 @@ static void moveFrom(UIView *host, SGRBarState before, UIView *bar, NSString *ap
             clipView.layer.cornerRadius = clipTarget.size.height / 2.0;
         }
         if (along) along();
-    }, ^(BOOL finished) {
-        if (finishClip) finishClip();
-        if (completion) completion(finished);
-    });
+    }, completion);
     // The buttons that went leave quickly, and those that came arrive as the platter reaches them.
     if (searchExit) {
         [UIView animateWithDuration:0.08 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut animations:^{
@@ -1959,13 +1957,12 @@ static void moveFrom(UIView *host, SGRBarState before, UIView *bar, NSString *ap
         } completion:^(BOOL finished) {
             (void)finished;
             for (UIView *picture in gone) [picture removeFromSuperview];
-            if (finishClip) finishClip();
+            [clipView removeFromSuperview];
         }];
     } else {
         SGRAnimate(SGRMotionExit, ^{ for (UIView *picture in gone) picture.alpha = 0; }, ^(BOOL finished) {
             (void)finished;
             for (UIView *picture in gone) [picture removeFromSuperview];
-            if (finishClip) finishClip();
         });
     }
     SGRAnimate(SGRMotionFade, ^{ for (UIView *v in faded) v.alpha = 1; }, nil);
@@ -2085,6 +2082,7 @@ static void setMinimized(BOOL minimized, BOOL animated) {
         return;
     }
     sg_transitioning = YES;
+    BOOL wasFadingApart = sg_apartFadingOut;
     ++sg_searchApartEpoch;
     sg_apartFadingOut = NO;
     [sg_handoff stop];
@@ -2098,7 +2096,15 @@ static void setMinimized(BOOL minimized, BOOL animated) {
     UIView *host = objc_getAssociatedObject(stockBar, &kHostKey);
     UIView *bar = objc_getAssociatedObject(stockBar, &kBarKey);
     UIView *apartBar = objc_getAssociatedObject(stockBar, &kApartBarKey);
-    if (apartBar) apartBar.userInteractionEnabled = YES;
+    if (apartBar) {
+        apartBar.userInteractionEnabled = YES;
+        if (wasFadingApart) {
+            apartBar.hidden = YES;
+            apartBar.alpha = 1;
+            apartBar.sources = nil;
+            layoutFriendsOverlays((SGRSystemTabBar *)apartBar);
+        }
+    }
     NSArray<UIView *> *allSources = tabItems(stockBar);
     BOOL hasPermanentSplit = NO;
     for (UIView *source in allSources) {
@@ -2107,7 +2113,7 @@ static void setMinimized(BOOL minimized, BOOL animated) {
             break;
         }
     }
-    BOOL wasShowingApart = apartBar && !apartBar.hidden;
+    BOOL wasShowingApart = apartBar && !apartBar.hidden && !wasFadingApart && !sg_searchMode;
     BOOL willAutoSplit = !hasPermanentSplit && SGRIsBarAutoSplit() && allSources.count >= 2;
     sg_minimized = sg_minimizedTarget = minimized;
     // Only keep apartBar on screen during expand if apartBar was actually visible while minimized.

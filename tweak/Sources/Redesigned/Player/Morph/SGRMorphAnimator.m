@@ -3,6 +3,12 @@
 #import "Redesigned/Player/Morph/SGRMorphSpec.h"
 #import <TargetConditionals.h>
 #import <math.h>
+
+// How long what a cold open could not show at first (the player's field, then its header, title and controls) takes
+// to fade in once it is there.
+static const NSTimeInterval kSGRMorphColdFade = 0.20;
+static const NSTimeInterval kSGRMorphColdHoldCap = 0.45;
+
 #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
 #import "Core/SGLog.h"
 #import "Redesigned/Kit/SGRField.h"
@@ -16,9 +22,7 @@ static void SGRMorphPollUntil(NSTimeInterval delay, NSTimeInterval interval, NSI
     });
 }
 
-// How long what a cold open could not show at first (the player's field, then its header, title and controls) takes
-// to fade in once it is there.
-static const NSTimeInterval kSGRMorphColdFade = 0.12;
+static const NSTimeInterval kSGRMorphColdBackdropFade = 0.18;
 // How long a paused interactive close may sit with no scrub updates and no active touch gesture before the
 // watchdog recovers it so a lost pan/cancel never freezes the app behind UITransitionView.
 static const NSTimeInterval kSGRMorphStallIdleSec = 1.2;
@@ -67,6 +71,7 @@ static BOOL SGRMorphHasActiveGesture(SGRMorphStage *stage) {
     // When the last fade a cold open started in flight ends (system uptime); the open is not torn down before it,
     // so the teardown never puts up at once what was still fading in. 0 when none.
     NSTimeInterval _coldFadesEnd;
+    NSInteger _pendingColdFades;
     BOOL _coldTeardownHeld;
     NSTimeInterval _lastTimestamp;
     NSTimeInterval _lastInteractionUptime;
@@ -446,9 +451,10 @@ static BOOL SGRMorphHasActiveGesture(SGRMorphStage *stage) {
 
 #pragma mark - Private Spring Launchers & Finalization
 
-- (nullable UIViewPropertyAnimator *)_launchLinearAlphaFadeWithDelay:(NSTimeInterval)delay
-                                                            duration:(NSTimeInterval)duration
-                                                          animations:(void (^)(void))animations {
+- (nullable UIViewPropertyAnimator *)_launchAlphaFadeWithDelay:(NSTimeInterval)delay
+                                                      duration:(NSTimeInterval)duration
+                                                         curve:(UIViewAnimationCurve)curve
+                                                    animations:(void (^)(void))animations {
     if (!animations) return nil;
     NSTimeInterval d = (isfinite(delay) && delay > 0.0) ? delay : 0.0;
     NSTimeInterval dur = (isfinite(duration) && duration > 0.0) ? duration : 0.0;
@@ -457,7 +463,7 @@ static BOOL SGRMorphHasActiveGesture(SGRMorphStage *stage) {
         return nil;
     }
     UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:MAX(0.01, dur)
-                                                                              curve:UIViewAnimationCurveLinear
+                                                                              curve:curve
                                                                          animations:animations];
     [_fadeAnimators addObject:anim];
     if (d > 0.001) {
@@ -466,6 +472,15 @@ static BOOL SGRMorphHasActiveGesture(SGRMorphStage *stage) {
         [anim startAnimation];
     }
     return anim;
+}
+
+- (nullable UIViewPropertyAnimator *)_launchLinearAlphaFadeWithDelay:(NSTimeInterval)delay
+                                                            duration:(NSTimeInterval)duration
+                                                          animations:(void (^)(void))animations {
+    return [self _launchAlphaFadeWithDelay:delay
+                                  duration:duration
+                                     curve:UIViewAnimationCurveLinear
+                                animations:animations];
 }
 
 - (void)_launchLinearAlphaFadeOnView:(UIView *)view
@@ -478,20 +493,19 @@ static BOOL SGRMorphHasActiveGesture(SGRMorphStage *stage) {
     }];
 }
 
-- (void)_launchOpenLinearWindow:(SGRMorphWindow)spatialWindow
-                          fromP:(CGFloat)fromP
-                         spring:(SGRMorphSpringParams)spring
-                     animations:(void (^)(void))animations {
+- (nullable UIViewPropertyAnimator *)_launchOpenLinearWindow:(SGRMorphWindow)spatialWindow
+                                                       fromP:(CGFloat)fromP
+                                                      spring:(SGRMorphSpringParams)spring
+                                                  animations:(void (^)(void))animations {
     if (fromP >= spatialWindow.end) {
-        [self _launchLinearAlphaFadeWithDelay:0.0 duration:0.0 animations:animations];
-        return;
+        return [self _launchLinearAlphaFadeWithDelay:0.0 duration:0.0 animations:animations];
     }
     SGRMorphWindow rem = SGRMorphRemainingOpenWindow(spatialWindow, fromP);
     NSTimeInterval tStart = SGRMorphSpringTimeForProgress(spring, rem.start);
     NSTimeInterval tEnd = SGRMorphSpringTimeForProgress(spring, rem.end);
-    [self _launchLinearAlphaFadeWithDelay:tStart
-                                 duration:fmax(0.0, tEnd - tStart)
-                               animations:animations];
+    return [self _launchLinearAlphaFadeWithDelay:tStart
+                                        duration:fmax(0.0, tEnd - tStart)
+                                      animations:animations];
 }
 
 - (void)_launchOpenSpringFromP:(CGFloat)fromP {
@@ -520,6 +534,7 @@ static BOOL SGRMorphHasActiveGesture(SGRMorphStage *stage) {
     __weak typeof(self) weakSelf = self;
 
     _coldFadesEnd = 0.0;
+    _pendingColdFades = 0;
     _coldTeardownHeld = NO;
     [_openAnimator addCompletion:^(__unused UIViewAnimatingPosition pos) {
         __strong typeof(self) s = weakSelf;
@@ -551,26 +566,81 @@ static BOOL SGRMorphHasActiveGesture(SGRMorphStage *stage) {
         UIView *adopted = [st adoptLivePlayerFieldIfReady];
         if (adopted) {
             NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-            [s _launchLinearAlphaFadeOnView:adopted toAlpha:1.0 delay:0.0 duration:kSGRMorphColdFade];
-            s->_coldFadesEnd = fmax(s->_coldFadesEnd, now + kSGRMorphColdFade);
+            s->_pendingColdFades++;
+            UIViewPropertyAnimator *bdAdoptAnim = [s _launchAlphaFadeWithDelay:0.0
+                                                                      duration:kSGRMorphColdBackdropFade
+                                                                         curve:UIViewAnimationCurveEaseOut
+                                                                    animations:^{
+                adopted.alpha = 1.0;
+            }];
+            s->_coldFadesEnd = fmax(s->_coldFadesEnd, now + kSGRMorphColdBackdropFade + 0.02);
+            if (bdAdoptAnim) {
+                [bdAdoptAnim addCompletion:^(UIViewAnimatingPosition pos) {
+                    __strong typeof(self) inner = weakSelf;
+                    if (!inner || inner->_generation != gen || inner->_finalized) return;
+                    if (pos == UIViewAnimatingPositionEnd && [adopted isKindOfClass:SGRArtworkField.class]) {
+                        UIColor *fc = ((SGRArtworkField *)adopted).fieldColor;
+                        if (fc) inner->_stage.backdropFillView.backgroundColor = fc;
+                    }
+                    inner->_pendingColdFades = MAX(0, inner->_pendingColdFades - 1);
+                    if (inner->_coldTeardownHeld && inner->_pendingColdFades == 0) {
+                        [inner _finalizeWithCompleted:YES];
+                    }
+                }];
+            } else {
+                s->_pendingColdFades = MAX(0, s->_pendingColdFades - 1);
+            }
             SGRArtworkField *live = SGRPlayerField();
             SGLog(@"[diag:morph] cold backdrop takes the player's field at +%.3fs (fade %.2fs): color=%@ from the artwork's palette (read=%d, mode=%@)",
-                  now - openStartUptime, kSGRMorphColdFade, live.fieldColor, live.artworkRead,
+                  now - openStartUptime, kSGRMorphColdBackdropFade, live.fieldColor, live.artworkRead,
                   live.solidBlack ? (live.photo ? @"photo" : @"black") : (live.fluid ? @"fluid" : (live.flows ? @"colors" : @"still")));
         }
         if (!revealedColdOverlay && [st isOverlayContentReady]) {
             revealedColdOverlay = YES;
-            NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-            NSTimeInterval elapsed = now - openStartUptime;
-            NSTimeInterval delay = fmax(0.0, coldMinRevealDelay - elapsed);
-            [s _launchLinearAlphaFadeOnView:st.playerContentView
-                                    toAlpha:1.0
-                                      delay:delay
-                                   duration:kSGRMorphColdFade];
-            s->_coldFadesEnd = fmax(s->_coldFadesEnd, now + delay + kSGRMorphColdFade);
-            SGLog(@"[diag:morph] cold overlay ready at +%.3fs (fade delay=%.3fs, ends +%.3fs, landing +%.3fs) coverSrc=%@ planned=%@ backdrop=%@",
-                  elapsed, delay, elapsed + delay + kSGRMorphColdFade, spring.visualSettleDuration,
+            NSTimeInterval readyAt = NSProcessInfo.processInfo.systemUptime;
+            NSTimeInterval readyElapsed = readyAt - openStartUptime;
+            s->_pendingColdFades++;
+            s->_coldFadesEnd = fmax(s->_coldFadesEnd,
+                                    readyAt + fmax(0.0, coldMinRevealDelay - readyElapsed) + kSGRMorphColdFade + 0.03);
+            SGLog(@"[diag:morph] cold overlay ready at +%.3fs (landing +%.3fs) coverSrc=%@ planned=%@ backdrop=%@",
+                  readyElapsed, spring.visualSettleDuration,
                   st.coverSourceName, NSStringFromCGRect(st.endpoints.playerCoverRect), st.backdropSourceName);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong typeof(self) inner = weakSelf;
+                if (!inner || inner->_generation != gen || inner->_finalized) return;
+                SGRMorphStage *stageNow = inner->_stage;
+                [stageNow.overlayView layoutIfNeeded];
+                NSTimeInterval fadeStart = NSProcessInfo.processInfo.systemUptime;
+                NSTimeInterval fadeDelay = fmax(0.0, coldMinRevealDelay - (fadeStart - openStartUptime));
+                inner->_coldFadesEnd = fmax(inner->_coldFadesEnd, fadeStart + fadeDelay + kSGRMorphColdFade + 0.02);
+                UIViewPropertyAnimator *revealAnim = [inner _launchAlphaFadeWithDelay:fadeDelay
+                                                                            duration:kSGRMorphColdFade
+                                                                               curve:UIViewAnimationCurveEaseOut
+                                                                          animations:^{
+                    stageNow.playerContentView.alpha = 1.0;
+                }];
+                if (revealAnim) {
+                    [revealAnim addCompletion:^(UIViewAnimatingPosition pos) {
+                        __strong typeof(self) doneSelf = weakSelf;
+                        if (!doneSelf || doneSelf->_generation != gen || doneSelf->_finalized) return;
+                        NSTimeInterval fadeDone = NSProcessInfo.processInfo.systemUptime;
+                        SGLog(@"[DIAG:morph-cold] reveal start=+%.3fs end=+%.3fs dur=%.3fs pos=%ld ovAlpha=%.2f backdrop=%@",
+                              fadeStart - openStartUptime, fadeDone - openStartUptime,
+                              fadeDone - fadeStart, (long)pos,
+                              doneSelf->_stage.playerContentView.alpha,
+                              doneSelf->_stage.backdropSourceName ?: @"?");
+                        doneSelf->_pendingColdFades = MAX(0, doneSelf->_pendingColdFades - 1);
+                        if (doneSelf->_coldTeardownHeld && doneSelf->_pendingColdFades == 0) {
+                            [doneSelf _finalizeWithCompleted:YES];
+                        }
+                    }];
+                } else {
+                    inner->_pendingColdFades = MAX(0, inner->_pendingColdFades - 1);
+                    if (inner->_coldTeardownHeld && inner->_pendingColdFades == 0) {
+                        [inner _finalizeWithCompleted:YES];
+                    }
+                }
+            });
         }
     };
     dispatch_async(dispatch_get_main_queue(), recheckCover);
@@ -670,31 +740,37 @@ static BOOL SGRMorphHasActiveGesture(SGRMorphStage *stage) {
         }
     } else {
         SGRMorphWindow bdW = SGRMorphOpenBackdropWindow();
-        [self _launchOpenLinearWindow:bdW
-                                fromP:fromP
-                               spring:spring
-                           animations:^{
+        UIViewPropertyAnimator *bdAnim = [self _launchOpenLinearWindow:bdW
+                                                                 fromP:fromP
+                                                                spring:spring
+                                                            animations:^{
             stage.backdropFillView.alpha = 1.0;
             [stage setRimAlpha:0.0];
         }];
-        // Disable live full-screen UIGlassEffect 1 frame after the opaque backdrop finishes fading in at p=0.46;
-        // _sheetView retains corner clipping until p=0.94, and close/cancel re-enable glass.
-        NSTimeInterval tGlassOff = 0.0;
-        if (fromP < bdW.end) {
-            SGRMorphWindow remBd = SGRMorphRemainingOpenWindow(bdW, fromP);
-            NSTimeInterval tStart = SGRMorphSpringTimeForProgress(spring, remBd.start);
-            NSTimeInterval tEnd = SGRMorphSpringTimeForProgress(spring, remBd.end);
-            tGlassOff = fmax(tEnd, tStart + 0.01) + 0.016;
-        }
-        if (tGlassOff <= 0.001) {
+        // Disable live full-screen UIGlassEffect only once the opaque backdrop fade completes
+        // (instead of an uncoupled timer that can fire early during a cold-open layout hitch).
+        if (!bdAnim) {
             [stage setGlassEnabled:NO];
         } else {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(tGlassOff * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{
+            #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+            NSTimeInterval bdLaunchUptime = NSProcessInfo.processInfo.systemUptime;
+            #endif
+            [bdAnim addCompletion:^(UIViewAnimatingPosition pos) {
                 __strong typeof(self) s = weakSelf;
-                if (!s || s->_generation != gen || s->_finalized) return;
+                if (!s || s->_generation != gen || s->_finalized || pos != UIViewAnimatingPositionEnd) return;
                 [s->_stage setGlassEnabled:NO];
-            });
+                #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+                if (s->_stage.coldOpen) {
+                    CALayer *pres = s->_stage.backdropFillView.layer.presentationLayer;
+                    SGLog(@"[DIAG:morph-cold] glassOff +%.3fs bdAlpha=%.2f presAlpha=%.2f sheet=%@ bd=%@",
+                          NSProcessInfo.processInfo.systemUptime - bdLaunchUptime,
+                          s->_stage.backdropFillView.alpha,
+                          pres ? pres.opacity : -1.0f,
+                          NSStringFromCGRect(s->_stage.sheetView.frame),
+                          NSStringFromCGRect(s->_stage.backdropFillView.frame));
+                }
+                #endif
+            }];
         }
 
         if (!stage.coldOpen) {
@@ -980,6 +1056,7 @@ static BOOL SGRMorphHasActiveGesture(SGRMorphStage *stage) {
         [_scrubAnimator stopAnimation:YES];
         _scrubAnimator = nil;
     }
+    _pendingColdFades = 0;
     _backdropFadeAnimator = nil;
     if (_fadeAnimators.count > 0) {
         NSArray<UIViewPropertyAnimator *> *fades = [_fadeAnimators copy];
@@ -998,28 +1075,21 @@ static BOOL SGRMorphHasActiveGesture(SGRMorphStage *stage) {
 // in that fade's middle (review, 5 Dec 2026). Each fade starts once, so this holds twice at most.
 - (void)_finishOpenAfterColdFades {
     NSTimeInterval wait = _coldFadesEnd - NSProcessInfo.processInfo.systemUptime;
-    if (wait <= 0.005) {
+    if (_pendingColdFades <= 0 && wait <= 0.005) {
         [self _finalizeWithCompleted:YES];
         return;
     }
     if (_coldTeardownHeld) return;
     _coldTeardownHeld = YES;
+    NSTimeInterval capWait = fmin(kSGRMorphColdHoldCap, fmax(wait, kSGRMorphColdFade + 0.05));
     #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
-    SGLog(@"[diag:morph] cold open landed: teardown waits %.3fs for its fades to end", wait);
+    SGLog(@"[diag:morph] cold open landed: teardown waits up to %.3fs (pending=%ld)", capWait, (long)_pendingColdFades);
     #endif
     NSUInteger gen = _generation;
-    NSTimeInterval heldFor = _coldFadesEnd;
     __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(capWait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         __strong typeof(self) s = weakSelf;
         if (!s || s->_generation != gen || s->_finalized) return;
-        // Held again only for a fade that started during this hold; the end this hold waited for is over, by the clock
-        // the hold was set by, whatever the uptime reads.
-        if (s->_coldFadesEnd > heldFor + 0.001) {
-            s->_coldTeardownHeld = NO;
-            [s _finishOpenAfterColdFades];
-            return;
-        }
         [s _finalizeWithCompleted:YES];
     });
 }

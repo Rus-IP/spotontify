@@ -458,11 +458,6 @@ static void loadOwnAvatarFromDisk(NSString *account) {
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             if (![SGAccount() isEqualToString:account]) return;
-            static BOOL loggedLoad;
-            if (!loggedLoad) {
-                loggedLoad = YES;
-                SGLog(@"[DIAG:own-avatar] disk cache %@ (live=%d)", decoded ? @"hit" : @"miss", sg_ownAvatarLive);
-            }
             if (!decoded || sg_ownAvatarLive) return;
             if (!isRealOwnAvatarImage(decoded)) return;
             sg_ownAvatar = decoded;
@@ -524,26 +519,12 @@ static void ensureOwnAvatarAccountObserver(void) {
     });
 }
 
-static BOOL adoptOwnAvatarFromFace(UIView *face, NSString *source, BOOL notify) {
+static BOOL adoptOwnAvatarFromFace(UIView *face, BOOL notify) {
     if (!face) return NO;
     if (sg_ownAvatarHadAccount && !SGAccount().length) return NO;
     BOOL initial = isInitialPlaceholderFace(face);
     UIImage *image = initial ? nil : faceImageInView(face, YES, YES);
-    if (!image) {
-        static NSUInteger diagSkipCount;
-        if (diagSkipCount < 4) {
-            UIImage *raw = faceImageInView(face, YES, NO);
-            if (initial || raw) {
-                diagSkipCount++;
-                CGImageRef cg = raw.CGImage;
-                SGLog(@"[DIAG:own-avatar] skip via %@ (hidden=%d alpha=%.2f initial=%d raw=%d px=%lux%lu tmpl=%d sym=%d)",
-                      source, face.hidden, (double)face.alpha, initial, raw != nil,
-                      (unsigned long)(cg ? CGImageGetWidth(cg) : 0), (unsigned long)(cg ? CGImageGetHeight(cg) : 0),
-                      raw.renderingMode == UIImageRenderingModeAlwaysTemplate, raw.isSymbolImage);
-            }
-        }
-        return NO;
-    }
+    if (!image) return NO;
     UIImage *before = sg_ownAvatar;
     BOOL wasLive = sg_ownAvatarLive;
     NSString *account = SGAccount();
@@ -556,17 +537,6 @@ static BOOL adoptOwnAvatarFromFace(UIView *face, NSString *source, BOOL notify) 
         if (![sg_ownAvatarAccount isEqualToString:account]) sg_ownAvatarAccount = [account copy];
         sg_ownAvatarHadAccount = YES;
         saveOwnAvatarToDisk(image, account);
-    }
-    if (!wasLive || image != before) {
-        static NSUInteger diagHitCount;
-        if (diagHitCount < 4) {
-            diagHitCount++;
-            CGImageRef cg = image.CGImage;
-            SGLog(@"[DIAG:own-avatar] captured via %@ (hidden=%d alpha=%.2f px=%lux%lu hadCache=%d acct=%d)",
-                  source, face.hidden, (double)face.alpha,
-                  (unsigned long)(cg ? CGImageGetWidth(cg) : 0), (unsigned long)(cg ? CGImageGetHeight(cg) : 0),
-                  before != nil && !wasLive, account.length > 0);
-        }
     }
     if (notify && image != before) refreshOwnAvatarViews();
     return YES;
@@ -587,14 +557,14 @@ static void watchFaceImageViewsIn(UIView *view, UIView *rootFace, BOOL isRoot) {
                 if (!NSThread.isMainThread) {
                     dispatch_async(dispatch_get_main_queue(), ^{
                         UIView *mainFace = weakFace;
-                        if (mainFace) adoptOwnAvatarFromFace(mainFace, @"observe", YES);
+                        if (mainFace) adoptOwnAvatarFromFace(mainFace, YES);
                     });
                     return;
                 }
                 if (!changed.image) return;
                 UIView *strongFace = weakFace;
                 if (!strongFace) return;
-                if (adoptOwnAvatarFromFace(strongFace, @"observe", YES)) return;
+                if (adoptOwnAvatarFromFace(strongFace, YES)) return;
                 // Spotify may set imageView.image right before unhiding it or hiding the initial label in the same turn.
                 if (objc_getAssociatedObject(strongFace, &kOwnAvatarRecheckPendingKey)) return;
                 objc_setAssociatedObject(strongFace, &kOwnAvatarRecheckPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -602,7 +572,7 @@ static void watchFaceImageViewsIn(UIView *view, UIView *rootFace, BOOL isRoot) {
                     UIView *laterFace = weakFace;
                     if (!laterFace) return;
                     objc_setAssociatedObject(laterFace, &kOwnAvatarRecheckPendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                    adoptOwnAvatarFromFace(laterFace, @"observe-next", YES);
+                    adoptOwnAvatarFromFace(laterFace, YES);
                 });
             });
         }
@@ -618,7 +588,7 @@ static UIImage *ownPicture(UIView *face) {
     if (target) {
         UIImage *before = sg_ownAvatar;
         watchFaceImageViewsIn(target, target, YES);
-        if (adoptOwnAvatarFromFace(target, @"popover", NO) && sg_ownAvatar != before) {
+        if (adoptOwnAvatarFromFace(target, NO) && sg_ownAvatar != before) {
             refreshTabOverlays();
         }
     }
@@ -747,10 +717,176 @@ static const CGFloat kItemWidth = 72, kItemRing = 57, kItemFace = 49, kItemCover
                      kItemBottom = 22;
 static const CGFloat kRowHeight = 48;
 
+static UIColor *spotifyGreen(void) {
+    return [UIColor colorWithRed:0x1E / 255.0 green:0xD7 / 255.0 blue:0x60 / 255.0 alpha:1];
+}
+
+static const CGFloat kBarsSize = 12, kBarsGap = 3;
+static const NSUInteger kBarsCount = 3;
+static NSString *const kBarsAnimationKey = @"sgr.eq";
+
+@interface SGRHomeFriendsBarsView : UIView
+@property (nonatomic) BOOL active;
+- (void)stop;
+@end
+
+@implementation SGRHomeFriendsBarsView {
+    NSArray<CALayer *> *_bars;
+    BOOL _observing;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.userInteractionEnabled = NO;
+    self.isAccessibilityElement = NO;
+    self.accessibilityElementsHidden = YES;
+    self.tintColor = spotifyGreen();
+    NSMutableArray<CALayer *> *bars = [NSMutableArray arrayWithCapacity:kBarsCount];
+    CGColorRef color = (self.tintColor ?: spotifyGreen()).CGColor;
+    for (NSUInteger i = 0; i < kBarsCount; i++) {
+        CALayer *bar = [CALayer layer];
+        bar.anchorPoint = CGPointMake(0.5, 1.0);
+        bar.cornerRadius = 1.0;
+        bar.backgroundColor = color;
+        [self.layer addSublayer:bar];
+        [bars addObject:bar];
+    }
+    _bars = [bars copy];
+    [self layoutBars];
+    return self;
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (void)tintColorDidChange {
+    [super tintColorDidChange];
+    CGColorRef color = (self.tintColor ?: spotifyGreen()).CGColor;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (CALayer *bar in _bars) bar.backgroundColor = color;
+    [CATransaction commit];
+}
+
+- (void)layoutBars {
+    // 3 bars of 2pt width and 2pt spacing centered in the 12x12 footprint, anchored along the baseline.
+    static const CGFloat kBarWidth = 2.0, kBarSpacing = 2.0, kBarMaxHeight = 10.0;
+    CGFloat w = self.bounds.size.width > 0 ? self.bounds.size.width : kBarsSize;
+    CGFloat h = self.bounds.size.height > 0 ? self.bounds.size.height : kBarsSize;
+    CGFloat totalW = kBarsCount * kBarWidth + (kBarsCount - 1) * kBarSpacing;
+    CGFloat startX = floor((w - totalW) / 2.0);
+    CGFloat bottomY = h - 1.0;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (NSUInteger i = 0; i < _bars.count; i++) {
+        CALayer *bar = _bars[i];
+        bar.bounds = CGRectMake(0, 0, kBarWidth, kBarMaxHeight);
+        bar.position = CGPointMake(startX + i * (kBarWidth + kBarSpacing) + kBarWidth / 2.0, bottomY);
+    }
+    [CATransaction commit];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    [self layoutBars];
+}
+
+- (void)setActive:(BOOL)active {
+    if (_active == active) return;
+    _active = active;
+    [self syncAnimation];
+}
+
+- (void)setHidden:(BOOL)hidden {
+    if (self.hidden == hidden) return;
+    [super setHidden:hidden];
+    [self syncAnimation];
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    if (_observing) {
+        [center removeObserver:self name:NSProcessInfoPowerStateDidChangeNotification object:nil];
+        [center removeObserver:self name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
+        _observing = NO;
+    }
+    if (self.window) {
+        [center addObserver:self selector:@selector(motionStateChanged) name:NSProcessInfoPowerStateDidChangeNotification object:nil];
+        [center addObserver:self selector:@selector(motionStateChanged) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
+        _observing = YES;
+    }
+    [self syncAnimation];
+}
+
+- (void)motionStateChanged {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self syncAnimation]; });
+        return;
+    }
+    [self syncAnimation];
+}
+
+- (void)stop {
+    _active = NO;
+    [self syncAnimation];
+}
+
+- (void)syncAnimation {
+    static const CGFloat kStaticScales[kBarsCount] = { 0.55, 1.0, 0.72 };
+    BOOL still = SGRReduceMotion() || NSProcessInfo.processInfo.lowPowerModeEnabled;
+    BOOL shouldAnimate = self.window != nil && !self.hidden && _active && !still;
+    if (!shouldAnimate) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        for (NSUInteger i = 0; i < _bars.count; i++) {
+            CALayer *bar = _bars[i];
+            [bar removeAllAnimations];
+            bar.transform = CATransform3DMakeScale(1.0, kStaticScales[i], 1.0);
+        }
+        [CATransaction commit];
+        return;
+    }
+    static NSArray<NSArray<NSNumber *> *> *kKeyValues;
+    static NSArray<NSArray<NSNumber *> *> *kKeyTimes;
+    static const CFTimeInterval kDurations[kBarsCount] = { 0.78, 0.62, 0.90 };
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        kKeyValues = @[
+            @[ @0.35, @0.95, @0.45, @0.75, @0.35 ],
+            @[ @0.85, @0.30, @1.00, @0.40, @0.85 ],
+            @[ @0.50, @0.25, @0.80, @1.00, @0.50 ]
+        ];
+        kKeyTimes = @[
+            @[ @0.0, @0.25, @0.55, @0.80, @1.0 ],
+            @[ @0.0, @0.30, @0.60, @0.85, @1.0 ],
+            @[ @0.0, @0.20, @0.50, @0.75, @1.0 ]
+        ];
+    });
+    for (NSUInteger i = 0; i < _bars.count; i++) {
+        CALayer *bar = _bars[i];
+        if ([bar animationForKey:kBarsAnimationKey]) continue;
+        CAKeyframeAnimation *anim = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale.y"];
+        anim.values = kKeyValues[i];
+        anim.keyTimes = kKeyTimes[i];
+        anim.duration = kDurations[i];
+        anim.repeatCount = HUGE_VALF;
+        anim.removedOnCompletion = NO;
+        if (@available(iOS 15.0, *)) {
+            anim.preferredFrameRateRange = CAFrameRateRangeMake(15, 30, 30);
+        }
+        [bar addAnimation:anim forKey:kBarsAnimationKey];
+    }
+}
+@end
+
 @interface SGRHomeFriendsItem : UIControl
 @property (nonatomic, strong) UIImageView *face, *cover;
 @property (nonatomic, strong) UIView *ring;
 @property (nonatomic, strong) UILabel *name, *detail;
+@property (nonatomic, strong) SGRHomeFriendsBarsView *bars;
+@property (nonatomic) BOOL listening;
 @property (nonatomic, copy) void (^tapped)(void);
 @end
 
@@ -785,6 +921,9 @@ static const CGFloat kRowHeight = 48;
     _name.textAlignment = NSTextAlignmentCenter;
     _name.lineBreakMode = NSLineBreakByTruncatingTail;
     [self addSubview:_name];
+    _bars = [SGRHomeFriendsBarsView new];
+    _bars.hidden = YES;
+    [self addSubview:_bars];
     _detail = [UILabel new];
     _detail.font = [UIFont systemFontOfSize:12];
     _detail.textAlignment = NSTextAlignmentCenter;
@@ -792,6 +931,14 @@ static const CGFloat kRowHeight = 48;
     [self addSubview:_detail];
     [self addTarget:self action:@selector(fire) forControlEvents:UIControlEventTouchUpInside];
     return self;
+}
+
+- (void)setListening:(BOOL)listening {
+    if (_listening == listening) return;
+    _listening = listening;
+    self.bars.hidden = !listening;
+    self.bars.active = listening;
+    [self setNeedsLayout];
 }
 
 - (void)fire {
@@ -811,7 +958,30 @@ static const CGFloat kRowHeight = 48;
     self.face.frame = CGRectInset(ring, (kItemRing - kItemFace) / 2, (kItemRing - kItemFace) / 2);
     self.cover.frame = CGRectMake(CGRectGetMaxX(ring) + 3 - kItemCover, CGRectGetMaxY(ring) + 3 - kItemCover, kItemCover, kItemCover);
     self.name.frame = CGRectMake(0, CGRectGetMaxY(ring) + 11, w, 15);
-    self.detail.frame = CGRectMake(0, CGRectGetMaxY(self.name.frame) + 2, w, 15);
+    CGFloat detailY = CGRectGetMaxY(self.name.frame) + 2;
+    if (!self.listening) {
+        self.bars.hidden = YES;
+        self.detail.textAlignment = NSTextAlignmentCenter;
+        self.detail.frame = CGRectMake(0, detailY, w, 15);
+        return;
+    }
+    self.bars.hidden = NO;
+    BOOL rtl = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+    CGFloat maxLabelW = MAX(0, w - kBarsSize - kBarsGap);
+    CGFloat measuredW = self.detail.text.length ? ceil([self.detail sizeThatFits:CGSizeMake(CGFLOAT_MAX, 15)].width) : 0;
+    CGFloat labelW = MIN(measuredW, maxLabelW);
+    CGFloat totalW = labelW > 0 ? (kBarsSize + kBarsGap + labelW) : kBarsSize;
+    CGFloat startX = MAX(0, floor((w - totalW) / 2));
+    CGFloat barsY = detailY + floor((15 - kBarsSize) / 2);
+    if (rtl) {
+        self.detail.textAlignment = NSTextAlignmentRight;
+        self.detail.frame = CGRectMake(startX, detailY, labelW, 15);
+        self.bars.frame = CGRectMake(startX + (labelW > 0 ? labelW + kBarsGap : 0), barsY, kBarsSize, kBarsSize);
+    } else {
+        self.detail.textAlignment = NSTextAlignmentLeft;
+        self.bars.frame = CGRectMake(startX, barsY, kBarsSize, kBarsSize);
+        self.detail.frame = CGRectMake(startX + kBarsSize + kBarsGap, detailY, labelW, 15);
+    }
 }
 
 - (void)setHighlighted:(BOOL)highlighted {
@@ -822,26 +992,6 @@ static const CGFloat kRowHeight = 48;
 
 static CGFloat itemHeight(void) {
     return kItemRing + 11 + 15 + 2 + 15;
-}
-
-static UIColor *spotifyGreen(void) {
-    return [UIColor colorWithRed:0x1E / 255.0 green:0xD7 / 255.0 blue:0x60 / 255.0 alpha:1];
-}
-
-// "▮▮ Track" in green for one listening now.
-static NSAttributedString *nowPlaying(NSString *track) {
-    NSMutableAttributedString *text = [NSMutableAttributedString new];
-    UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:10 weight:UIImageSymbolWeightBold];
-    UIImage *bars = [[UIImage systemImageNamed:@"chart.bar.fill" withConfiguration:config] imageWithTintColor:spotifyGreen()
-                                                                                                renderingMode:UIImageRenderingModeAlwaysOriginal];
-    if (bars) {
-        NSTextAttachment *attachment = [NSTextAttachment textAttachmentWithImage:bars];
-        [text appendAttributedString:[NSAttributedString attributedStringWithAttachment:attachment]];
-        [text appendAttributedString:[[NSAttributedString alloc] initWithString:@" "]];
-    }
-    [text appendAttributedString:[[NSAttributedString alloc] initWithString:track ?: @""]];
-    [text addAttribute:NSForegroundColorAttributeName value:spotifyGreen() range:NSMakeRange(0, text.length)];
-    return text;
 }
 
 @class SGRHomeFriendsPopover;
@@ -1028,6 +1178,9 @@ static void activateDrawerFace(UIView *face) {
     if (self.closing) return;
     self.closing = YES;
     sg_popoverClosedAt = CACurrentMediaTime();
+    for (UIView *sub in self.carousel.subviews) {
+        if ([sub isKindOfClass:SGRHomeFriendsItem.class]) [((SGRHomeFriendsItem *)sub).bars stop];
+    }
     [self detachOutsideGestures];
     self.watch.popover = nil;
     [self.watch removeFromSuperview];
@@ -1140,10 +1293,12 @@ static void activateDrawerFace(UIView *face) {
     } else {
         objc_setAssociatedObject(you.cover, &kOwnTrackKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
     }
+    you.listening = NO;
     you.name.text = SGL(@"Activity");
     you.detail.attributedText = nil;
     you.detail.text = sharing == 1 ? SGL(@"On") : sharing == 0 ? SGL(@"Off") : @"";
     you.detail.textColor = sharing == 1 ? spotifyGreen() : [UIColor colorWithWhite:1 alpha:0.6];
+    [you setNeedsLayout];
     you.accessibilityLabel = sharing < 0 ? SGL(@"Your activity") : [NSString stringWithFormat:SGL(@"Your activity, %@"), you.detail.text];
     __weak SGRHomeFriendsPopover *weakSelf = self;
     you.tapped = ^{
@@ -1199,14 +1354,17 @@ static void activateDrawerFace(UIView *face) {
             loadPicture(item.cover, friend.trackImageURL);
             item.name.text = friend.userName;
             NSString *track = friend.trackName ?: @"";
+            item.listening = now;
+            item.detail.attributedText = nil;
             if (now) {
-                item.detail.attributedText = nowPlaying(track);
+                item.detail.text = track;
+                item.detail.textColor = spotifyGreen();
             } else {
                 NSString *ago = [friend relativeTimeText];
-                item.detail.attributedText = nil;
                 item.detail.text = ago.length ? trackAndAgo(track, ago, item.detail.font, kItemWidth) : track;
                 item.detail.textColor = [UIColor colorWithWhite:1 alpha:0.6];
             }
+            [item setNeedsLayout];
             item.accessibilityLabel = [NSString stringWithFormat:@"%@, %@%@", friend.userName, now ? SGL(@"listening now, ") : @"", track];
             NSString *user = [friend.userURI hasPrefix:@"spotify:user:"] ? [friend.userURI substringFromIndex:13] : friend.userURI;
             item.tapped = ^{
@@ -1226,9 +1384,11 @@ static void activateDrawerFace(UIView *face) {
     invite.face.alpha = 1;
     invite.ring.hidden = YES;
     invite.cover.hidden = YES;
+    invite.listening = NO;
     invite.name.text = SGL(@"Invite friends");
     invite.detail.attributedText = nil;
     invite.detail.text = @"";
+    [invite setNeedsLayout];
     invite.accessibilityLabel = SGL(@"Invite friends");
     invite.tapped = ^{
         [weakSelf dismiss];
@@ -1246,7 +1406,10 @@ static void activateDrawerFace(UIView *face) {
     // Items past the last one in use go.
     NSUInteger seen = 0;
     for (UIView *sub in [self.carousel.subviews copy]) {
-        if ([sub isKindOfClass:SGRHomeFriendsItem.class] && seen++ >= index) [sub removeFromSuperview];
+        if ([sub isKindOfClass:SGRHomeFriendsItem.class] && seen++ >= index) {
+            [((SGRHomeFriendsItem *)sub).bars stop];
+            [sub removeFromSuperview];
+        }
     }
     self.carousel.contentSize = CGSizeMake(x, itemHeight());
 }
@@ -1337,7 +1500,7 @@ void SGRHomeFriendsCaptureFace(UIView *face) {
     if (!face) return;
     if (face.window || !sg_drawerFace) sg_drawerFace = face;
     watchFaceImageViewsIn(face, face, YES);
-    adoptOwnAvatarFromFace(face, @"capture", YES);
+    adoptOwnAvatarFromFace(face, YES);
 }
 
 UIImage *SGRHomeFriendsOwnPicture(void) {
@@ -1345,7 +1508,7 @@ UIImage *SGRHomeFriendsOwnPicture(void) {
     UIView *drawerFace = sg_drawerFace;
     if (!sg_ownAvatar && drawerFace) {
         watchFaceImageViewsIn(drawerFace, drawerFace, YES);
-        adoptOwnAvatarFromFace(drawerFace, @"own-picture", YES);
+        adoptOwnAvatarFromFace(drawerFace, YES);
     }
     return sg_ownAvatar;
 }
@@ -1425,7 +1588,7 @@ void SGRHomeFriendsLayoutTabOverlay(UIView *buttonOrPlatter, BOOL isCircle) {
     UIView *drawerFace = sg_drawerFace;
     if (!sg_ownAvatar && drawerFace) {
         watchFaceImageViewsIn(drawerFace, drawerFace, YES);
-        adoptOwnAvatarFromFace(drawerFace, @"tab-overlay", NO);
+        adoptOwnAvatarFromFace(drawerFace, NO);
     }
 
     SGRHomeFriendsTabOverlay *overlay = objc_getAssociatedObject(buttonOrPlatter, &kTabOverlayKey);

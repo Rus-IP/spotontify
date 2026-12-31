@@ -154,10 +154,13 @@ static void diagLogViewGestures(UICollectionView *view, NSIndexPath *path) {
 - (id)callSingle:(NSString *)service method:(NSString *)method payload:(NSData *)payload onResponse:(id)response {
     if (diagMatchesPinService(service, method)) {
         BOOL shouldLog = NO;
+        NSString *key = [NSString stringWithFormat:@"%@/%@", service ?: @"", method ?: @""];
         @synchronized (lock()) {
-            static int sDiagSingleCount = 0;
-            if (sDiagSingleCount < 20) {
-                sDiagSingleCount++;
+            static NSMutableDictionary<NSString *, NSNumber *> *sDiagSingleCounts;
+            if (!sDiagSingleCounts) sDiagSingleCounts = [NSMutableDictionary dictionary];
+            NSNumber *seen = sDiagSingleCounts[key];
+            if (seen ? seen.intValue < 3 : sDiagSingleCounts.count < 30) {
+                sDiagSingleCounts[key] = @(seen.intValue + 1);
                 shouldLog = YES;
             }
         }

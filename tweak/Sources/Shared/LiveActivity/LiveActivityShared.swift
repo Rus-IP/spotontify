@@ -85,6 +85,8 @@ struct SGLyricsAttributes: ActivityAttributes {
         // The modes Spotify refuses to toggle now (radio, autoplay), SGPlayerModes' bits: 1 shuffle, 2 repeat the
         // playlist or album, 4 repeat the track. Their buttons are drawn dimmed; nil reads as none refused.
         var locked: Int?
+        // Brief confirmation after tapping the strip's Add to Queue button (nil or false when idle).
+        var queued: Bool?
     }
 }
 
@@ -123,7 +125,7 @@ struct SGPlayQueuedTrackIntent: LiveActivityIntent {
 }
 
 // A control menu or strip action: tab:N, toggle, previous, next, shuffle, repeat (the next mode), repeat:0|1|2 (that mode),
-// like, timer:15|30|60|track|album|add|cancel.
+// queue, like, timer:15|30|60|track|album|add|cancel.
 @available(iOS 17.0, *)
 struct SGLiveActivityActionIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Control menu action"

@@ -211,16 +211,16 @@ void SGRRefreshSystemTabBar(void) {
 #pragma mark - taps
 
 // A tap UIKit was not let answer: Spotify is asked and told as for a finger's, and the open tab goes back to its first page.
-static void openStockTab(SGRNativeTabBarContainer *container, UITab *tab) {
+static void openStockTab(SGRNativeTabBarContainer *container, UITab *tab, BOOL wasOwn, BOOL tapped) {
     NSString *ident = identOf(tab);
     if (![ident isEqualToString:@"tab:create"]) SGRNavbarForgetTab();
     UITab *was = container.selectedTab;
-    if (tab == was) {
+    if (tab == was && !wasOwn) {
         UINavigationController *nav = SGRNavigationIn(tab.viewController);
         if (nav.viewControllers.count > 1) {
             [nav popToRootViewControllerAnimated:YES];
         } else if (![ident isEqualToString:@"tab:search"] && ![ident isEqualToString:@"tab:create"]) {
-            if (SGRScrollPageToTop(tab.viewController)) SGPlayTabFeedback();
+            if (SGRScrollPageToTop(tab.viewController) && tapped) SGPlayTabFeedback();
         }
         return;
     }
@@ -228,6 +228,7 @@ static void openStockTab(SGRNativeTabBarContainer *container, UITab *tab) {
     BOOL opens = [container tabBarController:container shouldSelectTab:tab];
     sg_applying = NO;
     if (!opens) return;
+    if (tapped && wasOwn && tab == was && ![ident isEqualToString:@"tab:create"]) SGPlayTabFeedback();
     container.selectedTab = tab;
     [container tabBarController:container didSelectTab:tab previousTab:was];
 }
@@ -248,9 +249,10 @@ static void openTab(SGRNativeTabBarContainer *container, UITab *tab, BOOL tapped
         return;
     }
     // Create opens a menu, not a tab. Lit custom tabs play feedback only when they scroll.
+    BOOL wasOwn = SGRNavbarLitTab() != nil;
     if (tapped && tab != container.selectedTab && ![identOf(tab) isEqualToString:@"tab:create"] && !(entry && SGRNavbarEntryIsLit(entry))) SGPlayTabFeedback();
     if (entry) SGRNavbarOpenEntryFromView(entry, buttonOf(tab) ?: container.tabBar);
-    else openStockTab(container, tab);
+    else openStockTab(container, tab, wasOwn, tapped);
 }
 
 static UITab *tabAt(SGRNativeTabBarContainer *container, UIGestureRecognizer *touch) {
@@ -588,8 +590,9 @@ static void colorPlatters(UITabBarController *container) {
         return NO;
     }
     NSString *ident = identOf(tab);
+    BOOL wasOwn = SGRNavbarLitTab() != nil;
     if (![ident isEqualToString:@"tab:create"]) SGRNavbarForgetTab();
-    BOOL repeat = tab == self.selectedTab && ![ident isEqualToString:@"tab:search"] && ![ident isEqualToString:@"tab:create"];
+    BOOL repeat = !wasOwn && tab == self.selectedTab && ![ident isEqualToString:@"tab:search"] && ![ident isEqualToString:@"tab:create"];
     UINavigationController *nav = repeat ? SGRNavigationIn(tab.viewController) : nil;
     if (repeat && (!nav || nav.viewControllers.count <= 1)) {
         __weak UITab *weakTab = tab;
@@ -600,7 +603,7 @@ static void colorPlatters(UITabBarController *container) {
         });
     }
     BOOL opens = %orig;
-    if (opens && tab != self.selectedTab) SGPlayTabFeedback();
+    if (opens && (wasOwn || tab != self.selectedTab)) SGPlayTabFeedback();
     return opens;
 }
 

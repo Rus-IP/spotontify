@@ -65,7 +65,6 @@ static __weak UIView *sg_pageTab;
 static CFTimeInterval sg_tappedAt;
 static __weak UIViewController *sg_tabPage;
 static __weak UIViewController *sg_tabLibraryPage;
-static NSMutableDictionary<NSString *, SGRTabItemView *> *sg_systemEntries;
 
 static BOOL tabPageShowing(void) {
     UIViewController *page = sg_tabPage;
@@ -278,6 +277,8 @@ static UIView *iconView(NSDictionary *entry) {
 }
 
 @end
+
+static NSMutableDictionary<NSString *, SGRTabItemView *> *sg_systemEntries;
 
 void SGRNavbarOpenEntry(NSDictionary *entry) {
     SGRNavbarOpenEntryFromView(entry, nil);

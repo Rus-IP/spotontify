@@ -4,9 +4,7 @@
 #import <TargetConditionals.h>
 #import <math.h>
 
-// How long what a cold open could not show at first (the player's field, then its header, title and controls) takes
-// to fade in once it is there.
-static const NSTimeInterval kSGRMorphColdFade = 0.20;
+// Safety cap for how long teardown may wait if UIKit drops a cold-fade completion.
 static const NSTimeInterval kSGRMorphColdHoldCap = 0.45;
 
 #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
@@ -22,6 +20,9 @@ static void SGRMorphPollUntil(NSTimeInterval delay, NSTimeInterval interval, NSI
     });
 }
 
+// How long what a cold open could not show at first (the player's field, then its header, title and controls) takes
+// to fade in once it is there.
+static const NSTimeInterval kSGRMorphColdFade = 0.20;
 static const NSTimeInterval kSGRMorphColdBackdropFade = 0.18;
 // How long a paused interactive close may sit with no scrub updates and no active touch gesture before the
 // watchdog recovers it so a lost pan/cancel never freezes the app behind UITransitionView.
@@ -68,9 +69,8 @@ static BOOL SGRMorphHasActiveGesture(SGRMorphStage *stage) {
 
     BOOL _hasLastFraction;
     CGFloat _lastFraction;
-    // When the last fade a cold open started in flight ends (system uptime); the open is not torn down before it,
-    // so the teardown never puts up at once what was still fading in. 0 when none.
-    NSTimeInterval _coldFadesEnd;
+    // Count of cold-open fades (backdrop adoption, overlay reveal) currently in flight; teardown
+    // holds until they complete (or kSGRMorphColdHoldCap elapses) so landing never snaps a fade.
     NSInteger _pendingColdFades;
     BOOL _coldTeardownHeld;
     NSTimeInterval _lastTimestamp;
@@ -533,7 +533,6 @@ static BOOL SGRMorphHasActiveGesture(SGRMorphStage *stage) {
     NSUInteger gen = ++_generation;
     __weak typeof(self) weakSelf = self;
 
-    _coldFadesEnd = 0.0;
     _pendingColdFades = 0;
     _coldTeardownHeld = NO;
     [_openAnimator addCompletion:^(__unused UIViewAnimatingPosition pos) {
@@ -573,7 +572,6 @@ static BOOL SGRMorphHasActiveGesture(SGRMorphStage *stage) {
                                                                     animations:^{
                 adopted.alpha = 1.0;
             }];
-            s->_coldFadesEnd = fmax(s->_coldFadesEnd, now + kSGRMorphColdBackdropFade + 0.02);
             if (bdAdoptAnim) {
                 [bdAdoptAnim addCompletion:^(UIViewAnimatingPosition pos) {
                     __strong typeof(self) inner = weakSelf;
@@ -589,6 +587,9 @@ static BOOL SGRMorphHasActiveGesture(SGRMorphStage *stage) {
                 }];
             } else {
                 s->_pendingColdFades = MAX(0, s->_pendingColdFades - 1);
+                if (s->_coldTeardownHeld && s->_pendingColdFades == 0) {
+                    [s _finalizeWithCompleted:YES];
+                }
             }
             SGRArtworkField *live = SGRPlayerField();
             SGLog(@"[diag:morph] cold backdrop takes the player's field at +%.3fs (fade %.2fs): color=%@ from the artwork's palette (read=%d, mode=%@)",
@@ -597,11 +598,8 @@ static BOOL SGRMorphHasActiveGesture(SGRMorphStage *stage) {
         }
         if (!revealedColdOverlay && [st isOverlayContentReady]) {
             revealedColdOverlay = YES;
-            NSTimeInterval readyAt = NSProcessInfo.processInfo.systemUptime;
-            NSTimeInterval readyElapsed = readyAt - openStartUptime;
+            NSTimeInterval readyElapsed = NSProcessInfo.processInfo.systemUptime - openStartUptime;
             s->_pendingColdFades++;
-            s->_coldFadesEnd = fmax(s->_coldFadesEnd,
-                                    readyAt + fmax(0.0, coldMinRevealDelay - readyElapsed) + kSGRMorphColdFade + 0.03);
             SGLog(@"[diag:morph] cold overlay ready at +%.3fs (landing +%.3fs) coverSrc=%@ planned=%@ backdrop=%@",
                   readyElapsed, spring.visualSettleDuration,
                   st.coverSourceName, NSStringFromCGRect(st.endpoints.playerCoverRect), st.backdropSourceName);
@@ -612,7 +610,6 @@ static BOOL SGRMorphHasActiveGesture(SGRMorphStage *stage) {
                 [stageNow.overlayView layoutIfNeeded];
                 NSTimeInterval fadeStart = NSProcessInfo.processInfo.systemUptime;
                 NSTimeInterval fadeDelay = fmax(0.0, coldMinRevealDelay - (fadeStart - openStartUptime));
-                inner->_coldFadesEnd = fmax(inner->_coldFadesEnd, fadeStart + fadeDelay + kSGRMorphColdFade + 0.02);
                 UIViewPropertyAnimator *revealAnim = [inner _launchAlphaFadeWithDelay:fadeDelay
                                                                             duration:kSGRMorphColdFade
                                                                                curve:UIViewAnimationCurveEaseOut
@@ -1067,21 +1064,17 @@ static BOOL SGRMorphHasActiveGesture(SGRMorphStage *stage) {
     }
 }
 
-// The open has landed: torn down now, or once a fade a cold open started in flight has ended. On a cold open Spotify
-// adds the player's header, title and controls about 0.3 s in, near the landing, and a warm open fades them in;
-// tearing down mid-fade put them up at once (mark 70, frame 29). Only a fade already running holds it, so the wait is
-// at most kSGRMorphColdFade. The in-flight check keeps running through the hold, so a fade it starts then (the overlay
-// ready right at the landing) moves the end on: the hold reads the end again when it is up, rather than tearing down
-// in that fade's middle (review, 5 Dec 2026). Each fade starts once, so this holds twice at most.
+// The open has landed: tear down immediately when no cold fades remain in flight, or hold until
+// `_pendingColdFades` drains to 0 (each fade completion triggers finalization while held), bounded
+// by `kSGRMorphColdHoldCap` as a safety fallback if UIKit drops a completion.
 - (void)_finishOpenAfterColdFades {
-    NSTimeInterval wait = _coldFadesEnd - NSProcessInfo.processInfo.systemUptime;
-    if (_pendingColdFades <= 0 && wait <= 0.005) {
+    if (_pendingColdFades <= 0) {
         [self _finalizeWithCompleted:YES];
         return;
     }
     if (_coldTeardownHeld) return;
     _coldTeardownHeld = YES;
-    NSTimeInterval capWait = fmin(kSGRMorphColdHoldCap, fmax(wait, kSGRMorphColdFade + 0.05));
+    NSTimeInterval capWait = kSGRMorphColdHoldCap;
     #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
     SGLog(@"[diag:morph] cold open landed: teardown waits up to %.3fs (pending=%ld)", capWait, (long)_pendingColdFades);
     #endif

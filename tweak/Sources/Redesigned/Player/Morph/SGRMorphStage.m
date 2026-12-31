@@ -465,7 +465,6 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
     #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
     __weak SGRArtworkField *_adoptedField;
     __weak UIImageView *_gradView;
-    __weak UIView *_dimView;
     #endif
 }
 
@@ -707,7 +706,6 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
                 dimView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
                 dimView.userInteractionEnabled = NO;
                 [_backdropFillView addSubview:dimView];
-                _dimView = dimView;
             }
         }
     }

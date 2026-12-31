@@ -1040,7 +1040,9 @@ Shared:
                   is a Toggle, so the system lights it at the tap; a lit one is a plain button. Spotify's state shows a new
                   repeat mode a moment late, so the card shows the mode tapped until the state agrees (6 s at most), or
                   the button lit before stays lit beside the new one. A mode Spotify refuses for what plays (radio,
-                  autoplay: SPTPlayerRestrictions' disallowToggling…Reasons) is drawn dimmed and nothing is sent for it. The name has no fill behind it and fades out at its
+                  autoplay: SPTPlayerRestrictions' disallowToggling…Reasons) is drawn dimmed and nothing is sent for it;
+                  when Spotify refuses every other repeat mode, all three repeat buttons are hidden and replaced by an
+                  Add to Queue button (queue) that lights up briefly (~3 s) in the card's accent color. The name has no fill behind it and fades out at its
                   end when it does not fit. Whether the song is liked
                   is asked of the collection platform's state provider (HeadGestures.x's SGTrackLiked) at each track and
                   every 10 s while it answers (on 9.2.2 it says it does not know, and is then asked once a track, the

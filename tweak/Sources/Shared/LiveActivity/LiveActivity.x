@@ -31,6 +31,14 @@
 #import "LiveActivity.h"
 #import "SGLiveActivityContext.h"
 
+@protocol SGLiveActivityQueuePlayer <SPTPlayer>
+- (id)addToQueue:(SPTPlayerTrack *)track;
+@end
+
+@interface SPTPlayerTrack (SGLiveActivityQueue)
++ (instancetype)trackWithURI:(NSURL *)uri andUID:(NSString *)uid;
+@end
+
 API_AVAILABLE(ios(17.0))
 @interface SGLiveActivityBridge : NSObject
 @property (class, nonatomic, readonly) BOOL isShowing;
@@ -49,7 +57,7 @@ API_AVAILABLE(ios(17.0))
            alignment:(NSInteger)alignment noLyrics:(BOOL)noLyrics withoutLyrics:(NSInteger)withoutLyrics
              colors:(NSInteger)colors accent:(NSString *)accent progressBar:(BOOL)progressBar
                liked:(NSNumber *)liked contextURI:(NSString *)contextURI contextName:(NSString *)contextName
-        contextKind:(NSString *)contextKind locked:(NSInteger)locked showing:(NSString *)showing;
+        contextKind:(NSString *)contextKind locked:(NSInteger)locked queued:(BOOL)queued showing:(NSString *)showing;
 + (void)end;
 + (void)endWithCompletion:(void (^)(void))completion;
 + (void)endBeforeSuspend;
@@ -145,6 +153,10 @@ static NSUInteger sg_likedTurn;
 static const NSTimeInterval kRepeatHold = 6;
 static NSInteger sg_repeatAsked = -1;
 static NSDate *sg_repeatAskedAt;
+// How long the strip's Add to Queue button stays lit with a checkmark after a tap.
+static const NSTimeInterval kQueueHold = 3;
+static NSString *sg_queuedTrack;
+static NSDate *sg_queuedUntil;
 
 static void tick(void) API_AVAILABLE(ios(17.0));
 // One-shot permission to start a card while paused: set only when the user manually flips the switch on in
@@ -805,6 +817,10 @@ static void arm(NSInteger changeMs) API_AVAILABLE(ios(17.0)) {
     NSTimeInterval wait = kAgeCheck;
     NSTimeInterval sleepIn = SGSleepTimerEnd().timeIntervalSinceNow;
     if (sleepIn > 0) wait = MIN(wait, sleepIn + 0.5);
+    if (sg_queuedUntil) {
+        NSTimeInterval queuedIn = sg_queuedUntil.timeIntervalSinceNow;
+        if (queuedIn > 0) wait = MIN(wait, queuedIn + 0.05);
+    }
     BOOL front = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
     if (front || awaitingCover() || sg_pauseTask != UIBackgroundTaskInvalid) wait = MIN(wait, kLooseTick);
     if (sg_emptySince) wait = MIN(wait, MAX(0, kEmptyFor + sg_emptySince.timeIntervalSinceNow));
@@ -954,6 +970,15 @@ static NSInteger update(void) API_AVAILABLE(ios(17.0)) {
             SGLog(@"live activity: strip shows %@", now);
         }
     }
+    BOOL queued = NO;
+    if (sg_queuedUntil) {
+        if (strip && [uriOf(track) isEqualToString:sg_queuedTrack] && sg_queuedUntil.timeIntervalSinceNow > 0) {
+            queued = YES;
+        } else {
+            sg_queuedUntil = nil;
+            sg_queuedTrack = nil;
+        }
+    }
     NSInteger tab = panel ? sg_tab : 0;
     SGSleepTimerMode sleepMode = SGSleepTimerCurrentMode();
     NSDate *sleepEnd = SGSleepTimerEnd();
@@ -973,7 +998,7 @@ static NSInteger update(void) API_AVAILABLE(ios(17.0)) {
         paused ? @0 : @((long long)trackStart.timeIntervalSince1970), paused ? @0 : @((long long)trackEnd.timeIntervalSince1970),
         paused ? @(round(pausedAt.doubleValue * 100)) : @0,
         cover ? sg_artTrack : @"", @(textSize), @(alignment), @(noLyrics), @(withoutLyrics), @(colors), accent ?: @"", @(progressBar),
-        liked ?: @-1, contextURI ?: @"", contextName ?: @"", contextKind ?: @"", @(locked), chapterTimer ?: @"", titles, artists, uris];
+        liked ?: @-1, contextURI ?: @"", contextName ?: @"", contextKind ?: @"", @(locked), @(queued), chapterTimer ?: @"", titles, artists, uris];
     if (!forceSend && [fields isEqualToArray:sg_shownFields]) return changeMs;
 
     NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithObjects:@(view).stringValue, paused ? @"1" : @"0", line, next,
@@ -984,7 +1009,7 @@ static NSInteger update(void) API_AVAILABLE(ios(17.0)) {
         cover ? sg_artTrack : @"", @(textSize).stringValue, @(alignment).stringValue, noLyrics ? @"1" : @"0",
         @(withoutLyrics).stringValue, @(colors).stringValue, accent ?: @"", progressBar ? @"1" : @"0",
         liked ? liked.stringValue : @"", contextURI ?: @"", contextName ?: @"", contextKind ?: @"", @(locked).stringValue,
-        chapterTimer.stringValue ?: @"", nil];
+        queued ? @"1" : @"0", chapterTimer.stringValue ?: @"", nil];
     for (NSUInteger i = 0; i < titles.count; i++) [parts addObject:[NSString stringWithFormat:@"%@\t%@\t%@", titles[i], artists[i], uris[i]]];
     send([parts componentsJoinedByString:@"\n"], fields, playing, forceSend, ^BOOL(NSString *showing) {
         return [SGLiveActivityBridge showWithView:view paused:paused line:line nextLine:next titles:titles artists:artists uris:uris
@@ -995,7 +1020,7 @@ static NSInteger update(void) API_AVAILABLE(ios(17.0)) {
                                        tint:tint trackStart:trackStart trackEnd:trackEnd pausedAt:pausedAt translation:translation
                                       cover:cover textSize:textSize alignment:alignment noLyrics:noLyrics
                               withoutLyrics:withoutLyrics colors:colors accent:accent progressBar:progressBar
-                                      liked:liked contextURI:contextURI contextName:contextName contextKind:contextKind locked:locked showing:showing];
+                                      liked:liked contextURI:contextURI contextName:contextName contextKind:contextKind locked:locked queued:queued showing:showing];
     });
     return changeMs;
 }
@@ -1098,6 +1123,36 @@ static void runAction(NSString *action) {
                 [player setRepeatingContext:YES];
                 result = [player setRepeatingTrack:YES];
         }
+    } else if ([name isEqualToString:@"queue"]) {
+        SPTPlayerTrack *current = state.track;
+        NSString *uri = uriOf(current);
+        if (![uri hasPrefix:@"spotify:track:"] && ![uri hasPrefix:@"spotify:episode:"]) {
+            refused(action);
+            return;
+        }
+        if (sg_queuedUntil && [uri isEqualToString:sg_queuedTrack] && sg_queuedUntil.timeIntervalSinceNow > 0) {
+            SGLog(@"live activity: queue, %@ queued moments ago", uri);
+            return;
+        }
+        id mainPlayer = SGPlayer();
+        id queuePlayer = [mainPlayer respondsToSelector:@selector(addToQueue:)] ? mainPlayer : player;
+        if (![queuePlayer respondsToSelector:@selector(addToQueue:)]) {
+            refused(action);
+            return;
+        }
+        Class trackClass = NSClassFromString(@"SPTPlayerTrack");
+        NSURL *trackURL = [NSURL URLWithString:uri];
+        SPTPlayerTrack *item = (trackURL && [trackClass respondsToSelector:@selector(trackWithURI:andUID:)])
+            ? [trackClass trackWithURI:trackURL andUID:nil]
+            : nil;
+        if (!item) item = current;
+        if (!item) {
+            refused(action);
+            return;
+        }
+        result = [(id<SGLiveActivityQueuePlayer>)queuePlayer addToQueue:item];
+        sg_queuedTrack = [uri copy];
+        sg_queuedUntil = [NSDate dateWithTimeIntervalSinceNow:kQueueHold];
     } else if ([name isEqualToString:@"like"]) {
         // The strip's heart adds and never takes out: on a track already liked, the tap does nothing.
         NSString *uri = uriOf(state.track);

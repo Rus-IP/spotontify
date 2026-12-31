@@ -652,8 +652,12 @@ private struct StripView: View {
             } else {
                 Spacer(minLength: 0)
             }
-            ForEach(0..<3, id: \.self) { mode in
-                StripRepeat(mode: mode, current: state.repeatMode, locked: state.locked ?? 0)
+            if repeatLocked(current: state.repeatMode, locked: state.locked ?? 0) {
+                StripQueue(queued: state.queued == true)
+            } else {
+                ForEach(0..<3, id: \.self) { mode in
+                    StripRepeat(mode: mode, current: state.repeatMode, locked: state.locked ?? 0)
+                }
             }
             Rectangle()
                 .fill(.white.opacity(0.18))
@@ -727,6 +731,21 @@ private struct StripStyle: ToggleStyle {
     }
 }
 
+// The bits a move from `current` to `mode` toggles, as SGRepeatModesToggled reads them:
+// 2 the playlist or album, 4 the track.
+private func repeatModeRefused(mode: Int, current: Int, locked: Int) -> Bool {
+    var toggled = 0
+    if (mode >= 1) != (current >= 1) { toggled |= 2 }
+    if (mode == 2) != (current == 2) { toggled |= 4 }
+    return toggled & locked != 0
+}
+
+// True when every other repeat mode is refused by Spotify (e.g., autoplay recommendations, radio):
+// the strip hides all three repeat buttons and puts Add to Queue in their place.
+private func repeatLocked(current: Int, locked: Int) -> Bool {
+    (0..<3).allSatisfy { $0 == current || repeatModeRefused(mode: $0, current: current, locked: locked) }
+}
+
 private struct StripRepeat: View {
     let mode: Int
     let current: Int
@@ -737,13 +756,8 @@ private struct StripRepeat: View {
     private var label: String { ["Repeat Off", "Repeat All", "Repeat One"][mode] }
     private var symbol: String { mode == 2 ? "repeat.1" : "repeat" }
     private var intent: SGLiveActivityActionIntent { SGLiveActivityActionIntent("repeat:\(mode)") }
-    // The bits a move from `current` to this mode toggles, as SGRepeatModesToggled reads them: 2 the playlist or
-    // album, 4 the track.
     private var refused: Bool {
-        var toggled = 0
-        if (mode >= 1) != (current >= 1) { toggled |= 2 }
-        if (mode == 2) != (current == 2) { toggled |= 4 }
-        return toggled & locked != 0
+        repeatModeRefused(mode: mode, current: current, locked: locked)
     }
 
     var body: some View {
@@ -769,6 +783,26 @@ private struct StripRepeat: View {
         }
         .accessibilityLabel(label)
         .accessibilityValue(mode == current ? "Selected" : "Not selected")
+    }
+}
+
+// Replaces the repeat buttons when repeat cannot be changed: queues the playing track and lights up
+// immediately using the card's accent color (via StripIcon / StripStyle), resetting after ~3 s.
+private struct StripQueue: View {
+    let queued: Bool
+
+    var body: some View {
+        if queued {
+            Button(intent: SGLiveActivityActionIntent("queue")) {
+                StripIcon(symbol: "text.badge.checkmark", lit: true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Added to Queue")
+        } else {
+            Toggle(isOn: false, intent: SGLiveActivityActionIntent("queue")) { Text("Add to Queue") }
+                .toggleStyle(StripStyle(symbol: "text.badge.plus", onSymbol: "text.badge.checkmark"))
+                .accessibilityLabel("Add to Queue")
+        }
     }
 }
 

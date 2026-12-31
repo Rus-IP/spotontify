@@ -2976,4 +2976,6 @@ const char *const SGLanguage_nl[] = {
     "Shows the equalizer on covers in playlists and in place of the track number on albums", "Toont de equalizer op hoezen in afspeellijsten en op de plek van het tracknummer in albums",
     "Highlight playing track row", "Rij van spelend nummer markeren",
     "A soft borderless tint behind the playing track", "Een zachte randloze tint achter het spelende nummer",
+    "Keep feed on return", "Feed behouden bij terugkeer",
+    "Stops Home from reloading when you switch tabs or return to it", "Voorkomt dat Home opnieuw laadt als je van tabblad wisselt of terugkeert",
 };

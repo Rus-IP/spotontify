@@ -2976,4 +2976,6 @@ const char *const SGLanguage_vi[] = {
     "Shows the equalizer on covers in playlists and in place of the track number on albums", "Hiện bộ chỉnh âm trên ảnh bìa trong danh sách phát và thay cho số thứ tự trong album",
     "Highlight playing track row", "Làm nổi bật hàng bài đang phát",
     "A soft borderless tint behind the playing track", "Lớp màu nhẹ không viền phía sau bài đang phát",
+    "Keep feed on return", "Giữ nguyên feed khi quay lại",
+    "Stops Home from reloading when you switch tabs or return to it", "Ngăn Trang chủ tải lại khi chuyển tab hoặc quay lại",
 };

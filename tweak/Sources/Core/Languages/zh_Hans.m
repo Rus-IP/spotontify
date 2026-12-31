@@ -2976,4 +2976,6 @@ const char *const SGLanguage_zh_Hans[] = {
     "Shows the equalizer on covers in playlists and in place of the track number on albums", "在播放列表的封面和专辑的曲目编号位置显示均衡器",
     "Highlight playing track row", "高亮正在播放的曲目行",
     "A soft borderless tint behind the playing track", "在正在播放的曲目后方显示无边框的柔和底色",
+    "Keep feed on return", "返回时保留主页内容",
+    "Stops Home from reloading when you switch tabs or return to it", "切换标签页或返回主页时不再自动重新加载",
 };

@@ -1947,6 +1947,35 @@ static const CGFloat kFeedGap = 24;
 // low), so it is worked out again on every pass and every scroll; Spotify's own part is what the inset holds less what
 // was added last, unless Spotify has set the inset again since (it is no longer the value written here): then all of
 // it is Spotify's, as LibraryHeader.x's raiseList reads it.
+// Spotify's HomePullToRefreshControl (enabled via ios-home-evopage-impl.pull_to_refresh_enabled) is a direct
+// subview of Home's collection view that temporarily raises contentInset.top while pulling/refreshing and
+// restores originalContentInsetTop when done. Reading or rewriting contentInset during a pull or active refresh
+// would double-add `extra` or snap contentOffset back to rest and cancel the gesture.
+static BOOL ptrBoolIvar(UIView *view, const char *name) {
+    Ivar ivar = class_getInstanceVariable(object_getClass(view), name);
+    if (!ivar) return NO;
+    const char *enc = ivar_getTypeEncoding(ivar);
+    if (!enc || (enc[0] != '\0' && enc[0] != 'B' && enc[0] != 'c')) return NO;
+    const uint8_t *base = (const uint8_t *)(__bridge const void *)view;
+    return base[ivar_getOffset(ivar)] != 0;
+}
+
+static BOOL homePullToRefreshActive(UIScrollView *feed) {
+    if (feed.isTracking || feed.isDragging) return YES;
+    if (feed.contentOffset.y < -feed.adjustedContentInset.top - 0.5) return YES;
+    for (UIView *sub in feed.subviews) {
+        if (!SGClassEndsWith(sub.class, @"HomePullToRefreshControl")) continue;
+        // Prefer the control's own state ivars so an idle control left unhidden never freezes insetFeed.
+        Class cls = object_getClass(sub);
+        if (class_getInstanceVariable(cls, "isRefreshing") || class_getInstanceVariable(cls, "isShowingHint")) {
+            if (ptrBoolIvar(sub, "isRefreshing") || ptrBoolIvar(sub, "isShowingHint")) return YES;
+        } else if (!sub.hidden && sub.alpha > 0.01) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
 static void insetFeed(UIScrollView *feed) {
     if (!feed) return;
     // Below iOS 26 the gap waits for the container's lift (liftFeed), which sets sg_firstTop; on iOS 26 the container
@@ -1957,13 +1986,17 @@ static void insetFeed(UIScrollView *feed) {
     static BOOL inside;
     if (inside) return;
     inside = YES;
+    NSNumber *written = objc_getAssociatedObject(feed, &kWrittenKey);
+    if (written && homePullToRefreshActive(feed)) {
+        inside = NO;
+        return;
+    }
     // The same gap in every look: Legacy's first cards, at Spotify's own first-content position, sat flush under the
     // title row as well (issue #9).
     CGFloat lift = sg_firstTop > 0 ? MAX(0, sg_firstTop - feed.safeAreaInsets.top) : 0;
-    BOOL atRest = feed.contentOffset.y <= -feed.adjustedContentInset.top + 1;
+    BOOL atRest = !feed.isTracking && !feed.isDragging && fabs(feed.contentOffset.y + feed.adjustedContentInset.top) <= 1;
     CGFloat extra = lift + kFeedGap;
     CGFloat added = [objc_getAssociatedObject(feed, &kExtraKey) doubleValue];
-    NSNumber *written = objc_getAssociatedObject(feed, &kWrittenKey);
     UIEdgeInsets inset = feed.contentInset;
     BOOL ours = written && fabs(inset.top - written.doubleValue) < 0.5;
     if (!ours) added = 0;

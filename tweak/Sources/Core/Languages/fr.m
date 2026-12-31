@@ -2976,4 +2976,6 @@ const char *const SGLanguage_fr[] = {
     "Shows the equalizer on covers in playlists and in place of the track number on albums", "Affiche l'égaliseur sur la pochette dans les playlists et à la place du numéro de piste dans les albums",
     "Highlight playing track row", "Mettre en évidence la ligne en cours",
     "A soft borderless tint behind the playing track", "Une légère teinte sans bordure derrière le morceau en cours",
+    "Keep feed on return", "Conserver l'accueil au retour",
+    "Stops Home from reloading when you switch tabs or return to it", "Empêche l'accueil de se recharger lorsque vous changez d'onglet ou y revenez",
 };

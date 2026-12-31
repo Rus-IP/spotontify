@@ -160,7 +160,9 @@ static void fitExtender(UIView *content) {
 static UILabel *firstLabelIn(UIView *view) {
     if (!view) return nil;
     UIView *found = SGFirstView(view, ^BOOL(UIView *v) {
-        return [v isKindOfClass:UILabel.class] && ((UILabel *)v).text.length > 0;
+        if (![v isKindOfClass:UILabel.class]) return NO;
+        if ([v.accessibilityIdentifier hasPrefix:@"Components.UI.Explicit"]) return NO;
+        return ((UILabel *)v).text.length > 0;
     });
     return (UILabel *)found;
 }

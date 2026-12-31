@@ -38,6 +38,10 @@ BOOL SGRPlayingRowMatches(NSString *trackID, NSString *titleText, NSString *subt
 // Restores any mutations applied by SGRPlayingRowApply on `row`. Safe and fast when none were applied.
 void SGRPlayingRowRestore(UIView *row);
 
+// YES while `indicator` is hidden by SGRPlayingRowApply (Apple Music mode), so AlbumRows's indicator observer
+// does not mistake our concealment for Spotify turning playback off.
+BOOL SGRPlayingRowIndicatorConcealed(UIView *indicator);
+
 // Applies the playing-track indicator/bar/tint on `row`. Returns YES when the caller should hide the
 // row's bottom hairline (i.e. borderless row tint is active on this row).
 BOOL SGRPlayingRowApply(UIView *row,

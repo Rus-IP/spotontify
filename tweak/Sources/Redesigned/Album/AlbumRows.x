@@ -651,7 +651,7 @@ static void titleViewLaidOut(UIView *titleView) {
     }
     if (!cell || !SGRAlbumPageOf(cell)) return;
     UIView *indicator = SGRFindByIdentifier(titleView, @"Components.UI.PlayIndicator", &kIndicatorKey);
-    BOOL visible = indicator && !indicator.hidden && indicator.alpha > 0.01;
+    BOOL visible = indicator && ((!indicator.hidden && indicator.alpha > 0.01) || SGRPlayingRowIndicatorConcealed(indicator));
     NSNumber *prev = objc_getAssociatedObject(titleView, &kTitleIndicatorStateKey);
     BOOL toggled = prev && prev.boolValue != visible;
     if (!prev || prev.boolValue != visible) {
@@ -747,13 +747,13 @@ static NSUInteger measureMark(UIView *view) {
     %orig;
     UICollectionViewCell *cell = (UICollectionViewCell *)self;
     objc_setAssociatedObject(cell, &kMeasuredKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UIView *row = isTrackContent(cell.contentView.subviews.firstObject)
+        ? SGRFindByIdentifier(cell, @"Components.UI.RetrievalRow*", &kRowKey)
+        : nil;
+    if (row) SGRPlayingRowRestore(row);
     BOOL restored = restoreCredit(cell);
-    if (isTrackContent(cell.contentView.subviews.firstObject)) {
-        UIView *row = SGRFindByIdentifier(cell, @"Components.UI.RetrievalRow*", &kRowKey);
-        if (row) {
-            SGRPlayingRowRestore(row);
-            restoreNumber(row);
-        }
+    if (row) {
+        restoreNumber(row);
         restored = YES;
     }
     if (restored) [cell setNeedsLayout];

@@ -13,6 +13,7 @@ static NSString *const kEqAnimKey = @"sg.eq.bounce";
 
 static char kMoreBtnKey;
 static char kRowStateKey;
+static char kConcealedFlagKey;
 
 #pragma mark - equalizer view (Core Animation only)
 
@@ -141,7 +142,7 @@ static BOOL sg_inBackground;
 #pragma mark - playing track snapshot & watcher
 
 static NSString *normalizeText(NSString *text) {
-    if (!text.length) return nil;
+    if (![text isKindOfClass:NSString.class] || !text.length) return nil;
     NSString *cleaned = [text stringByReplacingOccurrencesOfString:@"\uFFFC" withString:@""];
     cleaned = [cleaned stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     return cleaned.length ? cleaned : nil;
@@ -182,8 +183,9 @@ static BOOL subtitleMatchesArtist(NSString *candidate, NSString *target) {
             if (after == 0x2022 || after == 0x00B7 || after == '-') return YES;
         }
     }
-    // Check comma-separated segments (e.g. "Artist A, Artist B").
-    NSArray<NSString *> *parts = [candidate componentsSeparatedByString:@","];
+    // Check comma/bullet-separated segments (e.g. "Artist A, Artist B" or "1,234 • Artist A").
+    NSCharacterSet *seps = [NSCharacterSet characterSetWithCharactersInString:@",\u2022\u00B7"];
+    NSArray<NSString *> *parts = [candidate componentsSeparatedByCharactersInSet:seps];
     for (NSString *part in parts) {
         NSString *trimmed = normalizeText(part);
         if (trimmed && [trimmed compare:target options:NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch] == NSOrderedSame) return YES;
@@ -375,7 +377,12 @@ BOOL SGRPlayingRowMatches(NSString *trackID, NSString *titleText, NSString *subt
 @property (nonatomic, weak) UIView *hiddenNumber;
 @property (nonatomic, strong) UIColor *origTitleColor;
 @property (nonatomic, strong) UIColor *appliedTitleColor;
-@property (nonatomic) CGFloat appliedDX;
+@property (nonatomic) BOOL didShiftTitle;
+@property (nonatomic) CGAffineTransform origTitleTransform;
+@property (nonatomic) CGAffineTransform appliedTitleTransform;
+@property (nonatomic) BOOL didShiftBadge;
+@property (nonatomic) CGAffineTransform origBadgeTransform;
+@property (nonatomic) CGAffineTransform appliedBadgeTransform;
 @property (nonatomic) BOOL didChangeTitleClips;
 @property (nonatomic) BOOL origTitleClips;
 @property (nonatomic) BOOL didHideNumber;
@@ -389,6 +396,33 @@ BOOL SGRPlayingRowMatches(NSString *trackID, NSString *titleText, NSString *subt
 
 @implementation SGRPlayingRowState
 @end
+
+BOOL SGRPlayingRowIndicatorConcealed(UIView *indicator) {
+    return indicator && [objc_getAssociatedObject(indicator, &kConcealedFlagKey) boolValue];
+}
+
+static void concealIndicator(SGRPlayingRowState *st, UIView *indicator) {
+    st.concealedIndicator = indicator;
+    objc_setAssociatedObject(indicator, &kConcealedFlagKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    SGRConceal(indicator);
+}
+
+static void applyHorizontalShift(SGRPlayingRowState *st, UILabel *titleLabel, UIView *drawnBadge, CGFloat dx) {
+    if (titleLabel) {
+        st.titleLabel = titleLabel;
+        st.origTitleTransform = titleLabel.transform;
+        st.appliedTitleTransform = CGAffineTransformTranslate(titleLabel.transform, dx, 0);
+        st.didShiftTitle = YES;
+        titleLabel.transform = st.appliedTitleTransform;
+    }
+    if (drawnBadge) {
+        st.drawnBadge = drawnBadge;
+        st.origBadgeTransform = drawnBadge.transform;
+        st.appliedBadgeTransform = CGAffineTransformTranslate(drawnBadge.transform, dx, 0);
+        st.didShiftBadge = YES;
+        drawnBadge.transform = st.appliedBadgeTransform;
+    }
+}
 
 static SGRPlayingRowState *stateOn(UIView *row, BOOL make) {
     SGRPlayingRowState *st = objc_getAssociatedObject(row, &kRowStateKey);
@@ -411,19 +445,15 @@ void SGRPlayingRowRestore(UIView *row) {
     st.origTitleColor = nil;
     st.appliedTitleColor = nil;
 
-    if (st.appliedDX != 0) {
-        CGFloat undo = -st.appliedDX;
-        if (titleLabel) {
-            CGAffineTransform t = titleLabel.transform;
-            titleLabel.transform = CGAffineTransformTranslate(t, undo, 0);
-        }
-        UIView *badge = st.drawnBadge;
-        if (badge) {
-            CGAffineTransform t = badge.transform;
-            badge.transform = CGAffineTransformTranslate(t, undo, 0);
-        }
-        st.appliedDX = 0;
+    if (st.didShiftTitle && titleLabel && CGAffineTransformEqualToTransform(titleLabel.transform, st.appliedTitleTransform)) {
+        titleLabel.transform = st.origTitleTransform;
     }
+    st.didShiftTitle = NO;
+    UIView *badge = st.drawnBadge;
+    if (st.didShiftBadge && badge && CGAffineTransformEqualToTransform(badge.transform, st.appliedBadgeTransform)) {
+        badge.transform = st.origBadgeTransform;
+    }
+    st.didShiftBadge = NO;
     st.titleLabel = nil;
     st.drawnBadge = nil;
 
@@ -435,7 +465,10 @@ void SGRPlayingRowRestore(UIView *row) {
     st.titleView = nil;
 
     UIView *concealed = st.concealedIndicator;
-    if (concealed) SGRReveal(concealed);
+    if (concealed) {
+        objc_setAssociatedObject(concealed, &kConcealedFlagKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        SGRReveal(concealed);
+    }
     st.concealedIndicator = nil;
 
     UIView *num = st.hiddenNumber;
@@ -450,7 +483,10 @@ void SGRPlayingRowRestore(UIView *row) {
         st.slotEQ.hidden = YES;
         [st.slotEQ updateAnimation];
     }
-    if (st.coverEQ) [st.coverEQ updateAnimation];
+    if (st.coverEQ) {
+        st.coverEQ.hidden = YES;
+        [st.coverEQ updateAnimation];
+    }
 }
 
 static void showLeftBar(UIView *row, SGRPlayingRowState *st, UIColor *tint, BOOL isPlaylistStyle, BOOL rtl) {
@@ -499,11 +535,7 @@ static void showInlineEqualizer(UIView *row, SGRPlayingRowState *st, UIView *tit
 
     const CGFloat eqW = 12.0, eqH = 11.0, gap = 4.0, shift = eqW + gap;
     CGFloat dx = rtl ? -shift : shift;
-    titleLabel.transform = CGAffineTransformTranslate(titleLabel.transform, dx, 0);
-    if (drawnBadge) drawnBadge.transform = CGAffineTransformTranslate(drawnBadge.transform, dx, 0);
-    st.appliedDX = dx;
-    st.titleLabel = titleLabel;
-    st.drawnBadge = drawnBadge;
+    applyHorizontalShift(st, titleLabel, drawnBadge, dx);
     if (titleView && !titleView.clipsToBounds) {
         st.titleView = titleView;
         st.origTitleClips = titleView.clipsToBounds;
@@ -538,11 +570,7 @@ static void shiftTitleOverConcealedIndicator(SGRPlayingRowState *st, UILabel *ti
                          : (CGRectGetMinX(titleInRow) - CGRectGetMinX(indInRow));
     if (indent < 1.0 || indent > 28.0) return;
     CGFloat dx = rtl ? indent : -indent;
-    titleLabel.transform = CGAffineTransformTranslate(titleLabel.transform, dx, 0);
-    if (drawnBadge) drawnBadge.transform = CGAffineTransformTranslate(drawnBadge.transform, dx, 0);
-    st.appliedDX = dx;
-    st.titleLabel = titleLabel;
-    st.drawnBadge = drawnBadge;
+    applyHorizontalShift(st, titleLabel, drawnBadge, dx);
 }
 
 BOOL SGRPlayingRowApply(UIView *row,
@@ -612,10 +640,10 @@ BOOL SGRPlayingRowApply(UIView *row,
                 st.coverEQ.paused = sg_playingPaused;
                 if (overlay.superview != row) [row addSubview:overlay];
                 overlay.hidden = NO;
+                st.coverEQ.hidden = NO;
                 [st.coverEQ updateAnimation];
                 if (nativePlaying) {
-                    st.concealedIndicator = nativeIndicator;
-                    SGRConceal(nativeIndicator);
+                    concealIndicator(st, nativeIndicator);
                     shiftTitleOverConcealedIndicator(st, titleLabel, nativeIndicator, drawnBadge, row, rtl);
                 }
             }
@@ -643,8 +671,7 @@ BOOL SGRPlayingRowApply(UIView *row,
             eq.hidden = NO;
             [eq updateAnimation];
             if (nativePlaying) {
-                st.concealedIndicator = nativeIndicator;
-                SGRConceal(nativeIndicator);
+                concealIndicator(st, nativeIndicator);
                 shiftTitleOverConcealedIndicator(st, titleLabel, nativeIndicator, drawnBadge, row, rtl);
             }
         } else if (outOfContext && titleLabel) {

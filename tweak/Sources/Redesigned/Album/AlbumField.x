@@ -414,7 +414,8 @@ void SGRAlbumClearNavigationBar(UIView *page) {
     });
     if (!SGRedesignedUI()) return;
     %init;
-    SGRRegisterPushSkeleton(^BOOL(UIViewController *page, NSString *uri, CGRect fallbackBounds) {
+    SGRRegisterPushSkeleton(^BOOL(UIViewController *page, NSString *uri, NSString *navigatedURI, CGRect fallbackBounds) {
+        (void)navigatedURI;
         BOOL isShow = NO;
         if (!isAlbumPageURI(uri, &isShow)) return NO;
         UIView *hostView = page.view;

@@ -341,14 +341,14 @@ void SGRRegisterPushSkeleton(SGRPushSkeletonHandler handler) {
     [sg_pushSkeletonHandlers addObject:[handler copy]];
 }
 
-BOOL SGRFieldRunPushSkeleton(UIViewController *page, NSString *uri, CGRect fallbackBounds) {
+BOOL SGRFieldRunPushSkeleton(UIViewController *page, NSString *uri, NSString *navigatedURI, CGRect fallbackBounds) {
     if (!page || !uri.length || !sg_pushSkeletonHandlers.count) return NO;
     UIView *loaded = page.viewIfLoaded;
     if (loaded && (objc_getAssociatedObject(loaded, &kHostVeilKey) || objc_getAssociatedObject(loaded, &kHostShownKey))) {
         return NO;
     }
     for (SGRPushSkeletonHandler handler in sg_pushSkeletonHandlers) {
-        if (handler(page, uri, fallbackBounds)) return YES;
+        if (handler(page, uri, navigatedURI, fallbackBounds)) return YES;
     }
     return NO;
 }

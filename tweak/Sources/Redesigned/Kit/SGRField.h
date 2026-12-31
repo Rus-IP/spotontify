@@ -110,9 +110,9 @@ extern const NSTimeInterval SGRFieldListLimit;
 // MusicAppPageHostingViewController.view) as SPNavigationController pushes it, so the skeleton slides in from
 // the very first frame (before LoadableTemplateViewController creates or crossfades the inner page) and is
 // seamlessly adopted by SGRArtworkField once the inner page mounts.
-typedef BOOL (^SGRPushSkeletonHandler)(UIViewController *page, NSString *uri, CGRect fallbackBounds);
+typedef BOOL (^SGRPushSkeletonHandler)(UIViewController *page, NSString *uri, NSString *navigatedURI, CGRect fallbackBounds);
 void SGRRegisterPushSkeleton(SGRPushSkeletonHandler handler);
-BOOL SGRFieldRunPushSkeleton(UIViewController *page, NSString *uri, CGRect fallbackBounds);
+BOOL SGRFieldRunPushSkeleton(UIViewController *page, NSString *uri, NSString *navigatedURI, CGRect fallbackBounds);
 void SGRFieldRecordTappedCover(UIImage *image);
 @interface SGRSkeletonLayout : NSObject
 @property (nonatomic) CGFloat width;

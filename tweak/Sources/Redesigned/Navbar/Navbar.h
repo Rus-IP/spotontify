@@ -83,6 +83,8 @@ BOOL SGRUIKitTabBarMinimized(void);
 CGRect SGRUIKitAccessoryFrame(UIView *host);
 CGRect SGRUIKitMinimizedRow(UIView *host);   // SGRTabBarMinimizedRow's answer for UIKit's bar
 void SGRUIKitTabBarLaidOut(void);            // the container was laid out
+@class UIScrollView;
+@class UINavigationController;
 @class UITabBarController;   // harness/stock-tabs has no UIKit
 void SGRUIKitTabBarLoaded(UITabBarController *container);
 void SGRUIKitTabBarMinimizeChanged(void);   // Minimize on scroll was switched, or the first song came
@@ -172,6 +174,11 @@ BOOL SGRCreateMenuUp(UIView *view);
 BOOL SGRTabIsApart(UIView *item);
 // The tab of the mod's own whose page is on screen, which the glass bar shows selected; nil when none is.
 UIView *SGRNavbarLitTab(void);
+BOOL SGRNavbarEntryIsLit(NSDictionary *entry);
+UINavigationController *SGRNavigationIn(UIViewController *page);
+UIScrollView *SGRPrimaryScrollViewIn(UIView *root);
+BOOL SGRScrollPageToTop(UIViewController *page);
+BOOL SGRScrollToTopFallbackIfIdle(UIViewController *rootPage, BOOL (^stillSame)(void), BOOL (^runTap)(void));
 // A finger's tap on `source` given to Spotify's hidden bar, with the tap of Vibrations > Controls when it opens another
 // tab. `was` is what SGRNavbarLitTab said before the tap: Spotify counts a tab of the mod's own as the tab under it.
 void SGRNavbarPassTap(UIView *source, UIView *stockBar, UIView *was);

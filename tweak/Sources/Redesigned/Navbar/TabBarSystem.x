@@ -212,10 +212,16 @@ void SGRRefreshSystemTabBar(void) {
 
 // A tap UIKit was not let answer: Spotify is asked and told as for a finger's, and the open tab goes back to its first page.
 static void openStockTab(SGRNativeTabBarContainer *container, UITab *tab) {
+    NSString *ident = identOf(tab);
+    if (![ident isEqualToString:@"tab:create"]) SGRNavbarForgetTab();
     UITab *was = container.selectedTab;
     if (tab == was) {
-        UIViewController *root = tab.viewController;
-        if ([root isKindOfClass:UINavigationController.class]) [(UINavigationController *)root popToRootViewControllerAnimated:YES];
+        UINavigationController *nav = SGRNavigationIn(tab.viewController);
+        if (nav.viewControllers.count > 1) {
+            [nav popToRootViewControllerAnimated:YES];
+        } else if (![ident isEqualToString:@"tab:search"] && ![ident isEqualToString:@"tab:create"]) {
+            if (SGRScrollPageToTop(tab.viewController)) SGPlayTabFeedback();
+        }
         return;
     }
     sg_applying = YES;
@@ -241,8 +247,8 @@ static void openTab(SGRNativeTabBarContainer *container, UITab *tab, BOOL tapped
         SGRHomeFriendsToggleFromView(anchor);
         return;
     }
-    // Create opens a menu, not a tab.
-    if (tapped && tab != container.selectedTab && ![identOf(tab) isEqualToString:@"tab:create"]) SGPlayTabFeedback();
+    // Create opens a menu, not a tab. Lit custom tabs play feedback only when they scroll.
+    if (tapped && tab != container.selectedTab && ![identOf(tab) isEqualToString:@"tab:create"] && !(entry && SGRNavbarEntryIsLit(entry))) SGPlayTabFeedback();
     if (entry) SGRNavbarOpenEntryFromView(entry, buttonOf(tab) ?: container.tabBar);
     else openStockTab(container, tab);
 }
@@ -581,7 +587,18 @@ static void colorPlatters(UITabBarController *container) {
         openTab(self, tab, YES);
         return NO;
     }
-    SGRNavbarForgetTap();
+    NSString *ident = identOf(tab);
+    if (![ident isEqualToString:@"tab:create"]) SGRNavbarForgetTab();
+    BOOL repeat = tab == self.selectedTab && ![ident isEqualToString:@"tab:search"] && ![ident isEqualToString:@"tab:create"];
+    UINavigationController *nav = repeat ? SGRNavigationIn(tab.viewController) : nil;
+    if (repeat && (!nav || nav.viewControllers.count <= 1)) {
+        __weak UITab *weakTab = tab;
+        return SGRScrollToTopFallbackIfIdle(tab.viewController, ^BOOL {
+            return weakSelf && weakTab && weakSelf.selectedTab == weakTab;
+        }, ^BOOL {
+            return %orig;
+        });
+    }
     BOOL opens = %orig;
     if (opens && tab != self.selectedTab) SGPlayTabFeedback();
     return opens;

@@ -410,6 +410,11 @@ static void headerLaidOut(UIViewController *unit, void (*watchMenu)(UIView *)) {
     placeMore();
 }
 
+UIControl *SGRPlayerMoreControl(void) {
+    UIView *control = SGRFindByIdentifier(sg_header, @"Context menu", &kMoreKey);
+    return [control isKindOfClass:UIControl.class] ? (UIControl *)control : nil;
+}
+
 %hook _TtC20NowPlaying_ModesImpl18HeaderElementsUnit
 - (void)viewDidLayoutSubviews {
     %orig;

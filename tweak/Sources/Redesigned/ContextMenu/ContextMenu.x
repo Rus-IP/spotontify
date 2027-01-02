@@ -640,7 +640,7 @@ static void raiseHost(UIWindow *window) {
 // Runs Spotify's ⋯ action from code, as the tap the menu kept from it would have: its sheet comes up, is taken
 // for this menu (the presentation hook) and goes into the mod's window.
 - (void)requestSheet {
-    if (!self.direct || self.presented || (_requested && !_failed) || (self.ended && !self.pick && !_waiting)) return;
+    if (!self.direct || (!self.spotify && !self.specialNativeSource) || self.presented || (_requested && !_failed) || (self.ended && !self.pick && !_waiting)) return;
     // A page's ⋯ is noted as touched, as a tap on it would have been, so what puts rows of its own on the page's sheet
     // (Sort and Mix, PlaylistMenu.x) knows which page the sheet is for. Noted, not sent a touch down: that would fire the
     // button's other touch down targets too.
@@ -843,6 +843,10 @@ static void raiseHost(UIWindow *window) {
     NSArray<UIMenuElement *> *rows = _groups ? [self rowElements] : [self storedElements];
     if (self.libraryCreate || self.playlistSort) {
         return rows.count ? [UIMenu menuWithTitle:@"" image:nil identifier:kTopMenu options:0 children:rows] : nil;
+    }
+    if (self.direct && !self.spotify && self.items) {
+        NSArray<UIMenuElement *> *ours = [self ownItems];
+        return ours.count ? [UIMenu menuWithTitle:@"" image:nil identifier:kTopMenu options:0 children:ours] : nil;
     }
     if (!rows.count && _failed) rows = [self unavailable];
     if (!rows.count) {
@@ -1881,7 +1885,7 @@ static void rememberPage(NSString *kind) {
 // they are in, by the last sheet of this kind before.
 - (NSArray<UIMenuElement *> *)ownItems {
     SGRSheetRow *row = [self rowForQuick:kLyricsRow];
-    BOOL has = _groups ? row != nil : [sg_quickSeen[self.kind ?: @""] containsObject:kLyricsRow];
+    BOOL has = !(self.direct && !self.spotify) && (_groups ? row != nil : [sg_quickSeen[self.kind ?: @""] containsObject:kLyricsRow]);
     NSMutableArray<UIMenuElement *> *items = [self.items() mutableCopy];
     NSUInteger at = [items indexOfObjectPassingTest:^BOOL(UIMenuElement *item, NSUInteger index, BOOL *stop) {
         return [item isKindOfClass:UIAction.class] && [((UIAction *)item).identifier isEqualToString:SGRMenuLyricsSwitch];
@@ -2552,6 +2556,30 @@ void SGRSystemMenuWatch(UIView *button, SGRMenuItems items, SGRMenuKind kind) {
     }
 }
 
+void SGRSystemMenuOpen(UIView *anchorHost, UIControl *spotify, SGRMenuItems items, SGRMenuKind kind) {
+    if (!SGBelowiOS26()) {
+        SGRSystemMenuOpenIOS26(anchorHost, spotify, items, kind);
+        return;
+    }
+    if (!anchorHost.window) return;
+    SGRMenuAnchor *existing = objc_getAssociatedObject(anchorHost, &kAnchorKey);
+    if (existing && SGRDropdownIsPresentingFrom(existing)) return;
+    SGRMenuSession *session = [SGRMenuSession new];
+    session.direct = YES;
+    session.opened = YES;
+    session.touchedAt = session.takenAt = CACurrentMediaTime();
+    session.spotify = spotify;
+    session.items = items;
+    session.kind = kind ? kind() : nil;
+    SGRMenuAnchor *anchor = anchorIn(anchorHost);
+    session.anchor = anchor;
+    anchor.session = session;
+    UIMenu *menu = [session ownedMenu];
+    if (!menu || ![session showOwnedMenu:menu]) {
+        if (anchor.session == session) anchor.session = nil;
+    }
+}
+
 UIControl *SGRSystemMenuFront(UIView *button) {
     if (!SGBelowiOS26()) return SGRSystemMenuFrontIOS26(button);
     return objc_getAssociatedObject(button, &kFrontKey);
@@ -2884,6 +2912,7 @@ static void openWhenUp(SGRMenuSession *session, UIViewController *sheet, int tri
     SGRMenuSession *hosted = sg_hosted;
     if (in && in == sg_host && hosted && !hosted.revealed && presented != hosted.presented) {
         UIViewController *from = hosted.presenter;
+        if (!from.viewIfLoaded.window) from = SGTopController();
         while (from.presentedViewController && !from.presentedViewController.isBeingDismissed) from = from.presentedViewController;
         if (from) {
             SGLog(@"system menu: %@ presented from Spotify's hidden sheet goes up from %@ instead", NSStringFromClass(presented.class), NSStringFromClass(from.class));

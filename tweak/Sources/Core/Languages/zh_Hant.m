@@ -2976,4 +2976,6 @@ const char *const SGLanguage_zh_Hant[] = {
     "Shows the equalizer on covers in playlists and in place of the track number on albums", "在播放清單的封面和專輯的曲目編號位置顯示等化器",
     "Highlight playing track row", "醒目顯示正在播放的曲目列",
     "A soft borderless tint behind the playing track", "在正在播放的曲目後方顯示無邊框的柔和底色",
+    "Hold for track menu", "長按開啟曲目選單",
+    "Long-press the mini player to open the player's menu", "長按迷你播放器開啟播放器選單",
 };

@@ -3,6 +3,7 @@
 #import "ContextMenu.h"
 
 void SGRSystemMenuWatchIOS26(UIView *button, SGRMenuItems items, SGRMenuKind kind);
+void SGRSystemMenuOpenIOS26(UIView *anchorHost, UIControl *spotify, SGRMenuItems items, SGRMenuKind kind);
 UIControl *SGRSystemMenuFrontIOS26(UIView *button);
 BOOL SGPlayerMenuReplacedIOS26(UIViewController *menu);
 BOOL SGRSystemMenuHoldsIOS26(UIViewController *sheet);

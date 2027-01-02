@@ -694,7 +694,7 @@ static void openAnchorMenu(SGR26MenuAnchor *anchor, BOOL (^up)(void)) {
 // Runs Spotify's ⋯ action from code, as the tap the menu kept from it would have: its sheet comes up, is taken
 // for this menu (the presentation hook) and goes into the mod's window.
 - (void)requestSheet {
-    if (!self.direct || self.presented || (_requested && !_failed)) return;
+    if (!self.direct || !self.spotify || self.presented || (_requested && !_failed)) return;
     if (!self.items) SGRPinnedMoreNoteTap(self.spotify);
     _requested = YES;
     _failed = NO;   // a pick made after the first sheet never came asks again
@@ -794,6 +794,10 @@ static void openAnchorMenu(SGR26MenuAnchor *anchor, BOOL (^up)(void)) {
 // them waited for; More's rows are, when More is opened before the sheet has them.
 - (UIMenu *)menu {
     if (!self.items) return [UIMenu menuWithTitle:@"" image:nil identifier:kTopMenu options:0 children:@[[self deferredRows]]];
+    if (self.direct && !self.spotify) {
+        NSArray<UIMenuElement *> *ours = [self ownItems];
+        return ours.count ? [UIMenu menuWithTitle:@"" image:nil identifier:kTopMenu options:0 children:ours] : nil;
+    }
     NSMutableArray<UIMenuElement *> *children = [NSMutableArray array];
     UIMenu *quick = [self quickRow];
     if (quick) [children addObject:quick];
@@ -1586,7 +1590,7 @@ static void rememberPage(NSString *kind) {
 // they are in, by the last sheet of this kind before.
 - (NSArray<UIMenuElement *> *)ownItems {
     SGRSheetRow *row = [self rowForQuick:kLyricsRow];
-    BOOL has = _groups ? row != nil : [sg_quickSeen[self.kind ?: @""] containsObject:kLyricsRow];
+    BOOL has = !(self.direct && !self.spotify) && (_groups ? row != nil : [sg_quickSeen[self.kind ?: @""] containsObject:kLyricsRow]);
     _switchShown = has;
     NSMutableArray<UIMenuElement *> *items = [self.items() mutableCopy];
     NSUInteger at = [items indexOfObjectPassingTest:^BOOL(UIMenuElement *item, NSUInteger index, BOOL *stop) {
@@ -2102,7 +2106,39 @@ void SGRSystemMenuWatchIOS26(UIView *button, SGRMenuItems items, SGRMenuKind kin
 }
 
 UIControl *SGRSystemMenuFrontIOS26(UIView *button) {
-    return objc_getAssociatedObject(button, &kFrontKey);
+    UIControl *front = objc_getAssociatedObject(button, &kFrontKey);
+    if (front) return front;
+    SGR26MenuAnchor *anchor = objc_getAssociatedObject(button, &kAnchorKey);
+    return anchor.session ? anchor : nil;
+}
+
+void SGRSystemMenuOpenIOS26(UIView *anchorHost, UIControl *spotify, SGRMenuItems items, SGRMenuKind kind) {
+    if (!anchorHost.window) return;
+    SGR26MenuAnchor *existing = objc_getAssociatedObject(anchorHost, &kAnchorKey);
+    if (existing.session && !existing.session.ended) return;
+    SGR26MenuSession *session = [SGR26MenuSession new];
+    session.direct = YES;
+    session.opened = YES;
+    session.touchedAt = session.takenAt = CACurrentMediaTime();
+    session.spotify = spotify;
+    session.items = items;
+    session.kind = kind ? kind() : nil;
+    UIMenu *menu = [session menu];
+    if (!menu) return;
+    SGR26MenuAnchor *anchor = anchorIn(anchorHost);
+    session.anchor = anchor;
+    anchor.session = session;
+    anchor.menu = menu;
+    anchor.userInteractionEnabled = YES;
+    openAnchorMenu(anchor, ^BOOL{ return session.displayed; });
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (session.displayed) return;
+        if (anchor.session == session) {
+            anchor.userInteractionEnabled = NO;
+            anchor.session = nil;
+        }
+        SGLog(@"[DIAG:bar-menu] open failed on iOS 26");
+    });
 }
 
 static SGR26MenuAnchor *anchorIn(UIView *host) {
@@ -2456,6 +2492,7 @@ static void openWhenUp(SGR26MenuSession *session, UIViewController *sheet, int t
     SGR26MenuSession *hosted = sg_hosted;
     if (in && in == sg_host && hosted && !hosted.revealed && presented != hosted.presented) {
         UIViewController *from = hosted.presenter;
+        if (!from.viewIfLoaded.window) from = SGTopController();
         while (from.presentedViewController && !from.presentedViewController.isBeingDismissed) from = from.presentedViewController;
         if (from) {
             SGLog(@"system menu: %@ presented from Spotify's hidden sheet goes up from %@ instead", NSStringFromClass(presented.class), NSStringFromClass(from.class));

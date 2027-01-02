@@ -2976,4 +2976,6 @@ const char *const SGLanguage_ko[] = {
     "Shows the equalizer on covers in playlists and in place of the track number on albums", "플레이리스트에서는 커버 위에, 앨범에서는 트랙 번호 대신 이퀄라이저를 표시합니다",
     "Highlight playing track row", "재생 중인 트랙 행 강조",
     "A soft borderless tint behind the playing track", "재생 중인 트랙 뒤에 테두리 없는 은은한 색조를 표시합니다",
+    "Hold for track menu", "길게 눌러 트랙 메뉴 열기",
+    "Long-press the mini player to open the player's menu", "미니 플레이어를 길게 눌러 플레이어 메뉴를 엽니다",
 };

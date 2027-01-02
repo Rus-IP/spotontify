@@ -2976,4 +2976,6 @@ const char *const SGLanguage_pt_BR[] = {
     "Shows the equalizer on covers in playlists and in place of the track number on albums", "Mostra o equalizador nas capas em playlists e no lugar do número da faixa em álbuns",
     "Highlight playing track row", "Destacar linha da faixa em reprodução",
     "A soft borderless tint behind the playing track", "Um tom suave sem bordas atrás da faixa em reprodução",
+    "Hold for track menu", "Segurar para o menu da faixa",
+    "Long-press the mini player to open the player's menu", "Pressione e segure o minirreprodutor para abrir o menu do player",
 };

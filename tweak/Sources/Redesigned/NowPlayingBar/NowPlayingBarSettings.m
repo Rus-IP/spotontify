@@ -81,6 +81,7 @@ NSArray<SGModRow *> *SGRNowPlayingBarRows(void) {
     };
     SGModRow *motion = SGAppliesAtOnce(SGSwitchRow(@"Animated mini player cover", @"Plays once when the album changes, up to 1 MB each", SGRKeyBarMotion));
     motion.info = @"Only the names of albums and artists are sent to Apple Music. The cover stays still in Low Power Mode.";
+    SGModRow *longPressMenu = SGAppliesAtOnce(SGOptionRow(@"Hold for track menu", @"Long-press the mini player to open the player's menu", SGRKeyBarLongPressMenu));
     NSMutableArray<SGModRow *> *rows = [NSMutableArray arrayWithObject:minimize];
     BOOL uikit = SGRUIKitTabBarOn();
     if (SGRSystemTabBarAvailable()) {
@@ -102,6 +103,7 @@ NSArray<SGModRow *> *SGRNowPlayingBarRows(void) {
         nextButton,
         artworkShape,
         motion,
+        longPressMenu,
         connect,
         inlineConnect,
         like,

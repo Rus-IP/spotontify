@@ -34,6 +34,7 @@
 #import "Shared/Lyrics/Lyrics.h"
 #import "Shared/LyricsPiP/LyricsPiP.h"
 #import "Shared/LyricsSources/LyricsSources.h"
+#import "Shared/Navigation/Links.h"
 #import "Shared/Pixie/PixieDownloads.h"
 #import "Shared/Sing/Sing.h"
 #import "Shared/SponsorBlock/SGSponsorBlockEditor.h"
@@ -795,5 +796,72 @@ void SGRPlayerLandscapeMenuWatch(UIView *button, void (^turnBack)(void)) {
     watch(button, ^UIAction *{
         return [UIAction actionWithTitle:SGL(@"Exit Full Screen") image:symbol(@"arrow.down.right.and.arrow.up.left") identifier:nil
                                  handler:^(__unused UIAction *action) { turnBack(); }];
+    }, ^NSString *{ return sg_djMenu ? @"dj" : sheetKind(); });
+}
+
+// Used only on cold start before the full-screen player's HeaderElementsUnit has ever laid out
+// (so Spotify's hidden sheet cannot be triggered yet).
+static UIMenu *coldBarFallbackItems(UIView *anchor) {
+    SPTPlayerTrack *track = activePlayerState().track;
+    if (!track) return nil;
+    NSMutableArray<UIMenuElement *> *actions = [NSMutableArray array];
+    NSString *trackURI = SGURIString(track.URI);
+    NSString *prefix = @"spotify:track:";
+    if ([trackURI hasPrefix:prefix] && trackURI.length > prefix.length) {
+        NSString *trackID = [trackURI substringFromIndex:prefix.length];
+        NSURL *shareURL = [NSURL URLWithString:[@"https://open.spotify.com/track/" stringByAppendingString:trackID]];
+        if (shareURL) {
+            __weak UIView *weakAnchor = anchor;
+            [actions addObject:[UIAction actionWithTitle:SGL(@"Share") image:symbol(@"square.and.arrow.up") identifier:nil
+                                                 handler:^(__unused UIAction *action) {
+                UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[shareURL] applicationActivities:nil];
+                UIView *src = weakAnchor;
+                if (src.window) {
+                    sheet.popoverPresentationController.sourceView = src;
+                    sheet.popoverPresentationController.sourceRect = src.bounds;
+                } else {
+                    UIView *fallback = SGTopController().view.window;
+                    sheet.popoverPresentationController.sourceView = fallback;
+                    sheet.popoverPresentationController.sourceRect = fallback ? CGRectMake(CGRectGetMidX(fallback.bounds), CGRectGetMidY(fallback.bounds), 1.0, 1.0) : CGRectZero;
+                }
+                SGPresentAfterMenu(sheet);
+            }]];
+        }
+    }
+    id rawAlbumURI = [track respondsToSelector:@selector(metadata)] ? track.metadata[@"album_uri"] : nil;
+    NSString *albumURI = SGURIString(rawAlbumURI);
+    NSURL *albumURL = albumURI.length ? [NSURL URLWithString:albumURI] : nil;
+    if (albumURL) {
+        [actions addObject:[UIAction actionWithTitle:SGL(@"Go to Album") image:symbol(@"square.stack") identifier:nil
+                                             handler:^(__unused UIAction *action) {
+            SGOpenSpotifyURI(albumURL);
+        }]];
+    }
+    NSString *artistURI = SGURIString(track.artistURI);
+    NSURL *artistURL = artistURI.length ? [NSURL URLWithString:artistURI] : nil;
+    if (artistURL) {
+        [actions addObject:[UIAction actionWithTitle:SGL(@"Go to Artist") image:symbol(@"music.mic") identifier:nil
+                                             handler:^(__unused UIAction *action) {
+            SGOpenSpotifyURI(artistURL);
+        }]];
+    }
+    if (!actions.count) return nil;
+    return [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:actions];
+}
+
+void SGRPlayerMenuOpenFromBar(UIView *anchorHost) {
+    if (!anchorHost.window) return;
+    UIControl *spotifyMore = SGRPlayerMoreControl();
+    SGLog(@"[DIAG:bar-menu] open from bar: spotifyMore=%d inWindow=%d dj=%d",
+          spotifyMore != nil ? 1 : 0,
+          spotifyMore.window != nil ? 1 : 0,
+          sg_djMenu ? 1 : 0);
+    __weak UIView *weakAnchor = anchorHost;
+    BOOL cold = (spotifyMore == nil);
+    SGRSystemMenuOpen(anchorHost, spotifyMore, ^NSArray<UIMenuElement *> *{
+        NSArray<UIMenuElement *> *items = playerItems(weakAnchor);
+        if (!cold) return items;
+        UIMenu *fallback = coldBarFallbackItems(weakAnchor);
+        return fallback ? [@[fallback] arrayByAddingObjectsFromArray:items] : items;
     }, ^NSString *{ return sg_djMenu ? @"dj" : sheetKind(); });
 }

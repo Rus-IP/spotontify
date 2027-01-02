@@ -2976,4 +2976,6 @@ const char *const SGLanguage_ja[] = {
     "Shows the equalizer on covers in playlists and in place of the track number on albums", "プレイリストではカバー上、アルバムではトラック番号の代わりにイコライザーを表示します",
     "Highlight playing track row", "再生中のトラック行を強調",
     "A soft borderless tint behind the playing track", "再生中のトラックの背後に枠なしの柔らかな色合いを付けます",
+    "Hold for track menu", "長押しでトラックメニュー",
+    "Long-press the mini player to open the player's menu", "ミニプレーヤーを長押ししてプレーヤーメニューを開きます",
 };

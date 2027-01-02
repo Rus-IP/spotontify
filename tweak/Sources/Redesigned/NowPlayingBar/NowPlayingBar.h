@@ -48,6 +48,10 @@ typedef NS_ENUM(NSInteger, SGRBarArtworkShape) {
 void SGRBarMotionStart(void);
 void SGRBarMotionBarStyled(void);   // the bar goes into the minimized tab bar's row, or comes back
 
+// Long-press on the mini player opens the full player ⋯ menu (BarLongPressMenu.x), off until enabled.
+#define SGRKeyBarLongPressMenu @"spotifyglass.redesign.nowPlayingBar.longPressMenu"
+BOOL SGRBarLongPressMenuEnabled(void);
+
 // The Mini player section of the Tab bar & mini player page (Redesigned/Navbar/NavbarSettings.m):
 // Apple Music style (Redesigned/Navbar/Navbar.h), the device button in that
 // row, and the device button hidden on the full card.

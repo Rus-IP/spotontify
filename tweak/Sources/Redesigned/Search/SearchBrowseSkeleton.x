@@ -87,32 +87,40 @@ static CGFloat browseSkeletonTop(UICollectionView *list, UIView *host) {
     }
 
     CGFloat top = 0;
+    CGFloat safeTop = SGRSkeletonSafeTop(host);
     CGFloat insetTop = MAX(list.adjustedContentInset.top, -list.contentOffset.y);
-    if (insetTop >= 1) {
+    if (list.contentInset.top >= 1 || insetTop > safeTop + 1) {
         CGFloat topInList = bottomHosted ? MAX(0, insetTop - hostedGap) : insetTop;
         top = CGRectGetMinY(list.frame) + topInList;
     } else if (bottomHosted) {
         if (row && row.bounds.size.height >= 1) {
             top = CGRectGetMaxY([row convertRect:row.bounds toView:host]) + 16;
         } else {
-            top = SGRSkeletonSafeTop(host) + 64;
+            top = safeTop + 64;
         }
     } else {
         if (field && field.bounds.size.height >= 1) {
             top = CGRectGetMaxY([field convertRect:field.bounds toView:host]) + 16;
         } else {
-            top = SGRSkeletonSafeTop(host) + 124;
+            top = safeTop + 124;
         }
     }
 
-    // Never draw over the toolbar row or a visible top search bar.
+    top = MAX(top, CGRectGetMinY(list.frame));
+    // Never draw over the toolbar row, a visible top search bar, or the safe top floor before header layout.
     if (row && row.bounds.size.height >= 1) {
         CGFloat rowBottom = CGRectGetMaxY([row convertRect:row.bounds toView:host]);
         if (rowBottom >= 1) top = MAX(top, rowBottom + 8);
+    } else if (bottomHosted) {
+        top = MAX(top, safeTop + 56);
     }
-    if (!bottomHosted && field && field.bounds.size.height >= 1 && field.alpha > 0.01) {
-        CGFloat fieldBottom = CGRectGetMaxY([field convertRect:field.bounds toView:host]);
-        if (fieldBottom >= 1) top = MAX(top, fieldBottom + 8);
+    if (!bottomHosted) {
+        if (field && field.bounds.size.height >= 1 && field.alpha > 0.01) {
+            CGFloat fieldBottom = CGRectGetMaxY([field convertRect:field.bounds toView:host]);
+            if (fieldBottom >= 1) top = MAX(top, fieldBottom + 8);
+        } else {
+            top = MAX(top, safeTop + 116);
+        }
     }
     return top;
 }
@@ -219,7 +227,7 @@ static void hold(UICollectionView *list, UIView *page) {
     list.alpha = 0;
     layoutSkeleton(list, page);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kSafetyNet * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (sg_held && sg_holdTurn == turn) reveal(@"by the safety net");
+        if ((sg_held || sg_skeleton) && sg_holdTurn == turn) reveal(@"by the safety net");
     });
 }
 

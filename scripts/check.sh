@@ -220,6 +220,16 @@ if [ "$(uname)" = Darwin ]; then
             status=1
         fi
     done
+    if clang -fobjc-arc -framework Foundation -I tweak/Sources scripts/tests/sgalbumsound.m \
+        tweak/Sources/Shared/AdBlock/Protobuf.m \
+        tweak/Sources/Shared/SpotifyMetadata/SGExtendedMetadata.m \
+        tweak/Sources/Shared/SpotifyMetadata/SGAlbumSoundParse.m -o "$out/SGAlbumSound" \
+        && "$out/SGAlbumSound"; then
+        echo "tests: scripts/tests/sgalbumsound.m passed"
+    else
+        echo "tests: scripts/tests/sgalbumsound.m failed" >&2
+        status=1
+    fi
     ./scripts/check-sdk.sh || status=1
 fi
 exit $status

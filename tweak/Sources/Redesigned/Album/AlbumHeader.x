@@ -1445,8 +1445,9 @@ static SGRHeaderInfo *applyInfo(UIView *header, UIView *page, SGRWidePane *pane,
     *album = firstText(title);
     *artist = line ?: trimmed(parent.accessibilityLabel);
     // Local Files' line comes late (reserveLine): a blank one keeps its place, or Play and the cover move as it comes.
-    NSString *genre = length ? SGRAlbumGenre(page) : nil;
-    if (genre) length = [NSString stringWithFormat:SGRRightToLeft(header) ? @"\u200F\u2068%@\u2069 • %@" : @"%@ • %@", genre, length];
+    NSString *rawLength = length;
+    NSString *genre = rawLength ? SGRAlbumGenre(page) : nil;
+    if (genre) length = [NSString stringWithFormat:SGRRightToLeft(header) ? @"\u200F\u2068%@\u2069 • %@" : @"%@ • %@", genre, rawLength];
     // An album's note goes where a playlist's description is.
     BOOL roomy = !pane && !show && !SGRAlbumIsLocalFiles(page) && header.bounds.size.width >= 1;
     SGAlbumAbout *about = SGRAlbumAboutOf(page);
@@ -1454,12 +1455,37 @@ static SGRHeaderInfo *applyInfo(UIView *header, UIView *page, SGRWidePane *pane,
         if (noteWaits(header, page)) about = nil;
         else objc_setAssociatedObject(header, &kNoteShownKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    NSString *uri = pageURI(page);
+    BOOL isRealAlbum = [uri hasPrefix:@"spotify:album:"] && !show && !SGRAlbumIsLocalFiles(page);
+    if (isRealAlbum && rawLength.length) {
+        NSString *lead = genre;
+        NSString *tail = genre ? rawLength : nil;
+        if (!lead.length) {
+            NSCharacterSet *dots = [NSCharacterSet characterSetWithCharactersInString:@"•·"];
+            NSRange sep = [rawLength rangeOfCharacterFromSet:dots];
+            if (sep.location != NSNotFound) {
+                NSCharacterSet *trimSet = [NSCharacterSet characterSetWithCharactersInString:@" \t\u200E\u200F\u2068\u2069"];
+                lead = [[rawLength substringToIndex:sep.location] stringByTrimmingCharactersInSet:trimSet];
+                tail = [[rawLength substringFromIndex:NSMaxRange(sep)] stringByTrimmingCharactersInSet:trimSet];
+            } else {
+                lead = rawLength;
+            }
+        }
+        UIColor *accent = SGRAlbumSoundAccent(SGRAlbumFieldColor(page));
+        __weak UIView *soundPage = page;
+        NSString *albumURI = [uri copy];
+        [info showLengthLead:lead tail:tail color:accent action:^{
+            UIView *strongPage = soundPage;
+            if (strongPage) SGRAlbumShowSound(strongPage, albumURI, SGRAlbumFieldColor(strongPage));
+        }];
+    } else {
+        [info showLengthLead:nil tail:nil color:nil action:nil];
+    }
     [info showTitle:*album creator:*artist length:length ?: (SGRAlbumIsLocalFiles(page) ? @" " : nil) about:about.teaser];
     if (!!info.aboutAction != (about.note != nil)) {
         __weak UIView *notePage = page;
         info.aboutAction = about.note ? ^{ SGRAlbumShowNote(notePage); } : nil;
     }
-    NSString *uri = pageURI(page);
     if ([uri hasPrefix:@"spotify:album:"]) SGRAlbumOfferContinue(info, uri);
     // Local Files and a podcast have their own margins on the column, and no note.
     if (roomy) applyNoteRoom(header, info);

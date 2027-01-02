@@ -44,6 +44,11 @@ SGAlbumAbout *SGRAlbumAboutOf(UIView *page);
 // The whole note in a sheet; nothing without one.
 void SGRAlbumShowNote(UIView *page);
 
+// AlbumSoundSheet.m. Calm single-color accent derived from the album's cover field color, and the floating
+// Liquid Glass sheet showing the album's Spotify genres, tempo, key, vocal share, track list and track detail.
+UIColor *SGRAlbumSoundAccent(UIColor *fieldColor);
+void SGRAlbumShowSound(UIView *page, NSString *albumURI, UIColor *fieldColor);
+
 // AlbumContinue.m. Puts the line that goes on with an album left part way under the buttons, once for each album `info` shows.
 @class SGRHeaderInfo;
 void SGRAlbumOfferContinue(SGRHeaderInfo *info, NSString *albumURI);

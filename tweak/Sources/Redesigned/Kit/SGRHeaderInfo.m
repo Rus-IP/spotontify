@@ -191,6 +191,9 @@ UIImageView *SGRCreatorPicture(UIView *root) {
 @implementation SGRHeaderInfo {
     UILabel *_title, *_creator, *_length, *_about;
     NSString *_aboutText;   // without the "More" the label may end in
+    NSString *_lengthLead, *_lengthTail;
+    UIColor *_lengthLeadColor;
+    void (^_lengthLeadAction)(void);
     UIImageView *_logo;
     UIImageView *_picture;   // the creator's, round, before the name
     __weak UIImageView *_pictureSource;
@@ -263,6 +266,69 @@ UIImageView *SGRCreatorPicture(UIView *root) {
     _about.font = SGRFont(UIFontTextStyleFootnote, UIFontWeightRegular, UIContentSizeCategoryAccessibilityMedium);
     _about.textColor = SGRPageSecondary();
     [self sgr_drawAbout];
+    [self sgr_drawLength];
+}
+
+- (void)sgr_drawLength {
+    if (!_lengthLead.length || !_lengthLeadAction) return;
+    BOOL rtl = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+    UIFont *leadFont = SGRFont(UIFontTextStyleFootnote, UIFontWeightSemibold, UIContentSizeCategoryAccessibilityMedium);
+    UIFont *tailFont = SGRFont(UIFontTextStyleFootnote, UIFontWeightMedium, UIContentSizeCategoryAccessibilityMedium);
+    UIColor *tint = _lengthLeadColor ?: SGRAccent();
+    NSMutableAttributedString *out = [[NSMutableAttributedString alloc] init];
+    if (rtl) [out appendAttributedString:[[NSAttributedString alloc] initWithString:@"\u200F\u2068" attributes:@{NSFontAttributeName: leadFont}]];
+    [out appendAttributedString:[[NSAttributedString alloc] initWithString:_lengthLead
+        attributes:@{NSFontAttributeName: leadFont, NSForegroundColorAttributeName: tint}]];
+    if (rtl) [out appendAttributedString:[[NSAttributedString alloc] initWithString:@"\u2069" attributes:@{NSFontAttributeName: leadFont}]];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:MAX(8.5, round(leadFont.pointSize * 0.66)) weight:UIImageSymbolWeightBold];
+    UIImage *chev = [[UIImage systemImageNamed:rtl ? @"chevron.left" : @"chevron.right" withConfiguration:cfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    if (chev) {
+        [out appendAttributedString:[[NSAttributedString alloc] initWithString:@"\u2009" attributes:@{NSFontAttributeName: leadFont}]];
+        NSTextAttachment *att = [NSTextAttachment new];
+        att.image = chev;
+        CGFloat y = round((leadFont.capHeight - chev.size.height) / 2);
+        att.bounds = CGRectMake(0, y, chev.size.width, chev.size.height);
+        NSMutableAttributedString *imgStr = [[NSAttributedString attributedStringWithAttachment:att] mutableCopy];
+        [imgStr addAttribute:NSForegroundColorAttributeName value:[tint colorWithAlphaComponent:0.82] range:NSMakeRange(0, imgStr.length)];
+        [out appendAttributedString:imgStr];
+    }
+    if (_lengthTail.length) {
+        [out appendAttributedString:[[NSAttributedString alloc] initWithString:[@" • " stringByAppendingString:_lengthTail]
+            attributes:@{NSFontAttributeName: tailFont, NSForegroundColorAttributeName: SGRPageSecondary()}]];
+    }
+    _length.attributedText = out;
+    _length.hidden = NO;
+}
+
+- (void)showLengthLead:(NSString *)lead tail:(NSString *)tail color:(UIColor *)color action:(void (^)(void))action {
+    BOOL has = lead.length > 0 && action != nil;
+    BOOL same = [(_lengthLead ?: @"") isEqualToString:(has ? lead : @"")]
+        && [(_lengthTail ?: @"") isEqualToString:(has && tail ? tail : @"")]
+        && (_lengthLeadColor == color || [_lengthLeadColor isEqual:color])
+        && ((_lengthLeadAction != nil) == has);
+    _lengthLeadAction = has ? [action copy] : nil;
+    if (same) return;
+    _lengthLead = has ? [lead copy] : nil;
+    _lengthTail = has && tail.length ? [tail copy] : nil;
+    _lengthLeadColor = has ? color : nil;
+    _length.userInteractionEnabled = has;
+    _length.accessibilityTraits = has ? UIAccessibilityTraitButton : UIAccessibilityTraitStaticText;
+    _length.accessibilityLabel = has ? (_lengthTail.length ? [NSString stringWithFormat:@"%@, %@", lead, _lengthTail] : lead) : nil;
+    _length.accessibilityHint = has ? SGL(@"Album sound") : nil;
+    if (has && !_length.gestureRecognizers.count) {
+        [_length addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(sgr_lengthTapped)]];
+    }
+    if (has) [self sgr_drawLength];
+    else {
+        _length.attributedText = nil;
+        _length.hidden = YES;
+    }
+    _measuredWidth = -1;
+    [self setNeedsLayout];
+}
+
+- (void)sgr_lengthTapped {
+    if (_lengthLeadAction) _lengthLeadAction();
 }
 
 - (void)sgr_drawAbout {
@@ -374,11 +440,13 @@ UIImageView *SGRCreatorPicture(UIView *root) {
     [self.superview setNeedsLayout];
 }
 
-// Touches only for the buttons, a description with more to it and, where there is one, the creator line: the
-// rest of the text lets a pull or a tap through to the page under it.
+// Touches only for the buttons, a description with more to it, an interactive genre word, and the creator line:
+// the rest of the text lets a pull or a tap through to the page under it.
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit = [super hitTest:point withEvent:event];
-    if (hit == self || hit == _creator) return [self sgr_creatorHit:point] ?: [self sgr_nameHit:point];
+    if (hit == self || hit == _creator || hit == _length) {
+        return [self sgr_creatorHit:point] ?: [self sgr_lengthHit:point] ?: [self sgr_nameHit:point];
+    }
     return hit;
 }
 
@@ -491,7 +559,7 @@ UIImageView *SGRCreatorPicture(UIView *root) {
     BOOL changed = NO;
     changed |= setText(_title, title);
     changed |= setText(_creator, creator);
-    changed |= setText(_length, length);
+    if (!_lengthLeadAction) changed |= setText(_length, length);
     changed |= [self sgr_showAbout:about];
     if (changed) {
         _measuredWidth = -1;
@@ -546,6 +614,15 @@ UIImageView *SGRCreatorPicture(UIView *root) {
     if (!_creator.userInteractionEnabled || _creator.hidden) return nil;
     CGRect line = _picture.hidden ? _creator.frame : CGRectUnion(_creator.frame, _picture.frame);
     return CGRectContainsPoint(CGRectInset(line, -8, -6), point) ? _creator : nil;
+}
+
+// The length line takes a touch only across its own drawn text width when an interactive genre trigger is set.
+- (UIView *)sgr_lengthHit:(CGPoint)point {
+    if (!_lengthLeadAction || !_length.userInteractionEnabled || _length.hidden) return nil;
+    CGFloat width = MIN(_length.bounds.size.width, ceil([_length sizeThatFits:_length.bounds.size].width));
+    CGRect hit = CGRectMake(CGRectGetMinX(_length.frame) + [self sgr_startOf:width in:_length.bounds.size.width],
+                            _length.frame.origin.y, width, _length.bounds.size.height);
+    return CGRectContainsPoint(CGRectInset(hit, -10, -8), point) ? _length : nil;
 }
 
 // The name's own width, or the picture, where a long press is the title menu's; the rest is the page's.

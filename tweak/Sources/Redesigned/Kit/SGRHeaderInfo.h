@@ -51,6 +51,9 @@ UIControl *SGRHeaderDownloadControl(UIView *header);
 - (void)fadeUnderBarOf:(UIView *)page;
 // YES when anything shown changed. nil or empty hides that line.
 - (BOOL)showTitle:(NSString *)title creator:(NSString *)creator length:(NSString *)length about:(NSString *)about;
+// Makes the leading word of the length line interactive and tinted with a chevron (e.g. "House › • EP • 2025").
+// Passing nil action or empty lead restores plain text.
+- (void)showLengthLead:(NSString *)lead tail:(NSString *)tail color:(UIColor *)color action:(void (^)(void))action;
 // What a tap on the description does, for one that is the start of a longer text: "More" stands at its end. nil, the
 // default, leaves it as text and its touches to the page.
 @property (nonatomic, copy) void (^aboutAction)(void);

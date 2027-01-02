@@ -6,9 +6,19 @@
 #import <Foundation/Foundation.h>
 #import "Shared/AdBlock/Protobuf.h"
 
-// ExtensionKind, as many as the mod asks for: spotify.canvaz.cache.EntityCanvazResponse.Canvaz, spotify.metadata.Track,
-// .Show and .Episode, and spotify.contentagnostic.v2.OnPlatformReputationTrait.
-enum { SGMetadataCanvas = 1, SGMetadataTrack = 10, SGMetadataShow = 11, SGMetadataEpisode = 12, SGMetadataReputation = 185 };
+// ExtensionKind, as many as the mod asks for: spotify.canvaz.cache.EntityCanvazResponse.Canvaz,
+// ExtensionDescriptorData (6), spotify.metadata.Track, .Show and .Episode,
+// spotify.contentagnostic.v2.OnPlatformReputationTrait (185), voice activity (218) and AudioAttributes (222).
+enum {
+    SGMetadataCanvas = 1,
+    SGMetadataDescriptor = 6,
+    SGMetadataTrack = 10,
+    SGMetadataShow = 11,
+    SGMetadataEpisode = 12,
+    SGMetadataReputation = 185,
+    SGMetadataVoice = 218,
+    SGMetadataTempo = 222,
+};
 
 NSData *SGMetadataRequest(NSArray<NSString *> *uris, NSArray<NSNumber *> *kinds);
 // The status of the reply's first message: 404 for one Spotify does not have, 451 for one it withholds for legal

@@ -30,6 +30,7 @@ static __weak UIView *sg_searchField;
 static __weak UIView *sg_browseField;
 static __weak UIView *sg_hostedBrowseField;
 static CGFloat sg_browseOriginalAlpha;
+static BOOL sg_wasBrowseEligible;
 
 UIView *SGRLegacyBrowseSearchField(void) {
     if (!SGHidden(SGRKeyBottomSearch)) return nil;
@@ -59,6 +60,7 @@ void SGRLegacySetBrowseSearchHosted(UIView *field) {
     UIView *old = sg_hostedBrowseField;
     if (old != field) {
         sg_hostedBrowseField = field;
+        if (!field && old) sg_wasBrowseEligible = NO;
         if (old && old.alpha == 0) old.alpha = sg_browseOriginalAlpha > 0 ? sg_browseOriginalAlpha : 1;
         sg_browseOriginalAlpha = field.alpha > 0 ? field.alpha : 1;
         invalidateBrowseLayout(old);
@@ -75,10 +77,9 @@ static void registerBrowseField(UIView *field) {
     UIView *previous = sg_browseField;
     if (field.window) sg_browseField = field;
     else if (previous == field) sg_browseField = nil;
-    static BOOL wasEligible;
     BOOL eligible = SGRLegacyBrowseSearchField() != nil;
-    if (previous != sg_browseField || eligible != wasEligible) {
-        wasEligible = eligible;
+    if (previous != sg_browseField || eligible != sg_wasBrowseEligible) {
+        sg_wasBrowseEligible = eligible;
         if (sg_browseField && sg_hostedBrowseField && sg_hostedBrowseField != sg_browseField)
             SGRLegacySetBrowseSearchHosted(sg_browseField);
         SGRRefreshSearchPresentation();

@@ -52,9 +52,16 @@ static CGRect sg_glassRow = {{INFINITY, INFINITY}, {0, 0}};
 static CGRect sg_inlineSlot = {{INFINITY, INFINITY}, {0, 0}};
 // See "minimized". sg_keepApart holds the second bar on screen while the main one grows back under it.
 static BOOL sg_minimized, sg_minimizedTarget, sg_keepApart, sg_transitioning, sg_searchMode;
+static BOOL sg_syncing, sg_refreshSearchPending, sg_apartFadingOut;
+static NSUInteger sg_searchApartEpoch;
 static CGFloat sg_scrollSquish;
 static NSInteger sg_playerMorphActive;
 static __weak UIView *sg_lastNonSearchTab;
+static __weak UIView *sg_tappedSearchSource;
+static NSTimeInterval sg_tappedSearchAt;
+static NSTimeInterval sg_diagSearchTapAt, sg_diagSearchEnteredAt;
+static NSUInteger sg_diagSearchSyncLogs;
+static __weak UIView *sg_passBar;
 
 @interface SGRSystemTabBar : UITabBar <UITabBarDelegate, UIGestureRecognizerDelegate>
 @property (nonatomic, weak) UIView *stockBar;
@@ -451,7 +458,7 @@ static UIImage *clearTabGlyph(void) {
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *bar = self.ownerBar;
     UIView *anchor = self.anchor;
-    if (!bar || bar.hidden || bar.alpha < 0.01 || !anchor || !anchor.window) return nil;
+    if (!bar || bar.hidden || bar.alpha < 0.01 || !bar.userInteractionEnabled || !anchor || !anchor.window) return nil;
     return [super hitTest:point withEvent:event];
 }
 
@@ -464,7 +471,7 @@ static UIImage *clearTabGlyph(void) {
 static void updateFriendsCatcher(SGRSystemTabBar *bar, UIView *anchor, UIView *platter, BOOL isCircle) {
     SGRFriendsTabCatcher *catcher = objc_getAssociatedObject(bar, &kFriendsCatcherKey);
     UIView *host = bar.superview;
-    if (!anchor || !host || bar.hidden || bar.alpha < 0.01) {
+    if (!anchor || !host || bar.hidden || bar.alpha < 0.01 || !bar.userInteractionEnabled) {
         if (catcher) {
             catcher.anchor = nil;
             catcher.hidden = YES;
@@ -498,6 +505,11 @@ static void updateFriendsCatcher(SGRSystemTabBar *bar, UIView *anchor, UIView *p
 
 static void layoutFriendsOverlays(SGRSystemTabBar *bar) {
     if (!bar) return;
+    UIView *stock = bar.stockBar;
+    if (!bar.hidden && sg_apartFadingOut && stock && bar == objc_getAssociatedObject(stock, &kApartBarKey)) {
+        updateFriendsCatcher(bar, nil, nil, NO);
+        return;
+    }
     UIView *platter = SGRTabBarPlatter(bar);
     NSArray<UIView *> *buttons = buttonsOf(bar);
     if (bar.hidden || bar.alpha < 0.01) {
@@ -534,6 +546,18 @@ static void layoutFriendsOverlays(SGRSystemTabBar *bar) {
 }
 
 @implementation SGRSystemTabBar
+
+- (void)setSelectedItem:(UITabBarItem *)selectedItem {
+    UITabBarItem *prev = self.selectedItem;
+    [super setSelectedItem:selectedItem];
+    if (sg_diagSearchEnteredAt > 0 && prev != selectedItem) {
+        NSTimeInterval dt = CACurrentMediaTime() - sg_diagSearchEnteredAt;
+        if (dt < 0.7) {
+            SGLog(@"[DIAG:search-expand] bar.selectedItem +%.1fms %@ -> %@ (searchMode=%d)",
+                  dt * 1000.0, prev.accessibilityLabel ?: @"-", selectedItem.accessibilityLabel ?: @"-", sg_searchMode);
+        }
+    }
+}
 
 // UIKit makes the labels as it lays the items out, so they are shrunk after each pass.
 - (void)layoutSubviews {
@@ -712,13 +736,25 @@ static void layoutFriendsOverlays(SGRSystemTabBar *bar) {
     UIView *was = SGRNavbarLitTab();
     if (!SGClassIs(source.class, @"SGRTabItemView")) SGRNavbarForgetTab();
     // Home tapped while on Home pops Spotify's stack, which would take Mod Settings straight off it.
+    BOOL tappedSearch = NO;
     if (!self.holding) {
         if (SGHidden(SGRKeyBottomSearch) && !SGRIsSearchTab(source) && !SGRLocalSearchDockActive()) sg_lastNonSearchTab = source;
+        if (SGHidden(SGRKeyBottomSearch) && SGRIsSearchTab(source)) {
+            tappedSearch = YES;
+            sg_tappedSearchSource = source;
+            sg_tappedSearchAt = CACurrentMediaTime();
+            sg_diagSearchTapAt = sg_tappedSearchAt;
+            SGLog(@"[DIAG:search-expand] tap search min=%d searchMode=%d browse=%d",
+                  sg_minimized, sg_searchMode, SGRLegacyBrowseSearchField() != nil);
+        } else {
+            sg_tappedSearchSource = nil;
+        }
         SGRNavbarPassTap(source, self.stockBar, was);
     }
     self.partner.selectedItem = nil;
     self.partner.shown = nil;
     if (musicTaps && sg_minimized && !self.holding) SGRSetTabBarMinimized(NO, YES);
+    if (tappedSearch && !sg_minimized) SGRRefreshSearchPresentation();
     syncBarSoon(self.stockBar);
 }
 
@@ -1127,6 +1163,13 @@ static CGRect systemSearchSlot(UIView *host) {
 static UIView *activeSource(UIView *stockBar, NSArray<UIView *> *sources) {
     UIView *active = SGRNavbarLitTab();
     if ([sources containsObject:active]) return active;
+    UIView *tappedSearch = sg_tappedSearchSource;
+    if (tappedSearch && [sources containsObject:tappedSearch] &&
+        CACurrentMediaTime() - sg_tappedSearchAt < 0.35 &&
+        stockBar.window && SGRLegacyBrowseSearchField().window == stockBar.window) {
+        if (isActive(tappedSearch)) sg_tappedSearchSource = nil;
+        return tappedSearch;
+    }
     for (UIView *source in sources) if (isActive(source)) return source;
     return selectedSource(objc_getAssociatedObject(stockBar, &kBarKey)) ?:
         selectedSource(objc_getAssociatedObject(stockBar, &kApartBarKey));
@@ -1236,11 +1279,15 @@ static void syncBarCore(UIView *stockBar, NSArray<UIView *> *sources, UIView *ac
         apart = last ? [NSMutableArray arrayWithObject:last] : [NSMutableArray array];
         hideLabels = YES;
     }
-    apartBar.hidden = !apart.count && !sg_keepApart;
+    BOOL keepApart = sg_keepApart || (search && sg_apartFadingOut);
+    apartBar.hidden = !apart.count && !keepApart;
     if (apartBar.hidden) {
         apartBar.sources = nil;
-    } else {
         apartBar.alpha = 1;
+        apartBar.userInteractionEnabled = YES;
+    } else if (!(search && sg_apartFadingOut)) {
+        apartBar.alpha = 1;
+        apartBar.userInteractionEnabled = YES;
     }
 
     CGRect bounds = stockBar.bounds;
@@ -1317,6 +1364,15 @@ static void syncBarCore(UIView *stockBar, NSArray<UIView *> *sources, UIView *ac
     BOOL compactMin = minimized && SGRIsNavbarCompact();
     selectActive(bar, active, compactMin || search);
     if (apart.count) selectActive(apartBar, active, compactMin);
+    if (search && sg_diagSearchEnteredAt > 0 && sg_diagSearchSyncLogs < 6) {
+        NSTimeInterval dt = CACurrentMediaTime() - sg_diagSearchEnteredAt;
+        if (dt < 0.7 && bar.selectedItem != nil) {
+            sg_diagSearchSyncLogs++;
+            SGLog(@"[DIAG:search-expand] syncBarCore +%.1fms active=%@ barSel=%@",
+                  dt * 1000.0, tabButtonName(active) ?: active.accessibilityIdentifier ?: @"-",
+                  bar.selectedItem.accessibilityLabel ?: @"-");
+        }
+    }
     [bar setNeedsLayout];
     [bar layoutIfNeeded];
     layoutFriendsOverlays(bar);
@@ -1377,18 +1433,18 @@ typedef struct {
 } SGRBarState;
 
 static SGRBarState barState(UIView *host);
-static void moveFrom(UIView *host, SGRBarState before, UIView *bar, NSString *apartName, BOOL splitTransition, void (^along)(void), void (^completion)(BOOL));
+static NSString *tabButtonName(UIView *button);
+static void moveFrom(UIView *host, SGRBarState before, UIView *bar, NSString *apartName, BOOL splitTransition, CGRect clipStart, CGRect clipTarget, void (^along)(void), void (^completion)(BOOL));
 
 static void syncBar(UIView *stockBar) {
-    static BOOL syncing;
     BOOL bottomSearch = SGHidden(SGRKeyBottomSearch);
-    if (bottomSearch && syncing) return;
+    if (bottomSearch && sg_syncing) return;
     NSArray<UIView *> *sources = tabItems(stockBar);
     if (!bottomSearch && !sg_searchMode) {
         syncBarCore(stockBar, sources, activeSource(stockBar, sources), NO);
         return;
     }
-    syncing = YES;
+    sg_syncing = YES;
     sg_searchTabCount = sources.count;
     UIView *active = activeSource(stockBar, sources);
     BOOL search = canShowSearchRow(stockBar, sources.count) && (inputOwnsBar(active) || browseForTab(stockBar, active));
@@ -1398,17 +1454,35 @@ static void syncBar(UIView *stockBar) {
     SGRSystemTabBar *apartBar = objc_getAssociatedObject(stockBar, &kApartBarKey);
     BOOL animateTransition = changed && host && bar && stockBar.window && !SGRReduceMotion() && UIView.areAnimationsEnabled && UIView.inheritedAnimationDuration <= 0;
     if (!animateTransition) {
+        if (changed) {
+            ++sg_searchApartEpoch;
+            sg_apartFadingOut = NO;
+            if (apartBar) apartBar.userInteractionEnabled = YES;
+        }
         sg_searchMode = search;
         syncBarCore(stockBar, sources, active, search);
-        if (changed) SGRNowPlayingBarFollowTabBar();
-        syncing = NO;
+        if (changed) {
+            sg_diagSearchEnteredAt = search ? CACurrentMediaTime() : 0;
+            sg_diagSearchSyncLogs = 0;
+            SGLog(@"[DIAG:search-expand] instant search=%d sel=%@", search, bar.selectedItem.accessibilityLabel ?: @"-");
+            SGRNowPlayingBarFollowTabBar();
+        }
+        sg_syncing = NO;
         return;
     }
     SGRBarState before = barState(host);
     CGAffineTransform oldTransform = bar.transform;
     CGPoint oldCenter = bar.center;
     CGRect oldBounds = bar.bounds;
-    BOOL oldApartVisible = apartBar && !apartBar.hidden && apartBar.alpha > 0.01;
+    UIView *oldPlatter = SGRTabBarPlatter(bar);
+    CGRect clipStart = oldPlatter ? shownIn(oldPlatter, host) : CGRectNull;
+    CALayer *apartShown = apartBar.layer.presentationLayer;
+    CGFloat oldApartAlpha = (apartBar && !apartBar.hidden) ? (apartShown ? apartShown.opacity : apartBar.alpha) : 0;
+    BOOL oldApartVisible = apartBar && !apartBar.hidden && oldApartAlpha > 0.01;
+    ++sg_searchApartEpoch;
+    BOOL fadeOutApart = search && oldApartVisible;
+    sg_apartFadingOut = fadeOutApart;
+    if (apartBar) apartBar.userInteractionEnabled = !fadeOutApart;
     sg_transitioning = YES;
     sg_searchMode = search;
     sg_deferSearchPillUpdate = YES;
@@ -1416,6 +1490,7 @@ static void syncBar(UIView *stockBar) {
     sg_pendingSearchBrowse = nil;
     sg_pendingSearchFrame = CGRectZero;
     sg_pendingSearchCollapsed = CGRectZero;
+    __block CGRect clipTarget = CGRectNull;
     // Lay out destinations without animation so setItems: never runs inside an animation block.
     [UIView performWithoutAnimation:^{
         syncBarCore(stockBar, sources, active, search);
@@ -1426,6 +1501,8 @@ static void syncBar(UIView *stockBar) {
             syncBarCore(stockBar, sources, active, search);
             [host layoutIfNeeded];
         }
+        UIView *targetPlatter = SGRTabBarPlatter(bar);
+        if (targetPlatter) clipTarget = [host convertRect:targetPlatter.bounds fromView:targetPlatter];
     }];
     sg_deferSearchPillUpdate = NO;
     SGRBrowseSearchPill *pendingPill = sg_pendingSearchPill;
@@ -1443,7 +1520,7 @@ static void syncBar(UIView *stockBar) {
                                     oldCenter.y - oldScale * oldBounds.size.height / 2.0);
     CGPoint startCenter = CGPointMake(oldOrigin.x + oldScale * targetBounds.size.width / 2.0,
                                       oldOrigin.y + oldScale * targetBounds.size.height / 2.0);
-    BOOL targetApartHidden = apartBar ? apartBar.hidden : YES;
+    BOOL targetApartHidden = (apartBar && !fadeOutApart) ? apartBar.hidden : YES;
     [UIView performWithoutAnimation:^{
         if (scaleChanged) {
             // Keep bar.bounds at targetBounds to avoid autoresizesSubviews corrupting moveFrom targets
@@ -1451,35 +1528,71 @@ static void syncBar(UIView *stockBar) {
             bar.center = startCenter;
             bar.transform = oldTransform;
         }
-        if (apartBar && !targetApartHidden && !oldApartVisible) apartBar.alpha = 0;
+        if (apartBar && !fadeOutApart && !targetApartHidden && oldApartAlpha < 0.99) apartBar.alpha = oldApartAlpha;
+        if (fadeOutApart && apartBar) apartBar.alpha = oldApartAlpha;
+        if (pendingPill && pendingPill.superview == host) [host bringSubviewToFront:pendingPill];
     }];
+    NSTimeInterval startAt = CACurrentMediaTime();
+    sg_diagSearchEnteredAt = search ? startAt : 0;
+    sg_diagSearchSyncLogs = 0;
+    SGLog(@"[DIAG:search-expand] start search=%d apartVis=%d fadeApart=%d dtTap=%.1fms sel=%@",
+          search, oldApartVisible, fadeOutApart,
+          sg_diagSearchTapAt > 0 ? (startAt - sg_diagSearchTapAt) * 1000.0 : -1.0,
+          bar.selectedItem.accessibilityLabel ?: @"-");
+    if (fadeOutApart && apartBar) {
+        NSUInteger apartEpoch = sg_searchApartEpoch;
+        SGRAnimate(SGRMotionExit, ^{
+            apartBar.alpha = 0;
+        }, ^(BOOL finished) {
+            (void)finished;
+            if (sg_searchApartEpoch != apartEpoch) return;
+            sg_apartFadingOut = NO;
+            if (sg_searchMode && targetApartHidden) {
+                apartBar.hidden = YES;
+                apartBar.alpha = 1;
+                apartBar.userInteractionEnabled = YES;
+                apartBar.sources = nil;
+                layoutFriendsOverlays(apartBar);
+            }
+        });
+    }
     SGRNowPlayingBarMoving(YES);
-    moveFrom(host, before, bar, nil, NO, ^{
+    moveFrom(host, before, bar, nil, NO, clipStart, clipTarget, ^{
         if (scaleChanged) {
             bar.center = targetCenter;
             bar.transform = targetTransform;
         }
-        if (apartBar && !targetApartHidden) apartBar.alpha = 1;
+        if (apartBar && !fadeOutApart && !targetApartHidden) apartBar.alpha = 1;
         // Run pill update inside moveFrom's live animation block so enter/exit animate smoothly.
         [pendingPill updateSource:pendingBrowse frame:pendingSearchFrame from:pendingSearchCollapsed];
         SGRNowPlayingBarFollowTabBar();
     }, ^(BOOL finished) {
         (void)finished;
         SGRNowPlayingBarMoving(NO);
-        if (apartBar && sg_searchMode == search) apartBar.hidden = targetApartHidden;
+        if (apartBar && sg_searchMode == search && !sg_apartFadingOut) apartBar.hidden = targetApartHidden;
+        if (search) {
+            SGLog(@"[DIAG:search-expand] end dt=%.1fms sel=%@ searchMode=%d",
+                  (CACurrentMediaTime() - startAt) * 1000.0,
+                  bar.selectedItem.accessibilityLabel ?: @"-", sg_searchMode);
+        }
     });
     sg_transitioning = NO;
-    syncing = NO;
+    sg_syncing = NO;
 }
 
 void SGRRefreshSearchPresentation(void) {
     if (!SGHidden(SGRKeyBottomSearch)) return;
     if (SGRLegacyTabBarOn()) { SGRLegacyRefreshSearchPresentation(); return; }
-    static BOOL pending;
-    if (pending) return;
-    pending = YES;
+    if (NSThread.isMainThread && sg_stockBar.window && !sg_syncing && !sg_transitioning && !sg_passBar && UIView.inheritedAnimationDuration <= 0) {
+        sg_refreshSearchPending = NO;
+        syncBar(sg_stockBar);
+        return;
+    }
+    if (sg_refreshSearchPending) return;
+    sg_refreshSearchPending = YES;
     dispatch_async(dispatch_get_main_queue(), ^{
-        pending = NO;
+        if (!sg_refreshSearchPending) return;
+        sg_refreshSearchPending = NO;
         if (sg_stockBar.window) syncBar(sg_stockBar);
     });
 }
@@ -1729,7 +1842,7 @@ static SGRBarState barState(UIView *host) {
 }
 
 // Moves the host's views from `before` to where they are now, with `along` (the card) in the same spring.
-static void moveFrom(UIView *host, SGRBarState before, UIView *bar, NSString *apartName, BOOL splitTransition, void (^along)(void), void (^completion)(BOOL)) {
+static void moveFrom(UIView *host, SGRBarState before, UIView *bar, NSString *apartName, BOOL splitTransition, CGRect clipStart, CGRect clipTarget, void (^along)(void), void (^completion)(BOOL)) {
     NSMutableArray<UIView *> *moved = [NSMutableArray array], *faded = [NSMutableArray array];
     NSMutableArray<NSValue *> *starts = [NSMutableArray array], *targets = [NSMutableArray array];
     NSMutableSet<NSString *> *taken = [NSMutableSet set];
@@ -1784,10 +1897,22 @@ static void moveFrom(UIView *host, SGRBarState before, UIView *bar, NSString *ap
         BOOL replaced = key && [taken containsObject:key];
         if (!replaced && (!button.window || button.hidden || button.alpha < 0.01)) {
             [gone addObject:[before.buttons objectForKey:button]];
-        } else if (replaced && sg_minimized) {
+        } else if (replaced && (sg_minimized || sg_searchMode)) {
             UIView *labelPic = [before.labels objectForKey:button];
             if (labelPic) [gone addObject:labelPic];
         }
+    }
+
+    SGRBrowseSearchPill *pill = objc_getAssociatedObject(host, &kSearchPillKey);
+    BOOL searchExit = sg_searchMode && pill && pill.superview == host;
+    BOOL useClip = searchExit && gone.count > 0 && !CGRectIsEmpty(clipStart) && !CGRectIsEmpty(clipTarget);
+    UIView *clipView = nil;
+    if (useClip) {
+        clipView = [[UIView alloc] initWithFrame:clipStart];
+        clipView.userInteractionEnabled = NO;
+        clipView.clipsToBounds = YES;
+        clipView.layer.cornerRadius = clipStart.size.height / 2.0;
+        clipView.layer.cornerCurve = kCACornerCurveCircular;
     }
 
     [UIView performWithoutAnimation:^{
@@ -1804,16 +1929,42 @@ static void moveFrom(UIView *host, SGRBarState before, UIView *bar, NSString *ap
             v.center = CGPointMake(to.x - (inButton.x - CGRectGetMidX(v.bounds)), to.y - (inButton.y - CGRectGetMidY(v.bounds)));
         }
         for (UIView *v in faded) v.alpha = 0;
-        for (UIView *picture in gone) [host addSubview:picture];
+        if (clipView && pill && pill.superview == host) {
+            [host insertSubview:clipView belowSubview:pill];
+            for (UIView *picture in gone) {
+                picture.frame = CGRectOffset(picture.frame, -clipStart.origin.x, -clipStart.origin.y);
+                [clipView addSubview:picture];
+            }
+        } else {
+            for (UIView *picture in gone) {
+                if (pill && pill.superview == host) [host insertSubview:picture belowSubview:pill];
+                else [host addSubview:picture];
+            }
+        }
     }];
     SGRAnimate(SGRIsNavbarCompact() ? SGRMotionCompactBar : SGRMotionBar, ^{
         for (NSUInteger i = 0; i < moved.count; i++) moved[i].frame = targets[i].CGRectValue;
+        if (clipView) {
+            clipView.frame = clipTarget;
+            clipView.layer.cornerRadius = clipTarget.size.height / 2.0;
+        }
         if (along) along();
     }, completion);
     // The buttons that went leave quickly, and those that came arrive as the platter reaches them.
-    SGRAnimate(SGRMotionExit, ^{ for (UIView *picture in gone) picture.alpha = 0; }, ^(BOOL finished) {
-        for (UIView *picture in gone) [picture removeFromSuperview];
-    });
+    if (searchExit) {
+        [UIView animateWithDuration:0.08 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut animations:^{
+            for (UIView *picture in gone) picture.alpha = 0;
+        } completion:^(BOOL finished) {
+            (void)finished;
+            for (UIView *picture in gone) [picture removeFromSuperview];
+            [clipView removeFromSuperview];
+        }];
+    } else {
+        SGRAnimate(SGRMotionExit, ^{ for (UIView *picture in gone) picture.alpha = 0; }, ^(BOOL finished) {
+            (void)finished;
+            for (UIView *picture in gone) [picture removeFromSuperview];
+        });
+    }
     SGRAnimate(SGRMotionFade, ^{ for (UIView *v in faded) v.alpha = 1; }, nil);
 }
 
@@ -1931,6 +2082,9 @@ static void setMinimized(BOOL minimized, BOOL animated) {
         return;
     }
     sg_transitioning = YES;
+    BOOL wasFadingApart = sg_apartFadingOut;
+    ++sg_searchApartEpoch;
+    sg_apartFadingOut = NO;
     [sg_handoff stop];
     sg_handoff = nil;
     if (!stockBar) {
@@ -1942,6 +2096,15 @@ static void setMinimized(BOOL minimized, BOOL animated) {
     UIView *host = objc_getAssociatedObject(stockBar, &kHostKey);
     UIView *bar = objc_getAssociatedObject(stockBar, &kBarKey);
     UIView *apartBar = objc_getAssociatedObject(stockBar, &kApartBarKey);
+    if (apartBar) {
+        apartBar.userInteractionEnabled = YES;
+        if (wasFadingApart) {
+            apartBar.hidden = YES;
+            apartBar.alpha = 1;
+            apartBar.sources = nil;
+            layoutFriendsOverlays((SGRSystemTabBar *)apartBar);
+        }
+    }
     NSArray<UIView *> *allSources = tabItems(stockBar);
     BOOL hasPermanentSplit = NO;
     for (UIView *source in allSources) {
@@ -1950,7 +2113,7 @@ static void setMinimized(BOOL minimized, BOOL animated) {
             break;
         }
     }
-    BOOL wasShowingApart = apartBar && !apartBar.hidden;
+    BOOL wasShowingApart = apartBar && !apartBar.hidden && !wasFadingApart && !sg_searchMode;
     BOOL willAutoSplit = !hasPermanentSplit && SGRIsBarAutoSplit() && allSources.count >= 2;
     sg_minimized = sg_minimizedTarget = minimized;
     // Only keep apartBar on screen during expand if apartBar was actually visible while minimized.
@@ -2017,7 +2180,7 @@ static void setMinimized(BOOL minimized, BOOL animated) {
     UITabBarItem *trailItem = (apartBar && ((SGRSystemTabBar *)apartBar).items.count > 0) ? ((SGRSystemTabBar *)apartBar).items.firstObject : nil;
     NSString *apartName = trailItem.accessibilityLabel ?: trailItem.title;
     BOOL splitTransition = !hasPermanentSplit && (minimized ? willAutoSplit : wasShowingApart);
-    moveFrom(host, before, bar, apartName, splitTransition, ^{
+    moveFrom(host, before, bar, apartName, splitTransition, CGRectNull, CGRectNull, ^{
         sg_scrollSquish = 0;
         applyScrollSquish(host, 0);
         SGRNowPlayingBarSetScrollSquish(0);
@@ -2141,7 +2304,6 @@ CGRect SGRTabBarGlassBeside(UIView *host) {
 #pragma mark - hooks
 
 // The bar in its own pass, and whether one of its items laid out during it.
-static __weak UIView *sg_passBar;
 static BOOL sg_itemsLaidOut;
 
 %hook _TtC23NavigationUI_TabBarImpl10TabBarView
@@ -2200,6 +2362,10 @@ static void itemDidLayOut(UIView *item) {
 %hook _TtC23NavigationUI_TabBarImpl19TabBarContainerImpl
 - (void)setSelectedViewController:(UIViewController *)controller {
     %orig;
+    if (!sg_minimized && SGHidden(SGRKeyBottomSearch) && NSThread.isMainThread && sg_stockBar.window && !sg_syncing && !sg_transitioning && !sg_passBar && UIView.inheritedAnimationDuration <= 0) {
+        SGRSetTabBarScrollSquish(0, YES);
+        syncBar(sg_stockBar);
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
         // Another tab brings the minimized bar back (HIG, Tab bars) and releases any leftover scroll squish.
         SGRSetTabBarScrollSquish(0, YES);

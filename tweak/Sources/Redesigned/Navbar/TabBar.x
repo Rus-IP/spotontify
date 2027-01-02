@@ -1186,6 +1186,9 @@ static BOOL inputOwnsBar(UIView *active) {
 
 static NSUInteger sg_searchTabCount;
 
+static NSString *tabButtonName(UIView *button);
+static CGRect shownIn(UIView *view, UIView *host);
+
 static BOOL canShowSearchRow(UIView *stockBar, NSUInteger count) {
     return SGHidden(SGRKeyBottomSearch) && count >= 2 && stockBar.window && !stockBar.hidden && stockBar.alpha > 0.01 &&
         stockBar.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassCompact;
@@ -1433,7 +1436,6 @@ typedef struct {
 } SGRBarState;
 
 static SGRBarState barState(UIView *host);
-static NSString *tabButtonName(UIView *button);
 static void moveFrom(UIView *host, SGRBarState before, UIView *bar, NSString *apartName, BOOL splitTransition, CGRect clipStart, CGRect clipTarget, void (^along)(void), void (^completion)(BOOL));
 
 static void syncBar(UIView *stockBar) {
@@ -2095,14 +2097,14 @@ static void setMinimized(BOOL minimized, BOOL animated) {
     }
     UIView *host = objc_getAssociatedObject(stockBar, &kHostKey);
     UIView *bar = objc_getAssociatedObject(stockBar, &kBarKey);
-    UIView *apartBar = objc_getAssociatedObject(stockBar, &kApartBarKey);
+    SGRSystemTabBar *apartBar = objc_getAssociatedObject(stockBar, &kApartBarKey);
     if (apartBar) {
         apartBar.userInteractionEnabled = YES;
         if (wasFadingApart) {
             apartBar.hidden = YES;
             apartBar.alpha = 1;
             apartBar.sources = nil;
-            layoutFriendsOverlays((SGRSystemTabBar *)apartBar);
+            layoutFriendsOverlays(apartBar);
         }
     }
     NSArray<UIView *> *allSources = tabItems(stockBar);

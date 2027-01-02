@@ -2,6 +2,7 @@
 #import "Settings/SGModPage.h"
 #import "Home.h"
 #import "Shared/Flags/Flags.h"
+#import "Shared/HomeRefresh/HomeRefresh.h"
 #import "Shared/PinOrder/PinOrder.h"
 
 // Grayed out while the gradient is off, and set all the same: it can be made ready before it is turned on.
@@ -44,6 +45,7 @@ UIViewController *SGHomeSettingsPage(void) {
             SGShownRow(@"Shortcuts grid", nil, SGHideHomeShortcuts),
             SGShownRow(@"Promo cards", nil, SGHideHomePromo),
             SGShownRow(@"Preview cards", nil, SGHideHomePreviews),
+            SGHomeNoAutoRefreshRow(),
         ], SGRestartNote),
         SGNotedSection(@"Spotify's own", @[
             SGFlagRow(@"Pull to refresh", @"ios-home-evopage-impl.pull_to_refresh_enabled"),

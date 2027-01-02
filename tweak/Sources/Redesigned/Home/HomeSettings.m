@@ -4,6 +4,8 @@
 #import "Core/SGCore.h"
 #import "Settings/SGModPage.h"
 #import "Settings/SGMotion.h"
+#import "Shared/Flags/Flags.h"
+#import "Shared/HomeRefresh/HomeRefresh.h"
 #import "Home.h"
 
 static NSString *const kFirstShelf = @"First shelf";
@@ -46,13 +48,15 @@ UIViewController *SGRHomeSettingsPage(void) {
     [onHome addObjectsFromArray:@[
         SGOptionRow(@"Song suggestions", @"Spotify's carousel of songs to try, when Home offers one", SGRKeyHomeSongSuggestions),
         SGOptionRow(@"Video and playlist previews", @"The cards that play as Home scrolls", SGRKeyHomePreviews),
+        SGHomeNoAutoRefreshRow(),
+        SGFlagRow(@"Pull to refresh", @"ios-home-evopage-impl.pull_to_refresh_enabled"),
     ]];
 
-    return [[SGModPage alloc] initWithTitle:@"Home" intro:SGRestartNote sections:@[
+    return [[SGModPage alloc] initWithTitle:@"Home" intro:SGRestartNote sections:SGKnownFlags(@[
         SGNotedSection(nil, @[look, glass, topPicks, from, colour, heading],
                        @"A shelf Home does not show today leaves Top picks off until it is back."),
         SGSection(@"On Home", onHome),
         SGNotedSection(@"Shelves", rows, @"The shelves Home has shown in the last 30 days. A shelf is known by its heading, so one "
                                          @"Spotify names differently in another language is listed again."),
-    ] footer:nil];
+    ]) footer:nil];
 }

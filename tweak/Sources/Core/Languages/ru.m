@@ -2977,4 +2977,6 @@ const char *const SGLanguage_ru[] = {
     "Shows the equalizer on covers in playlists and in place of the track number on albums", "Показывает эквалайзер на обложке в плейлистах и вместо номера трека в альбомах",
     "Highlight playing track row", "Подсвечивать строку играющего трека",
     "A soft borderless tint behind the playing track", "Мягкий оттенок без рамки за играющим треком",
+    "Keep feed on return", "Сохранять ленту при возврате",
+    "Stops Home from reloading when you switch tabs or return to it", "Не перезагружает Главную при переключении вкладок и возврате на неё",
 };

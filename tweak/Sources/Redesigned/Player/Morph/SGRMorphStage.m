@@ -464,6 +464,7 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
     CGRect _coverAtInit; // the end rect as the stage was built, before any retarget
     #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
     __weak SGRArtworkField *_adoptedField;
+    __weak UIImageView *_gradView;
     #endif
 }
 
@@ -688,22 +689,31 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
             _backdropSourceName = @"estimate";
             // Cold open (or liveField still neutral while async SGRPalette runs): paint a smooth
             // synchronous artwork-colored backdrop immediately on frame 0 so the sheet never flashes black.
+            // Bind gradView/dimView to _backdropFillView.bounds with FlexibleWidth|Height so they track
+            // every expansion frame (including spring overshoot) without exposing raw backgroundColor.
             UIImage *instantImg = SGRMorphMakeInstantBackdropImage(artwork);
             if (instantImg) {
                 UIImageView *gradView = [[UIImageView alloc] initWithImage:instantImg];
-                gradView.frame = CGRectMake(0.0, 0.0, containerBounds.size.width, containerBounds.size.height);
-                gradView.contentMode = UIViewContentModeScaleAspectFill;
-                gradView.autoresizingMask = UIViewAutoresizingNone;
+                gradView.frame = _backdropFillView.bounds;
+                gradView.contentMode = UIViewContentModeScaleToFill;
+                gradView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
                 gradView.userInteractionEnabled = NO;
                 [_backdropFillView addSubview:gradView];
+                _gradView = gradView;
 
-                UIView *dimView = [[UIView alloc] initWithFrame:gradView.frame];
+                UIView *dimView = [[UIView alloc] initWithFrame:_backdropFillView.bounds];
                 dimView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.55];
-                dimView.autoresizingMask = UIViewAutoresizingNone;
+                dimView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
                 dimView.userInteractionEnabled = NO;
                 [_backdropFillView addSubview:dimView];
             }
         }
+    }
+    if (_coldOpen) {
+        SGLog(@"[DIAG:morph-cold] init src=%@ art=%d grad=%@ bdFrame=%@ glass=%d",
+              _backdropSourceName ?: @"?", artwork != nil,
+              _gradView ? NSStringFromCGRect(_gradView.frame) : @"none",
+              NSStringFromCGRect(_backdropFillView.frame), _glassEnabled);
     }
     #endif
 
@@ -1204,14 +1214,34 @@ static BOOL SGRMorphViewVisibleInOverlay(UIView *view, UIView *overlay) {
         ? (SGRPlayerBackground() != SGRPlayerBackgroundPhoto || liveField.photo != nil)
         : liveField.artworkRead;
     if (!ready) return nil;
+    if (!liveField.solidBlack && liveField.fluid) {
+        // In Fluid mode, artworkRead flips when SGRPalette finishes, before SGRFluidLayer's
+        // async CIGaussianBlur populates its copy layers; adopting early shows solid black.
+        Class fluidCls = NSClassFromString(@"SGRFluidLayer");
+        if (fluidCls) {
+            BOOL fluidReady = NO;
+            for (CALayer *sub in liveField.layer.sublayers) {
+                if ([sub isKindOfClass:fluidCls]) {
+                    fluidReady = (sub.sublayers.firstObject.contents != nil);
+                    break;
+                }
+            }
+            if (!fluidReady) return nil;
+        }
+    }
     CGRect containerBounds = _endpoints.containerBounds;
-    SGRArtworkField *copy = SGRMorphMakeFieldCopy(containerBounds);
+    SGRArtworkField *copy = SGRMorphMakeFieldCopy(_backdropFillView.bounds);
+    copy.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     copy.alpha = 0.0;
     [_backdropFillView addSubview:copy];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     [copy copyVisualStateFrom:liveField];
     UIView *container = _containerView;
     if (!container.window && copy.backdropHeight <= 0.0) copy.backdropHeight = containerBounds.size.height;
-    _backdropFillView.backgroundColor = liveField.fieldColor;
+    [copy setNeedsLayout];
+    [copy layoutIfNeeded];
+    [CATransaction commit];
     _adoptedField = copy;
     _backdropSourceName = @"adopted";
     return copy;

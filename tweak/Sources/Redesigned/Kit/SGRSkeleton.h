@@ -50,6 +50,8 @@ CGFloat SGRSkeletonSafeTop(UIView *view);
             twoLines:(BOOL)twoLines;
 // Fills the remaining vertical height from `top` with square-cover grid cards (Library grid view).
 - (void)addGridFromY:(CGFloat)top columns:(NSUInteger)columns;
+// Fills the remaining vertical height from `top` with 2-column category cards and section headings (Search Browse).
+- (void)addBrowseFromY:(CGFloat)top;
 // Draws horizontal friend-activity slots matching SGRHomeFriendsItem geometry.
 - (void)addFriendSlotsFromX:(CGFloat)startX
                       count:(NSUInteger)count

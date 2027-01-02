@@ -377,6 +377,50 @@ static NSDictionary *stillActions(void) {
     [self startShimmerIfNeeded];
 }
 
+- (void)addBrowseFromY:(CGFloat)top {
+    CGFloat width = self.bounds.size.width, height = self.bounds.size.height;
+    if (width < 1 || top >= height) return;
+    CGFloat side = SGRSideMargin, gap = 12;
+    CGFloat cardW = floor((width - 2 * side - gap) / 2);
+    if (cardW < 24) return;
+    CGFloat cardH = 108;
+    CGFloat headingW = MIN(140, width - 2 * side);
+    CGFloat headingH = 20;
+    BOOL rtl = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+    CGFloat headingX = rtl ? width - side - headingW : side;
+
+    CGFloat y = top + 8;
+    for (int row = 0; row < 2 && y < height; row++) {
+        [self addShape:CGRectMake(side, y, cardW, cardH) radius:SGRRadiusCard];
+        [self addShape:CGRectMake(side + cardW + gap, y, cardW, cardH) radius:SGRRadiusCard];
+        y += cardH + (row == 0 ? 12 : 24);
+    }
+    if (y >= height) {
+        [self startShimmerIfNeeded];
+        return;
+    }
+    [self addShape:CGRectMake(headingX, y, headingW, headingH) radius:6];
+    y += headingH + 14;
+
+    if (y < height) {
+        [self addShape:CGRectMake(side, y, cardW, cardH) radius:SGRRadiusCard];
+        [self addShape:CGRectMake(side + cardW + gap, y, cardW, cardH) radius:SGRRadiusCard];
+        y += cardH + 24;
+    }
+    if (y + headingH + 14 + 40 < height) {
+        CGFloat secondW = MIN(124, width - 2 * side);
+        CGFloat secondX = rtl ? width - side - secondW : side;
+        [self addShape:CGRectMake(secondX, y, secondW, headingH) radius:6];
+        y += headingH + 14;
+    }
+    while (y < height) {
+        [self addShape:CGRectMake(side, y, cardW, cardH) radius:SGRRadiusCard];
+        [self addShape:CGRectMake(side + cardW + gap, y, cardW, cardH) radius:SGRRadiusCard];
+        y += cardH + 12;
+    }
+    [self startShimmerIfNeeded];
+}
+
 - (void)addFriendSlotsFromX:(CGFloat)startX
                       count:(NSUInteger)count
                   itemWidth:(CGFloat)itemWidth

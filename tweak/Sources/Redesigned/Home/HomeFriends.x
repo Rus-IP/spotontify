@@ -722,7 +722,7 @@ static UIColor *spotifyGreen(void) {
 }
 
 static const CGFloat kBarsSize = 12, kBarsGap = 3;
-static const NSUInteger kBarsCount = 3;
+enum { kBarsCount = 3 };
 static NSString *const kBarsAnimationKey = @"sgr.eq";
 
 @interface SGRHomeFriendsBarsView : UIView

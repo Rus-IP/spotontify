@@ -618,14 +618,9 @@ static BOOL SGRMorphHasActiveGesture(SGRMorphStage *stage) {
                 }];
                 if (revealAnim) {
                     [revealAnim addCompletion:^(UIViewAnimatingPosition pos) {
+                        (void)pos;
                         __strong typeof(self) doneSelf = weakSelf;
                         if (!doneSelf || doneSelf->_generation != gen || doneSelf->_finalized) return;
-                        NSTimeInterval fadeDone = NSProcessInfo.processInfo.systemUptime;
-                        SGLog(@"[DIAG:morph-cold] reveal start=+%.3fs end=+%.3fs dur=%.3fs pos=%ld ovAlpha=%.2f backdrop=%@",
-                              fadeStart - openStartUptime, fadeDone - openStartUptime,
-                              fadeDone - fadeStart, (long)pos,
-                              doneSelf->_stage.playerContentView.alpha,
-                              doneSelf->_stage.backdropSourceName ?: @"?");
                         doneSelf->_pendingColdFades = MAX(0, doneSelf->_pendingColdFades - 1);
                         if (doneSelf->_coldTeardownHeld && doneSelf->_pendingColdFades == 0) {
                             [doneSelf _finalizeWithCompleted:YES];
@@ -749,24 +744,10 @@ static BOOL SGRMorphHasActiveGesture(SGRMorphStage *stage) {
         if (!bdAnim) {
             [stage setGlassEnabled:NO];
         } else {
-            #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
-            NSTimeInterval bdLaunchUptime = NSProcessInfo.processInfo.systemUptime;
-            #endif
             [bdAnim addCompletion:^(UIViewAnimatingPosition pos) {
                 __strong typeof(self) s = weakSelf;
                 if (!s || s->_generation != gen || s->_finalized || pos != UIViewAnimatingPositionEnd) return;
                 [s->_stage setGlassEnabled:NO];
-                #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
-                if (s->_stage.coldOpen) {
-                    CALayer *pres = s->_stage.backdropFillView.layer.presentationLayer;
-                    SGLog(@"[DIAG:morph-cold] glassOff +%.3fs bdAlpha=%.2f presAlpha=%.2f sheet=%@ bd=%@",
-                          NSProcessInfo.processInfo.systemUptime - bdLaunchUptime,
-                          s->_stage.backdropFillView.alpha,
-                          pres ? pres.opacity : -1.0f,
-                          NSStringFromCGRect(s->_stage.sheetView.frame),
-                          NSStringFromCGRect(s->_stage.backdropFillView.frame));
-                }
-                #endif
             }];
         }
 

@@ -464,7 +464,6 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
     CGRect _coverAtInit; // the end rect as the stage was built, before any retarget
     #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
     __weak SGRArtworkField *_adoptedField;
-    __weak UIImageView *_gradView;
     #endif
 }
 
@@ -699,7 +698,6 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
                 gradView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
                 gradView.userInteractionEnabled = NO;
                 [_backdropFillView addSubview:gradView];
-                _gradView = gradView;
 
                 UIView *dimView = [[UIView alloc] initWithFrame:_backdropFillView.bounds];
                 dimView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.55];
@@ -708,12 +706,6 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
                 [_backdropFillView addSubview:dimView];
             }
         }
-    }
-    if (_coldOpen) {
-        SGLog(@"[DIAG:morph-cold] init src=%@ art=%d grad=%@ bdFrame=%@ glass=%d",
-              _backdropSourceName ?: @"?", artwork != nil,
-              _gradView ? NSStringFromCGRect(_gradView.frame) : @"none",
-              NSStringFromCGRect(_backdropFillView.frame), _glassEnabled);
     }
     #endif
 

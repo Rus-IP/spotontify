@@ -59,8 +59,6 @@ static NSInteger sg_playerMorphActive;
 static __weak UIView *sg_lastNonSearchTab;
 static __weak UIView *sg_tappedSearchSource;
 static NSTimeInterval sg_tappedSearchAt;
-static NSTimeInterval sg_diagSearchTapAt, sg_diagSearchEnteredAt;
-static NSUInteger sg_diagSearchSyncLogs;
 static __weak UIView *sg_passBar;
 
 @interface SGRSystemTabBar : UITabBar <UITabBarDelegate, UIGestureRecognizerDelegate>
@@ -547,18 +545,6 @@ static void layoutFriendsOverlays(SGRSystemTabBar *bar) {
 
 @implementation SGRSystemTabBar
 
-- (void)setSelectedItem:(UITabBarItem *)selectedItem {
-    UITabBarItem *prev = self.selectedItem;
-    [super setSelectedItem:selectedItem];
-    if (sg_diagSearchEnteredAt > 0 && prev != selectedItem) {
-        NSTimeInterval dt = CACurrentMediaTime() - sg_diagSearchEnteredAt;
-        if (dt < 0.7) {
-            SGLog(@"[DIAG:search-expand] bar.selectedItem +%.1fms %@ -> %@ (searchMode=%d)",
-                  dt * 1000.0, prev.accessibilityLabel ?: @"-", selectedItem.accessibilityLabel ?: @"-", sg_searchMode);
-        }
-    }
-}
-
 // UIKit makes the labels as it lays the items out, so they are shrunk after each pass.
 - (void)layoutSubviews {
     if (self.layingOut) {
@@ -743,9 +729,6 @@ static void layoutFriendsOverlays(SGRSystemTabBar *bar) {
             tappedSearch = YES;
             sg_tappedSearchSource = source;
             sg_tappedSearchAt = CACurrentMediaTime();
-            sg_diagSearchTapAt = sg_tappedSearchAt;
-            SGLog(@"[DIAG:search-expand] tap search min=%d searchMode=%d browse=%d",
-                  sg_minimized, sg_searchMode, SGRLegacyBrowseSearchField() != nil);
         } else {
             sg_tappedSearchSource = nil;
         }
@@ -1367,15 +1350,6 @@ static void syncBarCore(UIView *stockBar, NSArray<UIView *> *sources, UIView *ac
     BOOL compactMin = minimized && SGRIsNavbarCompact();
     selectActive(bar, active, compactMin || search);
     if (apart.count) selectActive(apartBar, active, compactMin);
-    if (search && sg_diagSearchEnteredAt > 0 && sg_diagSearchSyncLogs < 6) {
-        NSTimeInterval dt = CACurrentMediaTime() - sg_diagSearchEnteredAt;
-        if (dt < 0.7 && bar.selectedItem != nil) {
-            sg_diagSearchSyncLogs++;
-            SGLog(@"[DIAG:search-expand] syncBarCore +%.1fms active=%@ barSel=%@",
-                  dt * 1000.0, tabButtonName(active) ?: active.accessibilityIdentifier ?: @"-",
-                  bar.selectedItem.accessibilityLabel ?: @"-");
-        }
-    }
     [bar setNeedsLayout];
     [bar layoutIfNeeded];
     layoutFriendsOverlays(bar);
@@ -1464,9 +1438,6 @@ static void syncBar(UIView *stockBar) {
         sg_searchMode = search;
         syncBarCore(stockBar, sources, active, search);
         if (changed) {
-            sg_diagSearchEnteredAt = search ? CACurrentMediaTime() : 0;
-            sg_diagSearchSyncLogs = 0;
-            SGLog(@"[DIAG:search-expand] instant search=%d sel=%@", search, bar.selectedItem.accessibilityLabel ?: @"-");
             SGRNowPlayingBarFollowTabBar();
         }
         sg_syncing = NO;
@@ -1534,13 +1505,6 @@ static void syncBar(UIView *stockBar) {
         if (fadeOutApart && apartBar) apartBar.alpha = oldApartAlpha;
         if (pendingPill && pendingPill.superview == host) [host bringSubviewToFront:pendingPill];
     }];
-    NSTimeInterval startAt = CACurrentMediaTime();
-    sg_diagSearchEnteredAt = search ? startAt : 0;
-    sg_diagSearchSyncLogs = 0;
-    SGLog(@"[DIAG:search-expand] start search=%d apartVis=%d fadeApart=%d dtTap=%.1fms sel=%@",
-          search, oldApartVisible, fadeOutApart,
-          sg_diagSearchTapAt > 0 ? (startAt - sg_diagSearchTapAt) * 1000.0 : -1.0,
-          bar.selectedItem.accessibilityLabel ?: @"-");
     if (fadeOutApart && apartBar) {
         NSUInteger apartEpoch = sg_searchApartEpoch;
         SGRAnimate(SGRMotionExit, ^{
@@ -1572,11 +1536,6 @@ static void syncBar(UIView *stockBar) {
         (void)finished;
         SGRNowPlayingBarMoving(NO);
         if (apartBar && sg_searchMode == search && !sg_apartFadingOut) apartBar.hidden = targetApartHidden;
-        if (search) {
-            SGLog(@"[DIAG:search-expand] end dt=%.1fms sel=%@ searchMode=%d",
-                  (CACurrentMediaTime() - startAt) * 1000.0,
-                  bar.selectedItem.accessibilityLabel ?: @"-", sg_searchMode);
-        }
     });
     sg_transitioning = NO;
     sg_syncing = NO;

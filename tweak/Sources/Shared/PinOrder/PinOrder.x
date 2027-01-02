@@ -1,6 +1,5 @@
 #import <CommonCrypto/CommonDigest.h>
 #import "Core/SGCore.h"
-#import "Shared/AdBlock/Protobuf.h"
 #import "Shared/VitrineDJ/SGDJMessages.h"
 #import "SGPinOrder.h"
 #import "PinOrder.h"
@@ -85,92 +84,7 @@ static void move(NSArray<NSString *> *shown, NSString *uri) {
     showAll();
 }
 
-#pragma mark - [DIAG:pin-unpin]
-
-static BOOL diagMatchesPinService(NSString *service, NSString *method) {
-    if ([method isEqualToString:@"StreamAll"]) return NO;
-    for (NSString *text in @[service ?: @"", method ?: @""]) {
-        if ([text rangeOfString:@"library" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
-        if ([text rangeOfString:@"pin" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
-    }
-    return NO;
-}
-
-static NSString *diagPBShape(NSData *payload) {
-    if (!payload.length) return @"empty";
-    NSArray<SGPBField *> *fields = SGPBParse(payload);
-    if (!fields) return @"non-pb";
-    NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity:fields.count];
-    for (SGPBField *field in fields) {
-        if (field.wire == 0) [parts addObject:[NSString stringWithFormat:@"%u:w0(varint)", field.number]];
-        else [parts addObject:[NSString stringWithFormat:@"%u:w%u(%lu)", field.number, field.wire, (unsigned long)field.payload.length]];
-    }
-    return [parts componentsJoinedByString:@","];
-}
-
-static NSString *diagDescribeGestures(NSArray<UIGestureRecognizer *> *recognizers) {
-    if (!recognizers.count) return @"-";
-    NSMutableArray<NSString *> *items = [NSMutableArray arrayWithCapacity:recognizers.count];
-    for (UIGestureRecognizer *gr in recognizers) {
-        NSString *name = NSStringFromClass(gr.class);
-        if ([gr isKindOfClass:UILongPressGestureRecognizer.class]) {
-            UILongPressGestureRecognizer *lp = (UILongPressGestureRecognizer *)gr;
-            name = [NSString stringWithFormat:@"%@(min=%.2f,en=%d)", name, lp.minimumPressDuration, lp.enabled];
-        } else if (!gr.enabled) {
-            name = [NSString stringWithFormat:@"%@(en=0)", name];
-        }
-        [items addObject:name];
-    }
-    return [items componentsJoinedByString:@","];
-}
-
-static void diagLogViewGestures(UICollectionView *view, NSIndexPath *path) {
-    id delegate = view.delegate;
-    id dragDelegate = view.dragDelegate;
-    BOOL ctxItems = [delegate respondsToSelector:@selector(collectionView:contextMenuConfigurationForItemsAtIndexPaths:point:)];
-    BOOL ctxItem = [delegate respondsToSelector:NSSelectorFromString(@"collectionView:contextMenuConfigurationForItemAtIndexPath:point:")];
-    SGLog(@"[DIAG:pin-unpin] drag sec=%ld item=%ld del=%@ dragDel=%@ ctxItems=%d ctxItem=%d viewGR=%@",
-          (long)path.section, (long)path.item,
-          delegate ? NSStringFromClass([delegate class]) : @"(nil)",
-          dragDelegate ? NSStringFromClass([dragDelegate class]) : @"(nil)",
-          ctxItems, ctxItem, diagDescribeGestures(view.gestureRecognizers));
-
-    UICollectionViewCell *cell = [view cellForItemAtIndexPath:path];
-    NSMutableArray<NSString *> *cellGRs = [NSMutableArray array];
-    if (cell) {
-        SGForEachView(cell, ^(UIView *sub) {
-            if (sub.gestureRecognizers.count) {
-                [cellGRs addObject:[NSString stringWithFormat:@"%@[%@]",
-                                    NSStringFromClass(sub.class), diagDescribeGestures(sub.gestureRecognizers)]];
-            }
-        });
-    }
-    SGLog(@"[DIAG:pin-unpin] cell=%@ cellGR=%@",
-          cell ? NSStringFromClass(cell.class) : @"(nil)",
-          cellGRs.count ? [cellGRs componentsJoinedByString:@"; "] : @"-");
-}
-
 %hook SPTEsperantoCosmosTransport
-- (id)callSingle:(NSString *)service method:(NSString *)method payload:(NSData *)payload onResponse:(id)response {
-    if (diagMatchesPinService(service, method)) {
-        BOOL shouldLog = NO;
-        NSString *key = [NSString stringWithFormat:@"%@/%@", service ?: @"", method ?: @""];
-        @synchronized (lock()) {
-            static NSMutableDictionary<NSString *, NSNumber *> *sDiagSingleCounts;
-            if (!sDiagSingleCounts) sDiagSingleCounts = [NSMutableDictionary dictionary];
-            NSNumber *seen = sDiagSingleCounts[key];
-            if (seen ? seen.intValue < 3 : sDiagSingleCounts.count < 30) {
-                sDiagSingleCounts[key] = @(seen.intValue + 1);
-                shouldLog = YES;
-            }
-        }
-        if (shouldLog) {
-            SGLog(@"[DIAG:pin-unpin] single svc=%@ method=%@ len=%lu fields=%@",
-                  service ?: @"(nil)", method ?: @"(nil)", (unsigned long)payload.length, diagPBShape(payload));
-        }
-    }
-    return %orig;
-}
 - (id)callStream:(NSString *)service method:(NSString *)method payload:(NSData *)payload onResponse:(BOOL (^)(NSData *))next {
     if (![method isEqualToString:@"StreamAll"] || ![service isEqualToString:@"spotify.your_library_esperanto.proto.YourLibraryService"]) return %orig;
     SGPinList kind = SGPinListOf(payload);
@@ -366,11 +280,6 @@ static void letGo(UIView *still, UICollectionView *view, NSArray<SGPin *> *pins,
 
 %hook _TtC28YourLibrary_YourLibraryXImpl28YourLibraryContentViewBinder
 - (NSArray<UIDragItem *> *)collectionView:(UICollectionView *)view itemsForBeginningDragSession:(id<UIDragSession>)session atIndexPath:(NSIndexPath *)path {
-    static BOOL logged = NO;
-    if (!logged) {
-        logged = YES;
-        diagLogViewGestures(view, path);
-    }
     // Returning a UIDragItem makes UIKit's drag interaction win the long-press gesture and swallow
     // Spotify's context menu (Unpin). When drag reordering is off, suppress drag on pinned cells too
     // so Spotify's own account-level pin drag cannot hijack long-press Unpin either.

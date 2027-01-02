@@ -21,6 +21,8 @@
 #import "Core/SGCore.h"
 #import "Diagnostics/SGPageLoad.h"
 #import "Navbar.h"
+#import "Settings/SGPageStyle.h"
+#import "Shared/Haptics/Haptics.h"
 #import "Shared/Navigation/BarTabs.h"
 #import "Shared/Navigation/Links.h"
 #import "Shared/Navigation/StartPage.h"
@@ -103,11 +105,12 @@ static UIViewController *visibleLibraryPage(UIWindow *window) {
 // light went back to Library (mark 54; marks 3 of 204451 and 1 of 205319, 5 Dec). The library page it landed on
 // is then the tab's page, lit while it is in its stack, as a pushed one is; until one of Spotify's tabs is tapped
 // (TabBar.x) or a filter chip on it changes the filter (UIControl hook below).
-static void adoptLibraryPage(UIView *tab, NSString *uri) {
+static void adoptLibraryPage(UIView *tab, NSString *uri, UIWindow *anchorWindow) {
     // Only the links that open Your Library filtered (the ones Library/LibraryTabOpen.x knows): any other link that
     // pushed nothing (a track, a sheet, "Couldn't open link") leaves the light where Spotify has it.
     if (![uri isEqualToString:@"spotify:playlists"] && ![uri isEqualToString:@"spotify:playlists:by-you"]) return;
-    UIViewController *page = visibleLibraryPage(tab.window);
+    UIWindow *win = tab.window ?: anchorWindow ?: SGTopController().view.window;
+    UIViewController *page = visibleLibraryPage(win);
     NSString *name = page ? NSStringFromClass(page.class) : @"nothing";
     if (!page) {
         SGLog(@"navbar: %@ pushed no page and no library page is up, the light stays Spotify's", uri);
@@ -213,8 +216,14 @@ static UIView *iconView(NSDictionary *entry) {
     UIViewController *page = sg_tabPage;
     if (sg_pageTab == self && tabPageShowing()) {
         UINavigationController *nav = page.navigationController;
-        if (nav.topViewController != page) [nav popToViewController:page animated:YES];
-        SGLog(@"navbar: back to the tab's page %@", NSStringFromClass(page.class));
+        if (nav.topViewController != page) {
+            [nav popToViewController:page animated:YES];
+            SGLog(@"navbar: back to the tab's page %@", NSStringFromClass(page.class));
+        } else {
+            UIViewController *content = sg_tabLibraryPage ?: page;
+            if (SGRScrollPageToTop(content)) SGPlayTabFeedback();
+            SGLog(@"navbar: scroll to top on %@", NSStringFromClass(content.class));
+        }
         return;
     }
     NSURL *url = SGRNavbarTabURL(self.uri);
@@ -242,10 +251,11 @@ static UIView *iconView(NSDictionary *entry) {
     SGRRefreshTabBar();
     // A link that pushes no page leaves the light where Spotify has it, unless it landed on Your Library.
     __weak SGRTabItemView *weakSelf = self;
+    __weak UIWindow *weakWindow = anchor.window;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kTabPush * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         SGRTabItemView *tab = weakSelf;
         if (tab && sg_tappedTab == tab && sg_tappedAt == tappedAt) {
-            adoptLibraryPage(tab, SGRNavbarTabURL(tab.uri).absoluteString);
+            adoptLibraryPage(tab, SGRNavbarTabURL(tab.uri).absoluteString, weakWindow);
             if (sg_tappedTab == tab && sg_tappedAt == tappedAt) sg_tappedTab = nil;
         }
         SGRRefreshTabBar();
@@ -268,6 +278,8 @@ static UIView *iconView(NSDictionary *entry) {
 
 @end
 
+static NSMutableDictionary<NSString *, SGRTabItemView *> *sg_systemEntries;
+
 void SGRNavbarOpenEntry(NSDictionary *entry) {
     SGRNavbarOpenEntryFromView(entry, nil);
 }
@@ -277,12 +289,18 @@ void SGRNavbarOpenEntryFromView(NSDictionary *entry, UIView *anchor) {
         SGRHomeFriendsToggleFromView(anchor.window ? anchor : sg_navbarRoot);
         return;
     }
-    static NSMutableDictionary<NSString *, SGRTabItemView *> *items;
-    if (!items) items = [NSMutableDictionary dictionary];
+    if (!sg_systemEntries) sg_systemEntries = [NSMutableDictionary dictionary];
     NSString *ident = entry[SGRNavbarID];
-    if (items[ident]) [items[ident] applyEntry:entry];
-    else items[ident] = [[SGRTabItemView alloc] initWithEntry:entry];
-    [items[ident] openFromView:anchor];
+    if (![ident isKindOfClass:NSString.class]) return;
+    if (sg_systemEntries[ident]) [sg_systemEntries[ident] applyEntry:entry];
+    else sg_systemEntries[ident] = [[SGRTabItemView alloc] initWithEntry:entry];
+    [sg_systemEntries[ident] openFromView:anchor];
+}
+
+BOOL SGRNavbarEntryIsLit(NSDictionary *entry) {
+    NSString *ident = entry[SGRNavbarID];
+    UIView *lit = SGRNavbarLitTab();
+    return [ident isKindOfClass:NSString.class] && lit && sg_systemEntries[ident] == lit;
 }
 
 BOOL SGRIsFriendsTabSource(UIView *source) {

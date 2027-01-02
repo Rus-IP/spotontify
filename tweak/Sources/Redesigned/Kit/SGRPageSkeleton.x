@@ -112,17 +112,15 @@ static UIImage *coverFromTouchView(UIView *view) {
     if (loaded && SGRFieldExistsInSubtree(loaded)) return;
     NSString *uri = uriFromController(page, 0);
     BOOL fromController = (uri.length > 0);
-    BOOL isHosting = NO;
-    if (!uri.length) {
-        isHosting = [NSStringFromClass(page.class) containsString:@"MusicAppPageHostingViewController"];
-        if (isHosting) uri = SGConsumeRecentNavigatedURI(kRecentNavAge);
-    }
+    BOOL isHosting = SGClassNamed(page.class, @"MusicAppPageHostingViewController");
     NSString *clean = stripQueryAndFragment(uri);
-    BOOL ran = clean.length ? SGRFieldRunPushSkeleton(page, clean, ((UINavigationController *)self).view.bounds) : NO;
+    NSString *recent = (clean.length || isHosting) ? stripQueryAndFragment(SGConsumeRecentNavigatedURI(kRecentNavAge)) : nil;
+    if (!clean.length) clean = recent;
+    BOOL ran = clean.length ? SGRFieldRunPushSkeleton(page, clean, recent, ((UINavigationController *)self).view.bounds) : NO;
     if (clean.length || isHosting) {
         CFTimeInterval tapAge = sg_diagTapAt > 0 ? (CACurrentMediaTime() - sg_diagTapAt) : -1;
-        SGLog(@"[DIAG:liked-veil] push uri=%@ src=%@ ran=%d tapCover=%d(%.0fx%.0f age=%.3fs)",
-              diagSafeURI(clean), fromController ? @"vc" : (clean.length ? @"recent" : @"none"),
+        SGLog(@"[DIAG:liked-veil] push uri=%@ nav=%@ src=%@ ran=%d tapCover=%d(%.0fx%.0f age=%.3fs)",
+              diagSafeURI(clean), diagSafeURI(recent), fromController ? @"vc" : (clean.length ? @"recent" : @"none"),
               ran, sg_diagTapHasCover, sg_diagTapCoverSize.width, sg_diagTapCoverSize.height, tapAge);
     }
     if (!clean.length) return;

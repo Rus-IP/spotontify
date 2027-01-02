@@ -181,19 +181,37 @@ static NSString *diagColorString(UIColor *color) {
     return @"non-rgb";
 }
 
-static UIColor *seedColorForPlaylistURI(NSString *uri) {
-    if (!uri.length) return nil;
-    BOOL isLiked = [uri isEqualToString:@"spotify:collection:tracks"];
-    if (!isLiked) {
-        NSArray<NSString *> *parts = [uri componentsSeparatedByString:@":"];
-        isLiked = parts.count == 4 && [parts[0] isEqualToString:@"spotify"] &&
-                  [parts[1] isEqualToString:@"user"] && [parts[3] isEqualToString:@"collection"];
+static BOOL isLikedPlaylistURI(NSString *uri) {
+    if (!uri.length) return NO;
+    if ([uri isEqualToString:@"spotify:collection:tracks"]) return YES;
+    NSArray<NSString *> *parts = [uri componentsSeparatedByString:@":"];
+    return parts.count == 4 && [parts[0] isEqualToString:@"spotify"] &&
+           [parts[1] isEqualToString:@"user"] && [parts[3] isEqualToString:@"collection"];
+}
+
+static BOOL isPlainPlaylistURI(NSString *uri) {
+    if (!uri.length) return NO;
+    NSArray<NSString *> *parts = [uri componentsSeparatedByString:@":"];
+    if (parts.count == 3 && [parts[0] isEqualToString:@"spotify"] && [parts[1] isEqualToString:@"playlist"] && parts[2].length) {
+        return YES;
     }
-    BOOL isLocal = !isLiked && [uri containsString:@"local-files"];
+    if (parts.count == 5 && [parts[0] isEqualToString:@"spotify"] && [parts[1] isEqualToString:@"user"] &&
+        parts[2].length && [parts[3] isEqualToString:@"playlist"] && parts[4].length) {
+        return YES;
+    }
+    return NO;
+}
+
+static UIColor *seedColorForPlaylistURI(NSString *uri, NSString *navigatedURI) {
+    if (!uri.length && !navigatedURI.length) return nil;
+    if (uri.length && playlistKindForURI(uri) != 0) return nil;
+    BOOL canFallback = (navigatedURI.length > 0) && (!uri.length || isPlainPlaylistURI(uri));
+    BOOL isLiked = isLikedPlaylistURI(uri) || (canFallback && isLikedPlaylistURI(navigatedURI));
+    BOOL isLocal = !isLiked && ([uri containsString:@"local-files"] || (canFallback && [navigatedURI containsString:@"local-files"]));
     UIImage *cover = (isLiked || isLocal) ? (isLiked ? SGRLikedSongsCover() : SGRLocalFilesCover()) : nil;
     UIColor *color = cover ? SGRPageColorForImage(cover) : nil;
-    SGLog(@"[DIAG:liked-veil] seed uri=%@ isLiked=%d isLocal=%d cover=%d(%.0fx%.0f) color=%@",
-          diagSafePlaylistURI(uri), isLiked, isLocal, cover != nil,
+    SGLog(@"[DIAG:liked-veil] seed uri=%@ nav=%@ isLiked=%d isLocal=%d cover=%d(%.0fx%.0f) color=%@",
+          diagSafePlaylistURI(uri), diagSafePlaylistURI(navigatedURI), isLiked, isLocal, cover != nil,
           cover ? cover.size.width : 0, cover ? cover.size.height : 0, diagColorString(color));
     return color;
 }
@@ -308,11 +326,13 @@ static UIColor *seedColorForPlaylistURI(NSString *uri) {
         ? @"_TtC35ListUXPlatform_FreeTierPlaylistImpl25FTPPlaylistCollectionView"
         : @"_TtC35ListUXPlatform_FreeTierPlaylistImpl32FTPTouchCancellingCollectionView";
     %init(SGRPlaylistList = NSClassFromString(list));
-    SGRRegisterPushSkeleton(^BOOL(UIViewController *page, NSString *uri, CGRect fallbackBounds) {
-        if (playlistKindForURI(uri) < 0) return NO;
+    SGRRegisterPushSkeleton(^BOOL(UIViewController *page, NSString *uri, NSString *navigatedURI, CGRect fallbackBounds) {
+        NSInteger kind = playlistKindForURI(uri);
+        if (kind < 0) return NO;
         UIView *hostView = page.view;
         if (!hostView) return NO;
-        SGRFieldMountHostVeil(hostView, uri, fallbackBounds, seedColorForPlaylistURI(uri));
+        UIColor *fallbackColor = (kind == 0) ? seedColorForPlaylistURI(uri, navigatedURI) : nil;
+        SGRFieldMountHostVeil(hostView, uri, fallbackBounds, fallbackColor);
         return YES;
     });
     SGRequireClasses(@[

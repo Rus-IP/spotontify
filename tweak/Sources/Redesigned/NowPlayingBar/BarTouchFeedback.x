@@ -18,7 +18,7 @@ static BOOL sg_plumped;
 static __weak UIView *sg_plumpedHost;
 static __weak UIView *sg_plumpedPane;
 
-static UIView *rimViewForPane(UIView *pane, CGFloat cornerRadius) {
+static UIView *rimViewForPane(UIView *pane, CGFloat cornerRadius, CGRect card) {
     if (!pane) return nil;
     UIView *rimHost = [pane isKindOfClass:UIVisualEffectView.class]
         ? ((UIVisualEffectView *)pane).contentView
@@ -42,6 +42,9 @@ static UIView *rimViewForPane(UIView *pane, CGFloat cornerRadius) {
         rim.frame = rimHost.bounds;
         [rimHost addSubview:rim];
     }
+    rim.layer.cornerCurve = (cornerRadius >= card.size.height * 0.5 - 0.5)
+        ? kCACornerCurveCircular
+        : kCACornerCurveContinuous;
     rim.layer.cornerRadius = cornerRadius;
     return rim;
 }
@@ -104,7 +107,7 @@ static void applyPlump(UIView *pane, UIView *host, CGRect card, CGFloat cardRadi
 
     CGFloat sx = SGRMorphPlumpScaleX(card.size.width);
     CGFloat sy = kSGRMorphPlumpScaleY;
-    UIView *rim = rimViewForPane(pane, cardRadius);
+    UIView *rim = rimViewForPane(pane, cardRadius, card);
 
     [UIView animateWithDuration:0.22
                           delay:0.0

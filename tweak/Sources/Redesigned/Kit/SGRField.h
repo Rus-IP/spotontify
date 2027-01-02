@@ -3,7 +3,7 @@
 // artwork itself at the top, blurred and dimmed and dissolving into the color (showsBackdrop).
 //
 // Nothing is blurred live and nothing is masked: the view draws a solid color layer, a black gradient
-// layer (the redesign is AMOLED throughout, fading the color to black down the page) and at most one
+// layer (fading the player's color to black, and a page's to a darker shade of itself) and at most one
 // bitmap layer rendered off the main thread, so it costs a few composited layers while the page moves. A new color or bitmap crossfades over
 // SGRCrossfade; the same image again is a no-op.
 //
@@ -52,7 +52,8 @@
 
 // The color from the artwork's main color rather than its bottom edge (SGRPaletteRequest's mainColor): a
 // playlist, album or artist page, whose cover dissolves into the field. The player keeps the edge, where its
-// backdrop meets the color. Set before the first artwork.
+// backdrop meets the color. Such a page keeps the color to its foot, a little darker there, instead of fading to
+// black (SGRPageColorFor). Set before the first artwork.
 @property (nonatomic) BOOL mainColor;
 
 // A color Spotify already has for the page (the player's background color, the album's wash), made fit
@@ -83,6 +84,10 @@
 // Optional callback run on each settle tick while held (e.g. to catch KVO-swizzled headers whose layoutSubviews
 // cannot be observed directly). Automatically cleared when the page is shown or deallocated.
 @property (nonatomic, copy) void (^onHoldTick)(void);
+// Clean page URI adopted from the frame-0 push skeleton, if any.
+@property (nonatomic, readonly, copy) NSString *pageURI;
+// Optional callback invoked just before a held page with content is revealed on screen, to record its settled geometry.
+@property (nonatomic, copy) void (^onBeforeReveal)(UIView *page, NSString *pageURI);
 // Draws the skeleton while the page is held, again only when `key` (where the page lays out what it draws) has
 // changed since the last drawing; `draw` gets it at the veil's size, in the page's coordinates. Called from the
 // page's own pass.
@@ -108,7 +113,28 @@ extern const NSTimeInterval SGRFieldListLimit;
 typedef BOOL (^SGRPushSkeletonHandler)(UIViewController *page, NSString *uri, CGRect fallbackBounds);
 void SGRRegisterPushSkeleton(SGRPushSkeletonHandler handler);
 BOOL SGRFieldRunPushSkeleton(UIViewController *page, NSString *uri, CGRect fallbackBounds);
+void SGRFieldRecordTappedCover(UIImage *image);
+@interface SGRSkeletonLayout : NSObject
+@property (nonatomic) CGFloat width;
+@property (nonatomic) CGFloat headerBottom;
+@property (nonatomic) CGFloat actionRowY;
+@property (nonatomic) CGFloat rowsTop;
+@property (nonatomic) CGFloat rowHeight;
+@property (nonatomic) NSUInteger actionCount;
+@property (nonatomic) BOOL hasNote;
+@property (nonatomic) BOOL hasCuration;
+@end
+
+void SGRFieldCachePageLayout(NSString *uri, SGRSkeletonLayout *layout);
+SGRSkeletonLayout *SGRFieldCachedPageLayout(NSString *uri, CGFloat width);
+
+void SGRFieldCachePageColor(NSString *uri, UIColor *color);
+void SGRFieldMountHostVeil(UIView *hostView,
+                           NSString *uri,
+                           CGRect fallbackBounds,
+                           UIColor *fallbackColor);
 void SGRFieldMountHostSkeleton(UIView *hostView,
+                               NSString *uri,
                                CGRect fallbackBounds,
                                NSString *(^keyForBounds)(UIView *host, CGSize size),
                                void (^draw)(SGRSkeleton *skeleton, UIView *host));

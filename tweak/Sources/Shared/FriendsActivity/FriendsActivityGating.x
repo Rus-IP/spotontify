@@ -155,8 +155,13 @@ static void keepRawProductState(NSDictionary *dict) {
 
 NSInteger SGListeningActivityRawSwitch(NSString *key) {
     os_unfair_lock_lock(&sg_rawLock);
-    NSString *text = sg_rawAnswer[key];
+    id rawVal = sg_rawAnswer[key];
+    if (!rawVal || ([rawVal isKindOfClass:NSString.class] && [rawVal isEqualToString:@"(none)"])) {
+        rawVal = sg_rawProductState[key];
+    }
     os_unfair_lock_unlock(&sg_rawLock);
+    NSString *text = [rawVal isKindOfClass:NSString.class] ? rawVal
+        : ([rawVal respondsToSelector:@selector(stringValue)] ? [rawVal stringValue] : nil);
     if (!text || [text isEqualToString:@"(none)"]) return -1;
     if ([text isEqualToString:@"1"] || [text caseInsensitiveCompare:@"true"] == NSOrderedSame) return 1;
     if ([text isEqualToString:@"0"] || [text caseInsensitiveCompare:@"false"] == NSOrderedSame) return 0;
@@ -525,11 +530,13 @@ static void updatePollingTimer(void) {
         && hasWindowedPulseView();
     if (shouldPoll) {
         if (!sg_pollTimer) {
+            // repeats: Spotify's friend listening feed has no push/notification when friends start or stop playing; ends when the pulse view leaves its window, the app leaves active state, or the preference is turned off.
             sg_pollTimer = [NSTimer scheduledTimerWithTimeInterval:kFeedPollInterval
                                                            repeats:YES
                                                              block:^(NSTimer *timer) {
                 pollFeedIfNeeded(NO);
             }];
+            sg_pollTimer.tolerance = kFeedPollInterval * 0.1;
         }
         pollFeedIfNeeded(NO);
     } else if (sg_pollTimer) {

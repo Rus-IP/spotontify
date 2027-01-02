@@ -30,6 +30,12 @@ private extension EnvironmentValues {
 private typealias State = SGLyricsAttributes.ContentState
 private typealias Tab = SGLyricsAttributes.Tab
 
+private extension State {
+    // Whether a line is being sung. The tweak sends a note before the first line and in a break (LiveActivity.x), and
+    // nothing for a track without timed lyrics.
+    var hasLine: Bool { !line.isEmpty && line != "♪" }
+}
+
 @main
 struct SGLiveActivityBundle: WidgetBundle {
     var body: some Widget {
@@ -37,6 +43,7 @@ struct SGLiveActivityBundle: WidgetBundle {
         if #available(iOS 18.0, *) {
             SGLyricsWatchLiveActivity()
             SGLikeControl()
+            SGDJControl()
             SGSingControl()
             SGSleepTimerControl()
         }
@@ -70,8 +77,32 @@ private extension View {
     }
 }
 
+private enum CoverImageCache {
+    private static let lock = NSLock()
+    private static var lastData: Data?
+    private static var lastImage: UIImage?
+
+    static func image(for data: Data?) -> UIImage? {
+        guard let data else { return nil }
+        lock.lock()
+        if let lastData, lastData == data, let lastImage {
+            lock.unlock()
+            return lastImage
+        }
+        lock.unlock()
+        let decoded = UIImage(data: data)
+        if let decoded {
+            lock.lock()
+            lastData = data
+            lastImage = decoded
+            lock.unlock()
+        }
+        return decoded
+    }
+}
+
 private func coverImage(_ state: State) -> UIImage? {
-    state.cover.flatMap(UIImage.init(data:))
+    CoverImageCache.image(for: state.cover)
 }
 
 // The cover, a few dozen pixels a side and drawn larger, so it reads as the cover and not as a picture of it.
@@ -150,7 +181,6 @@ private func lyricsActivity<A: ActivityAttributes, Card: View>(
             .widgetURL(contextURL(context.state))
     } dynamicIsland: { context in
         DynamicIsland {
-            // The row beside the camera: a note, and the sleep timer or whether it plays.
             DynamicIslandExpandedRegion(.leading) {
                 Image(systemName: "music.note")
                     .foregroundStyle(accentOf(context.state))
@@ -220,7 +250,7 @@ private struct SmallView: View {
     let state: State
 
     private var lines: (String, String) {
-        if state.view == .lyrics, !state.line.isEmpty {
+        if state.view == .lyrics, state.hasLine {
             return (state.line, state.translation.flatMap { $0.isEmpty ? nil : $0 } ?? state.nextLine)
         }
         return (state.title, state.artist)
@@ -398,14 +428,12 @@ private struct LyricsView: View {
     var body: some View {
         // No line being sung (before the first, in a break, without lyrics): the track holds the place, and on a
         // track with no timed lyrics under Without lyrics' Note, at its own size over a line saying so.
-        if state.line.isEmpty || state.line == "♪" {
-            if state.noLyrics == true, (state.withoutLyrics ?? 0) == 0 {
-                note
-            } else {
-                track
-            }
-        } else {
+        if state.hasLine {
             line
+        } else if state.noLyrics == true, (state.withoutLyrics ?? 0) == 0 {
+            note
+        } else {
+            track
         }
     }
 
@@ -524,7 +552,6 @@ private struct QueueView: View {
                     .foregroundStyle(.white.opacity(0.6))
             }
             ForEach(Array(state.tracks.prefix(upNext).enumerated()), id: \.offset) { _, track in
-                // A tap skips ahead to the track.
                 Button(intent: SGPlayQueuedTrackIntent(track.uri)) {
                     (Text(track.title).fontWeight(.semibold) + Text("  " + track.artist).foregroundColor(.white.opacity(0.6)))
                         .font(.subheadline)
@@ -543,49 +570,94 @@ private struct QueueView: View {
 // What a tap on the strip opens: the page the song plays from, nil in the other views or when it plays from none.
 // The card's widgetURL as well as the name's Link, since a Link on the lock screen is not sure to open anything.
 private func contextURL(_ state: State) -> URL? {
-    guard state.view == .strip, let uri = state.contextURI, state.contextName?.isEmpty == false else { return nil }
+    guard state.view == .strip, let uri = state.contextURI, !uri.isEmpty, state.contextName?.isEmpty == false else { return nil }
     return URL(string: uri)
 }
 
-private func contextSymbol(_ uri: String) -> String {
-    if uri.contains(":collection") { return "heart.text.square" }
-    if uri.hasPrefix("spotify:album:") { return "square.stack" }
-    if uri.hasPrefix("spotify:artist:") { return "music.mic" }
-    if uri.hasPrefix("spotify:show:") { return "mic" }
+private func contextSymbol(uri: String?, kind: String?) -> String {
+    if let kind {
+        switch kind {
+        case "autoplay": return "sparkles"
+        case "queue": return "text.line.last.and.arrowtriangle.forward"
+        case "radio": return "dot.radiowaves.left.and.right"
+        case "search": return "magnifyingglass"
+        case "local": return "folder"
+        case "dj": return "waveform"
+        case "collection": return "heart.text.square"
+        case "album": return "square.stack"
+        case "artist": return "music.mic"
+        case "show": return "mic"
+        case "audiobook": return "book.closed"
+        case "playlist": return "music.note.list"
+        case "track": return "music.note"
+        default: break
+        }
+    }
+    if let uri {
+        if uri.contains(":collection") { return "heart.text.square" }
+        if uri.hasPrefix("spotify:album:") { return "square.stack" }
+        if uri.hasPrefix("spotify:artist:") { return "music.mic" }
+        if uri.hasPrefix("spotify:show:") { return "mic" }
+        if uri.hasPrefix("spotify:station:") || uri.hasPrefix("spotify:radio:") { return "dot.radiowaves.left.and.right" }
+        if uri.hasPrefix("spotify:audiobook:") { return "book.closed" }
+    }
     return "music.note.list"
 }
 
-// One row about 48 points high: the page's name, then a button a repeat mode and the heart. Each button sets one
-// state rather than stepping to the next, so a tap does what it shows however late the card is. One not lit is a
-// Toggle, which the system lights the moment it is tapped; one lit is a button, which the system leaves lit.
+// One row about 48 points high: the page's name (or a non-linkable status label when there is no page),
+// then a button a repeat mode and the heart. Each button sets one state rather than stepping to the next,
+// so a tap does what it shows however late the card is. One not lit is a Toggle, which the system lights
+// the moment it is tapped; one lit is a button, which the system leaves lit.
 private struct StripView: View {
     let state: State
 
     var body: some View {
         HStack(spacing: 4) {
-            if let url = contextURL(state), let name = state.contextName, let uri = state.contextURI {
-                Link(destination: url) {
+            if let name = state.contextName, !name.isEmpty {
+                let symbol = contextSymbol(uri: state.contextURI, kind: state.contextKind)
+                if let url = contextURL(state) {
+                    Link(destination: url) {
+                        HStack(spacing: 6) {
+                            Image(systemName: symbol)
+                                .font(.subheadline.weight(.semibold))
+                            StripName(name: name)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.white.opacity(0.5))
+                        }
+                        .padding(.leading, 8)
+                        .padding(.trailing, 4)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 36)
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Open \(name)")
+                    .invalidatableContent()
+                } else {
                     HStack(spacing: 6) {
-                        Image(systemName: contextSymbol(uri))
+                        Image(systemName: symbol)
                             .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.75))
                         StripName(name: name)
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.white.opacity(0.5))
+                            .foregroundStyle(.white.opacity(0.78))
                     }
                     .padding(.leading, 8)
                     .padding(.trailing, 4)
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .frame(height: 36)
-                    .contentShape(Rectangle())
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(name)
+                    .invalidatableContent()
                 }
-                .accessibilityLabel("Open \(name)")
-                .invalidatableContent()
             } else {
                 Spacer(minLength: 0)
             }
-            ForEach(0..<3, id: \.self) { mode in
-                StripRepeat(mode: mode, current: state.repeatMode, locked: state.locked ?? 0)
+            if repeatLocked(current: state.repeatMode, locked: state.locked ?? 0) {
+                StripQueue(queued: state.queued == true)
+            } else {
+                ForEach(0..<3, id: \.self) { mode in
+                    StripRepeat(mode: mode, current: state.repeatMode, locked: state.locked ?? 0)
+                }
             }
             Rectangle()
                 .fill(.white.opacity(0.18))
@@ -659,6 +731,21 @@ private struct StripStyle: ToggleStyle {
     }
 }
 
+// The bits a move from `current` to `mode` toggles, as SGRepeatModesToggled reads them:
+// 2 the playlist or album, 4 the track.
+private func repeatModeRefused(mode: Int, current: Int, locked: Int) -> Bool {
+    var toggled = 0
+    if (mode >= 1) != (current >= 1) { toggled |= 2 }
+    if (mode == 2) != (current == 2) { toggled |= 4 }
+    return toggled & locked != 0
+}
+
+// True when every other repeat mode is refused by Spotify (e.g., autoplay recommendations, radio):
+// the strip hides all three repeat buttons and puts Add to Queue in their place.
+private func repeatLocked(current: Int, locked: Int) -> Bool {
+    (0..<3).allSatisfy { $0 == current || repeatModeRefused(mode: $0, current: current, locked: locked) }
+}
+
 private struct StripRepeat: View {
     let mode: Int
     let current: Int
@@ -669,13 +756,8 @@ private struct StripRepeat: View {
     private var label: String { ["Repeat Off", "Repeat All", "Repeat One"][mode] }
     private var symbol: String { mode == 2 ? "repeat.1" : "repeat" }
     private var intent: SGLiveActivityActionIntent { SGLiveActivityActionIntent("repeat:\(mode)") }
-    // The bits a move from `current` to this mode toggles, as SGRepeatModesToggled reads them: 2 the playlist or
-    // album, 4 the track.
     private var refused: Bool {
-        var toggled = 0
-        if (mode >= 1) != (current >= 1) { toggled |= 2 }
-        if (mode == 2) != (current == 2) { toggled |= 4 }
-        return toggled & locked != 0
+        repeatModeRefused(mode: mode, current: current, locked: locked)
     }
 
     var body: some View {
@@ -701,6 +783,26 @@ private struct StripRepeat: View {
         }
         .accessibilityLabel(label)
         .accessibilityValue(mode == current ? "Selected" : "Not selected")
+    }
+}
+
+// Replaces the repeat buttons when repeat cannot be changed: queues the playing track and lights up
+// immediately using the card's accent color (via StripIcon / StripStyle), resetting after ~3 s.
+private struct StripQueue: View {
+    let queued: Bool
+
+    var body: some View {
+        if queued {
+            Button(intent: SGLiveActivityActionIntent("queue")) {
+                StripIcon(symbol: "text.badge.checkmark", lit: true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Added to Queue")
+        } else {
+            Toggle(isOn: false, intent: SGLiveActivityActionIntent("queue")) { Text("Add to Queue") }
+                .toggleStyle(StripStyle(symbol: "text.badge.plus", onSymbol: "text.badge.checkmark"))
+                .accessibilityLabel("Add to Queue")
+        }
     }
 }
 
@@ -740,6 +842,8 @@ private struct Summary: View {
                     Text("Music stops at the end of this track")
                 } else if state.timerEndOfAlbum == true {
                     Text("Music stops at the end of this album")
+                } else if state.timerEndOfChapter == true {
+                    Text("Music stops at the end of this chapter")
                 } else {
                     Text("No sleep timer")
                 }
@@ -950,7 +1054,7 @@ private struct TimerPage: View {
 
     var body: some View {
         Group {
-            if (state.timerEnd.map { $0 > Date() } ?? false) || state.timerEndOfTrack || state.timerEndOfAlbum == true {
+            if (state.timerEnd.map { $0 > Date() } ?? false) || state.timerEndOfTrack || state.timerEndOfAlbum == true || state.timerEndOfChapter == true {
                 HStack(alignment: .center, spacing: 12) {
                     VStack(alignment: .leading, spacing: 0) {
                         Text("Music stops")
@@ -961,7 +1065,7 @@ private struct TimerPage: View {
                                 .font(.system(size: 34, weight: .bold).monospacedDigit())
                                 .foregroundStyle(accent)
                         } else {
-                            Text(state.timerEndOfAlbum == true ? "End of album" : "End of track")
+                            Text(state.timerEndOfChapter == true ? "End of chapter" : (state.timerEndOfAlbum == true ? "End of album" : "End of track"))
                                 .font(.title2.weight(.bold))
                                 .foregroundStyle(accent)
                         }
@@ -981,7 +1085,11 @@ private struct TimerPage: View {
                     ChipButton(action: "timer:30", symbol: "moon", label: "30m", spoken: "30 minutes")
                     ChipButton(action: "timer:60", symbol: "moon", label: "1h", spoken: "1 hour")
                     ChipButton(action: "timer:track", symbol: "music.note", label: "Track", spoken: "End of track")
-                    ChipButton(action: "timer:album", symbol: "square.stack", label: "Album", spoken: "End of album")
+                    if state.timerEndOfChapter != nil {
+                        ChipButton(action: "timer:chapter", symbol: "list.bullet", label: "Chapter", spoken: "End of chapter")
+                    } else {
+                        ChipButton(action: "timer:album", symbol: "square.stack", label: "Album", spoken: "End of album")
+                    }
                 }
             }
         }

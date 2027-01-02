@@ -8,17 +8,14 @@
 #import "SGHangSampler.h"
 #import "SGProcessLog.h"
 
-static const double kStall = 2, kResample = 2, kAsleep = 1, kLeavingEvery = 60;
+static const double kStall = 2, kResample = 2, kAsleep = 1;
 static const useconds_t kTick = 250000;
 enum { kMaxStacks = 8, kLogLines = 20000 };
 static NSString *sg_dir;
 static atomic_uint_fast64_t sg_ping;       // mach time of the ping main has not answered yet, 0 when none
 static atomic_uint_fast64_t sg_answeredAt; // mach time main answered the last ping
 static atomic_bool sg_watching;            // Spotify on screen: pings only then, never for hours of background audio
-static atomic_bool sg_freezeLogPending;    // coalesces freeze log reads without dropping them for leaving logs
-static atomic_bool sg_leavingPending;      // coalesces leaving log reads on sg_logQueue
-static atomic_uint_fast64_t sg_leavingTask;
-static uint64_t sg_lastLeaving;            // main thread only
+static atomic_bool sg_freezeLogPending;    // coalesces freeze log reads on sg_logQueue
 
 static dispatch_queue_t sg_logQueue;
 static os_unfair_lock sg_reportLock = OS_UNFAIR_LOCK_INIT;
@@ -82,7 +79,7 @@ static void publishFreezeSnapshot(uint64_t stallID, NSDate *since, NSString *sta
 
 // Read OSLogStore off the watch thread so a slow (20 s+) store scan never blinds the 250 ms ping loop or
 // inflates the reported recovery duration, and never overwrites a recovered stall with "still stuck".
-// Queued on serial sg_logQueue with its own pending flag so an in-flight saveLeavingLog never drops a freeze log.
+// Queued on serial sg_logQueue with its own pending flag so concurrent stall samples coalesce cleanly.
 static void fetchFreezeLogAsync(uint64_t stallID) {
     if (!sg_logQueue || atomic_exchange(&sg_freezeLogPending, true)) return;
     dispatch_async(sg_logQueue, ^{
@@ -201,33 +198,8 @@ static void *watch(void *unused) {
     return NULL;
 }
 
-// The app switcher, Control Center, a call: once a minute at most, as each read takes a second or two.
-static void saveLeavingLog(void) {
-    uint64_t now = mach_absolute_time();
-    if (sg_lastLeaving && seconds(now - sg_lastLeaving) < kLeavingEvery) return;
-    if (!sg_logQueue || atomic_exchange(&sg_leavingPending, true)) return;
-    sg_lastLeaving = now;
-    UIApplication *app = UIApplication.sharedApplication;
-    dispatch_block_t end = ^{
-        UIBackgroundTaskIdentifier tid = (UIBackgroundTaskIdentifier)atomic_exchange(&sg_leavingTask, (uint64_t)UIBackgroundTaskInvalid);
-        if (tid != UIBackgroundTaskInvalid) [app endBackgroundTask:tid];
-    };
-    UIBackgroundTaskIdentifier started = [app beginBackgroundTaskWithName:@"Vitrine leaving log" expirationHandler:end];
-    atomic_store(&sg_leavingTask, (uint64_t)started);
-    dispatch_async(sg_logQueue, ^{
-        @autoreleasepool {
-            // [diag:perf] What each read costs: it runs at every leave, at most once a minute (mark 6, 2026-12-12).
-            uint64_t began = mach_absolute_time();
-            NSUInteger total = 0;
-            NSString *log = SGProcessLog(60, kLogLines, &total);
-            SGLog(@"[diag:perf] leaving log: %lu entries read in %.2f s", (unsigned long)total, seconds(mach_absolute_time() - began));
-            NSString *text = [NSString stringWithFormat:@"%@Spotify left the screen at %@\n\n%@\n", header(), stamp(NSDate.date), log];
-            [text writeToFile:path(@"current-leaving.txt") atomically:YES encoding:NSUTF8StringEncoding error:nil];
-        }
-        atomic_store(&sg_leavingPending, false);
-        dispatch_async(dispatch_get_main_queue(), end);
-    });
-}
+// Leaving-log background OSLogStore scan disabled (C9): each scan took 7-15 s on resign and competed with
+// audio/UI. Actual main-thread freeze snapshots (fetchFreezeLogAsync) still run on stalls >= 2 s.
 
 NSString *SGPreviousLaunchReport(void) {
     NSString *freeze = contents(@"previous-freeze.txt"), *leaving = contents(@"previous-leaving.txt");
@@ -247,7 +219,6 @@ __attribute__((constructor)) static void SGFreezeReportInit(void) {
     if (!caches) return;
     sg_dir = [caches stringByAppendingPathComponent:@"Vitrine/Launch"];
     sg_logQueue = dispatch_queue_create("spotifyglass.freeze.log", DISPATCH_QUEUE_SERIAL);
-    atomic_store(&sg_leavingTask, (uint64_t)UIBackgroundTaskInvalid);
     NSFileManager *files = NSFileManager.defaultManager;
     [files createDirectoryAtPath:sg_dir withIntermediateDirectories:YES attributes:nil error:nil];
     // Only what the last launch wrote replaces the previous file: a launch that wrote nothing (opened and closed at
@@ -275,7 +246,4 @@ __attribute__((constructor)) static void SGFreezeReportInit(void) {
     [center addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
         atomic_store(&sg_watching, false);
     }];
-    // Resign, not background: going to the app switcher only resigns, and a stuck Spotify is closed from there.
-    [center addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:nil
-                    usingBlock:^(NSNotification *note) { saveLeavingLog(); }];
 }

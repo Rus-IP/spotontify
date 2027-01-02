@@ -115,3 +115,5 @@ UIViewController *SGLiveActivitySettingsPage(void);
 // Whether this install lets Spotify start a Live Activity: NSSupportsLiveActivities, which only Vitrine's IPA
 // build writes into Info.plist. Without it iOS turns every one down.
 BOOL SGLiveActivityAllowedByInstall(void);
+// Whether Live Activities are switched off for Spotify in iOS Settings.
+BOOL SGLiveActivityOffInSettings(void);

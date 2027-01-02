@@ -37,7 +37,9 @@ SGRMorphWindow SGRMorphOpenBarWindow(void) {
 }
 
 SGRMorphWindow SGRMorphOpenBackdropWindow(void) {
-    return (SGRMorphWindow){ 0.55, 0.90 };
+    // Starts before barContent finishes fading (0.22) and finishes before playerContent starts (0.48),
+    // preventing any transparent glass flash over bright content during expansion.
+    return (SGRMorphWindow){ 0.08, 0.46 };
 }
 
 SGRMorphWindow SGRMorphOpenPlayerWindow(void) {

@@ -168,6 +168,15 @@ typedef NSString *UIContentSizeCategory;
 @property (nonatomic, readonly, strong) UIView *contentView;
 @end
 
+@interface UIControl : UIView
+@end
+
+@interface UIStackView : UIView
+@end
+
+@interface UIAction : NSObject
+@end
+
 @interface UIScrollView : UIView
 @end
 
@@ -234,6 +243,9 @@ typedef NSString *UIContentSizeCategory;
 - (void)finishInteractiveTransition;
 - (void)cancelInteractiveTransition;
 @end
+
+static inline BOOL UIAccessibilityIsVoiceOverRunning(void) { return NO; }
+static inline BOOL UIAccessibilityIsSwitchControlRunning(void) { return NO; }
 
 NS_ASSUME_NONNULL_END
 

@@ -1,30 +1,42 @@
 // Spotify's responses on their way in, through the URLSession delegates it reads them by:
 // SPTDataLoaderService and HttpClientURLSession for the app's own requests, and
 // SPTCoreURLSessionDataDelegate for the C++ core's, which fetch the ad config (ads/v2/config and
-// ad-logic/state/config, device 2026-10-10). A request for an ad is answered
-// empty. With Spoof Premium on, the bootstrap and customize bodies are rewritten by Premium.m
+// ad-logic/state/config, device 2026-10-10, and ad-logic/v3/config). A request for an ad is answered
+// empty, and v3/config with a config that has no ad slots (adReply). With Spoof Premium on, the bootstrap and customize bodies are rewritten by Premium.m
 // before the client sees them, the endpoints the server would use to log the account out are
-// answered as if they succeeded, and past the first thirty seconds the re-fetches that could bring
+// answered as if they succeeded, and past the first thirty seconds of a login the re-fetches that could bring
 // the real state back are canceled before they leave. Feeds go through Feeds.m. Everything here is
 // EeveeSpotify's, less its Ably hooks, which it does not turn on for 9.1 either.
 // With Hide upsells on, an in-app message that links to the purchase page is answered empty; that rule is the mod's.
 #import "Core/SGSpotifyBuild.h"
 #import "Core/SGCore.h"
+#import "Core/SGUIMode.h"
 #import "AdBlock.h"
+#import <dlfcn.h>
+#import <mach-o/dyld.h>
+#import <stdatomic.h>
 
 void SGActivateProductStateForce(void);
 
 static BOOL ads, premium, upsells;
-static NSDate *started;
+// Pixie's rewrite of the 9.2+ account attributes. Pixie rewrites bootstrap and customize itself, but the
+// nebula attributes reach Spotify only through these hooks, so they run for it with every switch off.
+static NSData *(*pixieAttributes)(NSData *);
+// Pixie's build patched Spotify for Offline Backup, so the core property that turns it on is safe to force.
+static BOOL offlineBackup;
+// When Spotify opened the session the thirty seconds below belong to. INFINITY while nobody is signed in, from launch or
+// from a logout on, which leaves those seconds open however long the login takes: its page needs the requests they let by.
+static _Atomic(CFAbsoluteTime) started;
 static NSObject *cacheLock;
 static NSData *cachedCustomize;         // the last rewritten customize body, for a 304 and re-fetches
 static NSData *cachedNebulaAttributes;  // the last rewritten nebula body, replayed for 304s on 9.2+
+static NSData *cachedRemoteConfiguration;  // the last rewritten remote configuration, replayed the same way
 static char kBufferKey, kServedKey, kPassKey, kCoreAdKey, kKindKey;
 
 typedef NS_ENUM(NSInteger, SGNet) { SGNetPass, SGNetBlock, SGNetPatch };
 
 static NSTimeInterval elapsed(void) {
-    return -started.timeIntervalSinceNow;
+    return CFAbsoluteTimeGetCurrent() - started;
 }
 
 static BOOL has(NSString *text, NSString *needle) {
@@ -35,9 +47,9 @@ static BOOL isBootstrap(NSString *path) { return has(path, @"v1/bootstrap"); }
 static BOOL isCustomize(NSString *path) { return has(path, @"v1/customize"); }
 // 9.2+: account attributes that drive the C++ product-state core. Normally answered
 // 304; we strip the validators so the server always responds with a full body.
-static BOOL isNebulaAttributes(NSString *path) { return SGSpotifyUses922Architecture() && has(path, @"nebula/v1/configuration/attributes"); }
+static BOOL isNebulaAttributes(NSString *path) { return SGSpotifyUses92Architecture() && has(path, @"nebula/v1/configuration/attributes"); }
 // 9.2+: remote-config that bootstrap/customize rewrites no longer reach on 9.2.
-static BOOL isRemoteConfiguration(NSString *path) { return SGSpotifyUses922Architecture() && has(path, @"remote-config-resolver/v3/configuration"); }
+static BOOL isRemoteConfiguration(NSString *path) { return SGSpotifyUses92Architecture() && has(path, @"remote-config-resolver/v3/configuration"); }
 
 // The feeds Home, Search and the page under the player are built from. casita/v1/feeds is the flat
 // list of tab chips, not sections.
@@ -99,8 +111,8 @@ static BOOL isAd(NSURL *url, NSString *path) {
         || [host isEqualToString:@"aet.spotify.com"];
 }
 
-// The first thirty seconds are a fresh login's: signup/public and customize are part of it, and
-// answering them broke first launch.
+// The login page and a fresh login need these: without pses/screenconfig the page says that the phone is offline, and
+// answering signup/public and customize broke first launch.
 static BOOL isRefetch(NSString *path) {
     return has(path, @"signup/public") || has(path, @"select-ondemand-set") || has(path, @"trials-facade/start-trial")
         || has(path, @"premium-marketing/upselloffer") || (has(path, @"pendragon") && has(path, @"fetchmessagelist"))
@@ -116,7 +128,8 @@ static unsigned kindOf(NSURL *url) {
          | (premium && isRefetch(path) ? kRefetch : 0)
          | ((premium && (isBootstrap(path) || isCustomize(path)
               || isNebulaAttributes(path) || isRemoteConfiguration(path)))
-             || (ads && isFeed(path)) || (upsells && isMessage(path)) ? kPatched : 0);
+             || (pixieAttributes && isNebulaAttributes(path)) || (offlineBackup && isRemoteConfiguration(path))
+             || (ads && isFeed(path)) || SGHomeHidesFeedSections(url) || (upsells && isMessage(path)) ? kPatched : 0);
 }
 
 // The thirty seconds are read at each call, as the task's data and its end arrive.
@@ -140,9 +153,25 @@ static NSData *cached(void) {
 static NSData *cachedNebula(void) {
     @synchronized (cacheLock) { return cachedNebulaAttributes; }
 }
+static NSData *cachedRemote(void) {
+    @synchronized (cacheLock) { return cachedRemoteConfiguration; }
+}
+// The rewritten body a 304 for this path is answered with.
+static NSData *replayBody(NSString *path) {
+    return isNebulaAttributes(path) ? cachedNebula() : isRemoteConfiguration(path) ? cachedRemote() : cached();
+}
 
 static NSData *json(NSString *text) {
     return [text dataUsingEncoding:NSUTF8StringEncoding];
+}
+
+// An ad request's answer. The core takes an empty ad config for a broken one and asks again and again, with growing
+// pauses, waking the radio each time (read in 9.1.90's and 9.2.10's binaries). The one here passes its check: a
+// UnifiedConfigResponse with one request_triggers (field 1), a name Spotify has no trigger for, and no active_slots.
+static NSData *adReply(NSString *path) {
+    if (![path hasSuffix:@"/ad-logic/v3/config"]) return [NSData data];
+    static const uint8_t config[] = {0x0A, 4, 'n', 'o', 'n', 'e'};
+    return [NSData dataWithBytes:config length:sizeof config];
 }
 
 // The body a blocked request is answered with: what its reader parses for, so that nothing is
@@ -153,12 +182,12 @@ static NSData *blockedReply(NSString *path) {
     if (has(path, @"premium-marketing") || has(path, @"pses/screenconfig")) return json(@"{}");
     if (isLogout(path) || has(path, @"apresolve")) return json(@"{\"status\":\"OK\"}");
     if (isCustomize(path) && cached()) return cached();
-    return [NSData data];
+    return adReply(path);
 }
 
 static NSData *patched(NSURL *url, NSData *body) {
     NSString *path = url.path.lowercaseString ?: @"";
-    if (isFeed(path)) return SGStripFeed(body);
+    if (isFeed(path)) return SGStripFeed(url, body, ads);
     if (isMessage(path)) {
         if (!sellsPremium(body)) return body;
         SGAdBlockCountOne(@"Requests");
@@ -174,11 +203,13 @@ static NSData *patched(NSURL *url, NSData *body) {
     } else if (isNebulaAttributes(path)) {
         // AccountAttributesResponse: field 1 = repeated { 1=key, 2=AccountAttribute }.
         // SGPatchNebulaAttributes rewrites it in-place using the same attribute table as Premium.m.
-        result = SGPatchNebulaAttributes(body);
+        NSData *attributes = pixieAttributes ? pixieAttributes(body) ?: body : body;
+        result = premium ? SGPatchNebulaAttributes(attributes) : attributes;
     } else if (isRemoteConfiguration(path)) {
         // ResolveResponse: field 1 = ResolveConfiguration { field 3 = repeated AssignedValue }.
         // SGPatchRemoteConfiguration applies the same rule set as patchConfiguration().
-        result = SGPatchRemoteConfiguration(body);
+        result = premium ? SGPatchRemoteConfiguration(body) : body;
+        if (result && offlineBackup) result = SGForceRemoteBool(result, @"core-offline", @"offline_playable_cache");
     }
     if (!result) {
         SGLog(@"could not rewrite %@, passed through", path);
@@ -189,6 +220,9 @@ static NSData *patched(NSURL *url, NSData *body) {
     }
     if (isNebulaAttributes(path)) {
         @synchronized (cacheLock) { cachedNebulaAttributes = result; }
+    }
+    if (isRemoteConfiguration(path)) {
+        @synchronized (cacheLock) { cachedRemoteConfiguration = result; }
     }
     SGAdBlockCountOne(@"Config rewrites");
     SGLog(@"rewrote %@, %lu -> %lu bytes", path, (unsigned long)body.length, (unsigned long)result.length);
@@ -210,17 +244,17 @@ static void deliver(id<NSURLSessionDataDelegate> delegate, NSURLSession *session
 // unconditional() below), so the server always sends a full 200. The 304 guard here is a safety
 // net for the edge case where a validator somehow slips through.
 static NSHTTPURLResponse *replayFor(NSURLSessionTask *task, NSURLResponse *response) {
-    if (!premium || ![response isKindOfClass:NSHTTPURLResponse.class] || ((NSHTTPURLResponse *)response).statusCode != 304) return nil;
+    if (!(premium || pixieAttributes) || ![response isKindOfClass:NSHTTPURLResponse.class] || ((NSHTTPURLResponse *)response).statusCode != 304) return nil;
     NSURL *url = task.currentRequest.URL;
     NSString *path = url.path.lowercaseString ?: @"";
-    if (isCustomize(path) && cached()) {
+    if (premium && isCustomize(path) && cached()) {
         objc_setAssociatedObject(task, &kServedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return [[NSHTTPURLResponse alloc] initWithURL:url statusCode:200 HTTPVersion:@"HTTP/2.0" headerFields:@{}];
     }
     // Nebula 304: replay the cached patched attributes body. If we have no cached
     // copy yet (first ever launch) let the 304 through — the core will use its own
     // disk cache, which is better than handing it an empty attributes body.
-    if (isNebulaAttributes(path) && cachedNebula()) {
+    if ((isNebulaAttributes(path) && cachedNebula()) || (isRemoteConfiguration(path) && cachedRemote())) {
         objc_setAssociatedObject(task, &kServedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return [[NSHTTPURLResponse alloc] initWithURL:url statusCode:200 HTTPVersion:@"HTTP/2.0" headerFields:@{}];
     }
@@ -247,7 +281,6 @@ static BOOL holds(NSURLSessionTask *task, NSData *data) {
 
 static void complete(id<NSURLSessionDataDelegate> delegate, NSURLSession *session, NSURLSessionTask *task, NSError *error, void (^finish)(NSError *)) {
     NSURL *url = task.currentRequest.URL;
-    NSString *path = url.path.lowercaseString ?: @"";
     NSMutableData *buffer = objc_getAssociatedObject(task, &kBufferKey);
     objc_setAssociatedObject(task, &kBufferKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (objc_getAssociatedObject(task, &kServedKey)) {
@@ -255,10 +288,13 @@ static void complete(id<NSURLSessionDataDelegate> delegate, NSURLSession *sessio
         return;
     }
     SGAdBlockSawOne(@"Requests");
-    switch (classify(task)) {
+    SGNet kind = classify(task);
+    // Only the two that touch the request read its path.
+    NSString *path = kind == SGNetBlock || kind == SGNetPatch ? (url.path.lowercaseString ?: @"") : nil;
+    switch (kind) {
         case SGNetBlock:
             SGAdBlockCountOne(@"Requests");
-            SGLog(@"answered %@ empty", path);
+            SGLog(@"answered %@ without the server's body", path);
             deliver(delegate, session, task, blockedReply(path));
             finish(nil);
             return;
@@ -305,7 +341,7 @@ static void complete(id<NSURLSessionDataDelegate> delegate, NSURLSession *sessio
     %orig(session, task, replay ?: response, handler);
     if (replay) {
         NSString *path = task.currentRequest.URL.path.lowercaseString ?: @"";
-        deliver((id)self, session, task, isNebulaAttributes(path) ? cachedNebula() : cached());
+        deliver((id)self, session, task, replayBody(path));
     }
 }
 - (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
@@ -324,7 +360,7 @@ static void complete(id<NSURLSessionDataDelegate> delegate, NSURLSession *sessio
     %orig(session, task, replay ?: response, handler);
     if (replay) {
         NSString *path = task.currentRequest.URL.path.lowercaseString ?: @"";
-        deliver((id)self, session, task, isNebulaAttributes(path) ? cachedNebula() : cached());
+        deliver((id)self, session, task, replayBody(path));
     }
 }
 - (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
@@ -337,7 +373,7 @@ static void complete(id<NSURLSessionDataDelegate> delegate, NSURLSession *sessio
 %end
 
 // The C++ core's requests: most of Spotify's traffic, the access point lookup among it. Only its ad
-// requests are touched. Each gets an empty 200 of the mod's own in place of the server's headers and
+// requests are touched. Each gets a 200 of the mod's own (adReply) in place of the server's headers and
 // body. Spoof Premium's rules stay off this path, and a failed request keeps its error.
 %group CoreAdDelegate
 %hook SPTCoreURLSessionDataDelegate
@@ -356,8 +392,9 @@ static void complete(id<NSURLSessionDataDelegate> delegate, NSURLSession *sessio
     if (!error && objc_getAssociatedObject(task, &kCoreAdKey)) {
         SGAdBlockSawOne(@"Requests");
         SGAdBlockCountOne(@"Requests");
-        SGLog(@"answered the core's %@ empty", task.currentRequest.URL.path);
-        deliver((id)self, session, task, [NSData data]);
+        NSString *path = task.currentRequest.URL.path.lowercaseString ?: @"";
+        SGLog(@"answered the core's %@ without ads", path);
+        deliver((id)self, session, task, adReply(path));
     }
     %orig;
 }
@@ -372,11 +409,10 @@ static void complete(id<NSURLSessionDataDelegate> delegate, NSURLSession *sessio
 %group Premium
 %hook NSURLSessionTask
 - (void)resume {
-    NSURL *url = self.currentRequest.URL ?: self.originalRequest.URL;
+    // The host and path are lowercased only for the requests the tests below can cancel.
+    NSURL *url = elapsed() > 30 ? (self.currentRequest.URL ?: self.originalRequest.URL) : nil;
     NSString *host = url.host.lowercaseString ?: @"";
-    BOOL spotify = has(host, @"spotify") || has(host, @"spclient");
-    // The path is lowercased only for the requests the tests below can cancel.
-    NSString *path = spotify && elapsed() > 30 ? url.path.lowercaseString ?: @"" : nil;
+    NSString *path = has(host, @"spotify") || has(host, @"spclient") ? (url.path.lowercaseString ?: @"") : nil;
     if (path && (has(path, @"deletetoken") || has(path, @"signup/public") || has(path, @"pses/screenconfig")
                  || isCustomize(path) || has(host, @"apresolve"))) {
         SGAdBlockSawOne(@"Requests");
@@ -395,19 +431,44 @@ static void complete(id<NSURLSessionDataDelegate> delegate, NSURLSession *sessio
 // rewrite, and the account stays free until the server changes the config (device 2026-09-21). So the two
 // go out without the question, and the server always answers in full.
 static NSURLRequest *unconditional(NSURLRequest *request) {
-    NSString *host = request.URL.host.lowercaseString ?: @"", *path = request.URL.path.lowercaseString ?: @"";
-    if (!(has(host, @"spotify") || has(host, @"spclient"))) return nil;
-    BOOL needsUnconditional = isBootstrap(path) || isCustomize(path)
-        || isNebulaAttributes(path) || isRemoteConfiguration(path);
-    if (!needsUnconditional) return nil;
     if (![request valueForHTTPHeaderField:@"If-None-Match"] && ![request valueForHTTPHeaderField:@"If-Modified-Since"]) return nil;
+    NSString *host = request.URL.host.lowercaseString ?: @"";
+    if (!(has(host, @"spotify") || has(host, @"spclient"))) return nil;
+    NSString *path = request.URL.path.lowercaseString ?: @"";
+    BOOL needsUnconditional = isNebulaAttributes(path)
+        || ((premium || offlineBackup) && isRemoteConfiguration(path))
+        || (premium && (isBootstrap(path) || isCustomize(path)));
+    if (!needsUnconditional) return nil;
     NSMutableURLRequest *plain = [request mutableCopy];
     [plain setValue:nil forHTTPHeaderField:@"If-None-Match"];
     [plain setValue:nil forHTTPHeaderField:@"If-Modified-Since"];
     plain.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
-    SGLog(@"premium: %@ sent without its validators", path);
+    SGLog(@"%@ sent without its validators", path);
     return plain;
 }
+
+// The kept replies are one account's, and the thirty seconds one login's. Every end of a session comes through the first
+// call, a logout by the user or by the server (read in 9.1.90's binary); no launch that finds its account signed in does.
+// Every start of one comes through the second, at such a launch as after a login, and not while the login page waits
+// (such a launch seen on 9.1.90 and 9.2.10, the login page on 9.2.10).
+%group Account
+%hook SPTAuthSessionImplementation
+- (void)callSessionDidLogoutOnDelegateWithReason:(NSInteger)reason {
+    started = INFINITY;
+    @synchronized (cacheLock) { cachedCustomize = cachedNebulaAttributes = cachedRemoteConfiguration = nil; }
+    SGLog(@"signed out: the kept account replies are dropped");
+    %orig;
+}
+// The replies kept since the logout are already the new account's.
+- (void)setDelegate:(id)delegate on:(id)scheduler {
+    CFAbsoluteTime nobody = INFINITY;
+    if (atomic_compare_exchange_strong(&started, &nobody, CFAbsoluteTimeGetCurrent())) {
+        SGLog(@"signed in: Spotify's account requests are held back in thirty seconds");
+    }
+    %orig;
+}
+%end
+%end
 
 %group PremiumRequests
 %hook NSURLSession
@@ -427,6 +488,20 @@ static NSURLRequest *unconditional(NSURLRequest *request) {
 %end
 %end
 
+// The core keeps the tracking requests of ads that did not get through, one file for each account, and sends them again
+// at every launch and through it. On a network that blocks the trackers none ever does, and the radio wakes for each.
+// Nothing has read the files yet when the %ctor runs.
+static void dropSavedAdTracking(void) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *users = [support stringByAppendingPathComponent:@"Users"];
+    NSUInteger dropped = 0;
+    for (NSString *user in [files contentsOfDirectoryAtPath:users error:NULL]) {
+        dropped += [files removeItemAtPath:[NSString pathWithComponents:@[users, user, @"pending-tracking.pb"]] error:NULL];
+    }
+    if (dropped) SGLog(@"dropped the saved ad tracking requests of %lu accounts", (unsigned long)dropped);
+}
+
 static Class checkedDelegate(NSString *name) {
     Class cls = NSClassFromString(name);
     SEL callbacks[] = {
@@ -441,13 +516,30 @@ static Class checkedDelegate(NSString *name) {
 }
 
 %ctor {
+    SGHomeCheckSavedFeeds();
     ads = SGHidden(SGKeyHideAds);
     premium = SGHidden(SGKeyFakePremium);
     upsells = SGHidden(SGKeyHideUpsells);
-    if (!ads && !premium && !upsells) return;
-    started = NSDate.date;
+    BOOL modern = SGSpotifyUses92Architecture();
+    // dyld maps every image before running initializers, so Pixie's dylib is already in the list.
+    for (uint32_t i = 0; modern && i < _dyld_image_count(); i++) {
+        const char *imagePath = _dyld_get_image_name(i);
+        if (!imagePath || strcmp(strrchr(imagePath, '/') ? strrchr(imagePath, '/') + 1 : imagePath, "SpotifyAudioProbe.dylib")) continue;
+        void *handle = dlopen(imagePath, RTLD_LAZY | RTLD_NOLOAD);
+        if (!handle) break;
+        NSData *(*transform)(NSData *) = dlsym(handle, "SAPRewriteOfflineAccountAttributes");
+        Dl_info info;
+        if (transform && dladdr((void *)transform, &info) && info.dli_fbase == _dyld_get_image_header(i))
+            pixieAttributes = transform;
+        BOOL (*backup)(void) = dlsym(handle, "SAPOfflineBackupPatched");
+        offlineBackup = pixieAttributes && backup && dladdr((void *)backup, &info) && info.dli_fbase == _dyld_get_image_header(i) && backup();
+        dlclose(handle);
+        break;
+    }
+    // Home takes its previews out of the feed whatever these switches say.
+    if (!ads && !premium && !upsells && !SGRedesignedUI() && !SGHomeHidesPreviews() && !pixieAttributes) return;
+    started = INFINITY;
     cacheLock = [NSObject new];
-    BOOL modern = SGSpotifyUses922Architecture();
     Class dataLoader = modern ? checkedDelegate(@"SPTDataLoaderService") : objc_getClass("SPTDataLoaderService");
     if (dataLoader) {
         %init(DataLoader, SPTDataLoaderService = dataLoader);
@@ -457,7 +549,9 @@ static Class checkedDelegate(NSString *name) {
     if (httpClient) {
         %init(HttpClient, _TtC26Connectivity_HttpClientKit20HttpClientURLSession = httpClient);
     }
-    if (ads || !modern) {
+    // Only ad requests are touched on the core's path, so with Hide ads off its hooks would only pass every request on.
+    if (ads) {
+        dropSavedAdTracking();
         Class coreDelegate = modern ? checkedDelegate(@"SPTCoreURLSessionDataDelegate")
                                     : objc_getClass("SPTCoreURLSessionDataDelegate");
         if (coreDelegate) {
@@ -467,8 +561,11 @@ static Class checkedDelegate(NSString *name) {
     if (!modern) SGRequireClasses(@[@"SPTDataLoaderService", httpName, @"SPTCoreURLSessionDataDelegate"]);
     if (premium) {
         %init(Premium);
-        %init(PremiumRequests);
         if (modern) SGActivateProductStateForce();
+    }
+    if (premium || pixieAttributes) {
+        %init(Account);
+        %init(PremiumRequests);
         SEL selector = @selector(dataTaskWithRequest:);
         Class local = objc_getClass("__NSURLSessionLocal");
         Method own = local ? class_getInstanceMethod(local, selector) : NULL;

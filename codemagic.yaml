@@ -1,0 +1,149 @@
+workflows:
+  vitrine-ipa:
+    name: Build Vitrine IPA (macOS M2)
+    max_build_duration: 45
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+      groups:
+        - vitrine_build
+      vars:
+        THEOS: $CM_BUILD_DIR/theos
+        PIXIE: "0"
+        CLOVER: "0"
+        EEVEE_ICONS: "0"
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    cache:
+      cache_paths:
+        - $CM_BUILD_DIR/theos/vendor/swift-support/.theos_build
+        - $HOME/.ccache
+    scripts:
+      - name: Check out Theos
+        script: |
+          set -euo pipefail
+          THEOS_COMMIT=cdc3404953920f96877a4701ed083f64616d7d4c
+          if [ ! -d "$THEOS/.git" ] || [ "$(git -C "$THEOS" rev-parse HEAD 2>/dev/null || true)" != "$THEOS_COMMIT" ]; then
+            # Preserve restored swift-support build cache across clean Theos checkout.
+            CACHE_TMP=""
+            if [ -d "$THEOS/vendor/swift-support/.theos_build" ]; then
+              CACHE_TMP="$(mktemp -d)"
+              mv "$THEOS/vendor/swift-support/.theos_build" "$CACHE_TMP/.theos_build"
+            fi
+            rm -rf "$THEOS"
+            git init "$THEOS"
+            git -C "$THEOS" remote add origin https://github.com/theos/theos.git
+            git -C "$THEOS" fetch --depth 1 origin "$THEOS_COMMIT"
+            git -C "$THEOS" checkout --detach FETCH_HEAD
+            git -C "$THEOS" submodule update --init --recursive --depth 1
+            if [ -n "$CACHE_TMP" ] && [ -d "$CACHE_TMP/.theos_build" ]; then
+              mkdir -p "$THEOS/vendor/swift-support"
+              rm -rf "$THEOS/vendor/swift-support/.theos_build"
+              mv "$CACHE_TMP/.theos_build" "$THEOS/vendor/swift-support/.theos_build"
+              rmdir "$CACHE_TMP" 2>/dev/null || true
+            fi
+          fi
+
+      - name: Install tools
+        script: |
+          set -euo pipefail
+          USER_BIN="$(python3 -m site --user-base 2>/dev/null)/bin"
+          export PATH="$HOME/.local/bin:$USER_BIN:$PATH"
+          scripts/ci/install-tools.sh
+          printf 'PATH="%s"\n' "$HOME/.local/bin:$USER_BIN:$PATH" >> "$CM_ENV"
+
+      - name: Download and validate clean IPA
+        script: |
+          set -euo pipefail
+          if [ -z "${SPOTIFY_IPA_URL:-}" ]; then
+            echo "No input IPA: set SPOTIFY_IPA_URL in the Codemagic vitrine_build environment group."
+            exit 1
+          fi
+          mkdir -p ipa
+          HTTP_CODE="$(
+            python3 -c 'import json, os; print("url = " + json.dumps(os.environ["SPOTIFY_IPA_URL"].strip()))' \
+            | curl -sSL --retry 3 -A "Mozilla/5.0" -o ipa/spotify.ipa -w '%{http_code}' --config - 2>/dev/null
+          )" || { echo "IPA download failed (curl error)"; exit 1; }
+          case "$HTTP_CODE" in
+            200|206) ;;
+            *) echo "IPA download failed with HTTP $HTTP_CODE"; exit 1 ;;
+          esac
+          case "$(file --mime-type -b ipa/spotify.ipa)" in
+            application/zip|application/x-ios-app) ;;
+            text/html|text/plain)
+              echo "The IPA link returned HTML: the Drive file is private or gone. Share it (anyone with the link, viewer) or update SPOTIFY_IPA_URL."
+              exit 1 ;;
+            *)
+              echo "Not an IPA ($(file -b ipa/spotify.ipa | cut -c1-80))"
+              exit 1 ;;
+          esac
+          if unzip -l ipa/spotify.ipa | grep -E 'Frameworks/(spotifyglass|SpotifyGlassAppGroups)\.dylib'; then
+            echo "The input IPA already has Vitrine in it. Use a clean decrypted Spotify IPA."
+            exit 1
+          fi
+
+      - name: Install Rust iOS target (if CLOVER=1)
+        script: |
+          set -euo pipefail
+          if [ "${CLOVER:-0}" = "1" ]; then
+            if ! command -v rustup >/dev/null 2>&1; then
+              echo "rustup is not installed on this image but CLOVER=1 was requested"
+              exit 1
+            fi
+            rustup target add aarch64-apple-ios
+          else
+            echo "CLOVER=0: skipping rustup target add"
+          fi
+
+      - name: Build release IPA
+        script: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$(python3 -m site --user-base 2>/dev/null)/bin:$PATH"
+          export CCACHE_DIR="$HOME/.ccache"
+          export CCACHE_BASEDIR="$CM_BUILD_DIR"
+          export CCACHE_DEPEND=1
+          export CCACHE_SLOPPINESS=modules,include_file_mtime,include_file_ctime,time_macros
+          export CCACHE_MAXSIZE=500M
+          export PERL_HASH_SEED=0
+          export PERL_PERTURB_KEYS=0
+          AUDIO_HEADERS=""
+          if [ -d "$CM_BUILD_DIR/vendor/audio" ]; then
+            AUDIO_HEADERS="$(find "$CM_BUILD_DIR/vendor/audio" -name '*.h' | sort | tr '\n' :)"
+          fi
+          export CCACHE_EXTRAFILES="${AUDIO_HEADERS}$(xcrun -sdk iphoneos --show-sdk-path)/SDKSettings.json"
+          export TARGET_CC="ccache $(xcrun -sdk iphoneos -f clang)"
+          export TARGET_CXX="ccache $(xcrun -sdk iphoneos -f clang++)"
+          export BUNDLE_ID="${VITRINE_BUNDLE_ID:-${BUNDLE_ID:-}}"
+          ccache -z
+          make release
+          ccache -s
+          ccache --evict-older-than 7d
+
+      - name: Check the built IPA
+        script: |
+          set -euo pipefail
+          IPA="$(ls out/*.ipa | head -1)"
+          [ -n "$IPA" ] || { echo "No built IPA found in out/"; exit 1; }
+          DIR="$(mktemp -d)"
+          trap 'rm -rf "$DIR"' EXIT
+          unzip -q "$IPA" -d "$DIR"
+          bad=0
+          if ! otool -L "$DIR"/Payload/*.app/Spotify | grep spotifyglass.dylib >/dev/null; then
+            echo "Spotify does not link spotifyglass.dylib: the tweak was not injected"
+            bad=1
+          fi
+          if ! ls -d "$DIR"/Payload/*.app/PlugIns/SpotifyGlassLiveActivity.appex >/dev/null 2>&1; then
+            echo "SpotifyGlassLiveActivity.appex is missing"
+            bad=1
+          fi
+          while IFS= read -r -d '' f; do
+            file -b "$f" | grep -q Mach-O || continue
+            dup="$(otool -L "$f" | awk 'NR>1 {print $1}' | sort | uniq -d)"
+            if [ -n "$dup" ]; then
+              echo "${f#$DIR/} links twice: $dup"
+              bad=1
+            fi
+          done < <(find "$DIR/Payload" -type f -perm -u+x -print0)
+          exit $bad
+    artifacts:
+      - out/*.ipa

@@ -8,11 +8,33 @@
 #import "Core/SGPrefs.h"
 #endif
 #import "Redesigned/Player/Player.h"
+#import "Redesigned/Theme/PlayerSkin.h"
 #import "Redesigned/NowPlayingBar/NowPlayingBar.h"
 #import "Redesigned/Navbar/Navbar.h"
 #import "Redesigned/Kit/SGRField.h"
 #import "Redesigned/Kit/SGRBridges.h"
 #import "Redesigned/Kit/SGRTokens.h"
+
+static UIVisualEffect *SGRMorphBarGlassEffect(void) {
+#if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    UIView *barPane = SGRNowPlayingBarGlassPane();
+    if ([barPane isKindOfClass:UIVisualEffectView.class] && ((UIVisualEffectView *)barPane).effect) {
+        return [((UIVisualEffectView *)barPane).effect copy];
+    }
+#endif
+    return SGGlassEffect();
+}
+
+static CGFloat SGRMorphCenteredBarOriginX(UIView *sheet, CGFloat cardWidth) {
+    CGFloat width = sheet.bounds.size.width;
+    CGFloat x = (width - cardWidth) * 0.5;
+#if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    if (sheet.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft) {
+        return width - x - cardWidth;
+    }
+#endif
+    return x;
+}
 
 #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
 static UIView *SGRMorphDiagFindById(UIView *root, NSString *ident, NSInteger depth) {
@@ -316,15 +338,40 @@ void SGRMorphForgetRememberedCover(BOOL persisted) {
 }
 #endif
 
+static BOOL SGRMorphLyricsOpen(void) {
+#if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    return SGHidden(SGRKeyLyricsKeepOnMinimize) && SGRPlayerLyricsOpen();
+#else
+    return SGRPlayerLyricsOpen();
+#endif
+}
+
 static CGRect SGRMorphResolvePlayerCoverRect(UIView *overlay,
                                              CGRect containerBounds,
                                              CGFloat safeAreaTop,
                                              CGFloat coverScale,
                                              BOOL forceLayout,
+                                             BOOL lyricsOpen,
                                              SGRMorphCoverSource *source) {
     if (forceLayout) {
         [overlay setNeedsLayout];
         [overlay layoutIfNeeded];
+    }
+
+    if (lyricsOpen) {
+        CGRect thumb = SGRPlayerLyricsThumbFrameIn(overlay);
+        if (!forceLayout && (CGRectIsNull(thumb) || CGRectIsEmpty(thumb))) {
+            [overlay setNeedsLayout];
+            [overlay layoutIfNeeded];
+            thumb = SGRPlayerLyricsThumbFrameIn(overlay);
+        }
+        if (!CGRectIsNull(thumb) && !CGRectIsEmpty(thumb)) {
+            CGRect normalized = CGRectOffset(thumb,
+                                             containerBounds.origin.x - overlay.bounds.origin.x,
+                                             containerBounds.origin.y - overlay.bounds.origin.y);
+            *source = SGRMorphCoverMeasured;
+            return normalized;
+        }
     }
 
     CGRect measured = SGRPlayerCoverFrameIn(overlay);
@@ -410,7 +457,10 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
     UIViewAutoresizing _originalOverlayAutoresizingMask;
     BOOL _glassEnabled;
     BOOL _hasBarArtwork;
+    BOOL _lyricsOpen;
     BOOL _hidRealCover;
+    BOOL _hidRealLyricsThumb;
+    BOOL _morphActive;
     CGRect _coverAtInit; // the end rect as the stage was built, before any retarget
     #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
     __weak SGRArtworkField *_adoptedField;
@@ -440,8 +490,9 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
     CGRect barArtworkRect = SGRNowPlayingArtworkFrameIn(container);
     _hasBarArtwork = (!CGRectIsNull(barArtworkRect) && !CGRectIsEmpty(barArtworkRect));
     if (!_hasBarArtwork) {
-        CGFloat side = fmin(34.0, fmax(16.0, cardRect.size.height - 14.0));
-        barArtworkRect = CGRectMake(cardRect.origin.x + 8.0,
+        CGFloat side = fmin(32.0, fmax(16.0, cardRect.size.height - 16.0));
+        CGFloat leading = (cardRect.size.height <= 50.0) ? 14.0 : 8.0;
+        barArtworkRect = CGRectMake(cardRect.origin.x + leading,
                                     cardRect.origin.y + (cardRect.size.height - side) * 0.5,
                                     side,
                                     side);
@@ -451,6 +502,8 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
     if (!isfinite(coverScale) || coverScale <= 0.0) coverScale = 1.0;
 
     #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    SGRSetPlayerMorphActive(YES);
+    _morphActive = YES;
     NSString *diagBefore = SGRMorphDiagSummary(overlay);
     UIView *closeOverlaySnapshot = (!presenting && overlay.window != nil)
         ? [overlay snapshotViewAfterScreenUpdates:NO]
@@ -471,14 +524,16 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
     }
 
     CGFloat safeTop = container.safeAreaInsets.top;
+    BOOL lyricsOpen = SGRMorphLyricsOpen();
+    _lyricsOpen = lyricsOpen;
     // On open, always force a layout pass while overlay is still in container at containerBounds
     // so warm opens never measure a stale pre-layout cover rect.
     SGRMorphCoverSource coverSource = SGRMorphCoverFallback;
     CGRect playerCoverRect = SGRMorphResolvePlayerCoverRect(overlay, containerBounds, safeTop, coverScale, presenting,
-                                                            &coverSource);
+                                                            lyricsOpen, &coverSource);
     _coverSourceName = SGRMorphCoverSourceName(coverSource);
     _coverAtInit = playerCoverRect;
-    CGRect liveCoverAfterLayout = SGRPlayerCoverFrameIn(overlay);
+    CGRect liveCoverAfterLayout = lyricsOpen ? SGRPlayerLyricsThumbFrameIn(overlay) : SGRPlayerCoverFrameIn(overlay);
     _coldOpen = presenting && (CGRectIsNull(liveCoverAfterLayout) || CGRectIsEmpty(liveCoverAfterLayout));
 
     #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
@@ -491,8 +546,8 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
         [overlay setNeedsLayout];
         [overlay layoutIfNeeded];
     }
-    SGLog(@"[diag:morph] stage init pres=%d snap=%d cold=%d safeT=%.1f scale=%.2f coverSrc=%@ resolvedCover=%@ | before: %@ | after: %@",
-          presenting, _usesOverlaySnapshot, _coldOpen, safeTop, coverScale, _coverSourceName,
+    SGLog(@"[diag:morph] stage init pres=%d snap=%d cold=%d lyrics=%d safeT=%.1f scale=%.2f coverSrc=%@ resolvedCover=%@ | before: %@ | after: %@",
+          presenting, _usesOverlaySnapshot, _coldOpen, lyricsOpen, safeTop, coverScale, _coverSourceName,
           NSStringFromCGRect(playerCoverRect),
           diagBefore, SGRMorphDiagSummary(overlay));
     #endif
@@ -501,19 +556,22 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
     CGRect stripRect = (stripHeight > 0.0) ? SGRMorphResolveStripFrameIn(container, barSource) : CGRectNull;
     BOOL hasJamStrip = (stripHeight > 0.0 && !CGRectIsNull(stripRect) && !CGRectIsEmpty(stripRect));
 
+    CGFloat targetCoverRadius = lyricsOpen ? SGRRadiusCover : (SGRPlayerCoverCornerRadius() * coverScale);
+    BOOL hidesCoverAtTop = lyricsOpen ? !SGRPlayerLyricsThumbShown() : (SGRPlayerMotionShowing() || SGRPlayerSkinShowing());
+
     _endpoints = (SGRMorphEndpoints){
         .containerBounds = containerBounds,
         .cardRect = cardRect,
         .cardRadius = cardRadius,
         .screenRadius = SGRMorphScreenRadius(),
         .barArtworkRect = barArtworkRect,
-        .barArtworkRadius = barArtworkRect.size.width * 0.5,
+        .barArtworkRadius = SGRNowPlayingArtworkCornerRadius(barArtworkRect.size.width),
         .playerCoverRect = playerCoverRect,
-        .playerCoverRadius = SGRRadiusArtwork * coverScale,
+        .playerCoverRadius = targetCoverRadius,
         .safeAreaTop = safeTop,
         .coverScale = coverScale,
         .compact = SGRTabBarMinimized(),
-        .animatedArtwork = SGRPlayerMotionShowing(),
+        .animatedArtwork = hidesCoverAtTop,
         .hasJamStrip = hasJamStrip,
     };
 
@@ -565,7 +623,7 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
 
     // 3a. Live Liquid Glass layer inside sheetView (never animated by alpha).
     _glassEnabled = YES;
-    _glassView = [[UIVisualEffectView alloc] initWithEffect:SGGlassEffect()];
+    _glassView = [[UIVisualEffectView alloc] initWithEffect:SGRMorphBarGlassEffect()];
     _glassView.frame = _sheetView.bounds;
     _glassView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _glassView.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
@@ -731,7 +789,7 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
     #endif
 
     // 3d. Top-pinned mini-player content container cropped strictly to cardRect and horizontally centered.
-    CGFloat barOriginX = (_sheetView.bounds.size.width - cardRect.size.width) * 0.5;
+    CGFloat barOriginX = SGRMorphCenteredBarOriginX(_sheetView, cardRect.size.width);
     _barContentView = [[UIView alloc] initWithFrame:CGRectMake(barOriginX, 0.0, cardRect.size.width, cardRect.size.height)];
     _barContentView.clipsToBounds = YES;
     _barContentView.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
@@ -775,9 +833,18 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
     _coverShadowView.clipsToBounds = NO;
     _coverShadowView.userInteractionEnabled = NO;
     _coverShadowView.layer.shadowColor = UIColor.blackColor.CGColor;
-    _coverShadowView.layer.shadowOpacity = 0.45f;
-    _coverShadowView.layer.shadowRadius = 32.0 * coverScale;
-    _coverShadowView.layer.shadowOffset = CGSizeMake(0.0, 12.0 * coverScale);
+    CGFloat shadowOpacity = 0.0, shadowRadius = 0.0, shadowDrop = 0.0;
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    BOOL coverPaused = SGPlayerState().isPaused && !SGRReduceMotion();
+    #else
+    BOOL coverPaused = (coverScale < 0.99);
+    #endif
+    if (!_lyricsOpen) {
+        SGRPlayerCoverShadowValues(coverPaused, &shadowOpacity, &shadowRadius, &shadowDrop);
+    }
+    _coverShadowView.layer.shadowOpacity = (float)shadowOpacity;
+    _coverShadowView.layer.shadowRadius = shadowRadius;
+    _coverShadowView.layer.shadowOffset = CGSizeMake(0.0, shadowDrop);
     _coverShadowView.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:shadowBounds
                                                                    cornerRadius:_endpoints.playerCoverRadius].CGPath;
 
@@ -793,6 +860,9 @@ static SGRArtworkField *SGRMorphMakeFieldCopy(CGRect containerBounds) {
     } else if (_usesOverlaySnapshot) {
         // Close snapshot already carries the real cover's drop shadow around the patched cutout.
         _coverShadowView.hidden = YES;
+    } else if (_lyricsOpen) {
+        SGRPlayerSetLyricsThumbHidden(YES);
+        _hidRealLyricsThumb = YES;
     } else {
         SGRPlayerSetCoverHidden(YES);
         _hidRealCover = YES;
@@ -870,6 +940,13 @@ static UIImage *SGRMorphRenderButtonGlyph(UIView *button, UIView *glassSubview) 
     return CGPointMake(sheetRect.origin.x + xInSheet, sheetRect.origin.y + yInSheet);
 }
 
+static BOOL SGRMorphViewVisibleInOverlay(UIView *view, UIView *overlay) {
+    for (UIView *v = view; v && v != overlay; v = v.superview) {
+        if (v.hidden || v.alpha < 0.05) return NO;
+    }
+    return view != nil;
+}
+
 - (void)_captureHeaderProxiesFromOverlay:(UIView *)overlay containerBounds:(CGRect)containerBounds {
     if (!overlay) return;
     NSArray<NSArray<NSString *> *> *buttonGroups = @[
@@ -883,13 +960,17 @@ static UIImage *SGRMorphRenderButtonGlyph(UIView *button, UIView *glassSubview) 
             btn = SGRMorphDiagFindById(overlay, ident, 0);
             if (btn) break;
         }
-        if (!btn || btn.hidden || btn.alpha < 0.01) continue;
+        // Upstream #555 fades Spotify's top-left/top-right header buttons (or their single-child
+        // wrapper view) to alpha 0 behind the grabber bar; skip any hidden/transparent button or
+        // ancestor so ghost glass circles never materialize at the top corners during morph.
+        if (!SGRMorphViewVisibleInOverlay(btn, overlay)) continue;
         if (btn.bounds.size.width < 1.0 || btn.bounds.size.height < 1.0) continue;
 
         UIVisualEffectView *glassSub = nil;
         for (UIView *sub in btn.subviews) {
             if ([sub isKindOfClass:UIVisualEffectView.class] &&
                 !sub.hidden &&
+                sub.alpha >= 0.05 &&
                 sub.bounds.size.width > 1.0 &&
                 sub.bounds.size.height > 1.0) {
                 glassSub = (UIVisualEffectView *)sub;
@@ -956,6 +1037,12 @@ static UIImage *SGRMorphRenderButtonGlyph(UIView *button, UIView *glassSubview) 
 #endif
 
 - (void)dealloc {
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    if (_morphActive) {
+        _morphActive = NO;
+        SGRSetPlayerMorphActive(NO);
+    }
+    #endif
     CGColorRelease(_originalOverlayBgColor);
     _originalOverlayBgColor = NULL;
 }
@@ -1058,7 +1145,7 @@ static UIImage *SGRMorphRenderButtonGlyph(UIView *button, UIView *glassSubview) 
 - (void)setGlassEnabled:(BOOL)enabled {
     if (_tornDown || _glassEnabled == enabled) return;
     _glassEnabled = enabled;
-    _glassView.effect = enabled ? SGGlassEffect() : nil;
+    _glassView.effect = enabled ? SGRMorphBarGlassEffect() : nil;
 }
 
 - (void)disableSheetClipping {
@@ -1148,13 +1235,13 @@ static UIImage *SGRMorphRenderButtonGlyph(UIView *button, UIView *glassSubview) 
 
 - (BOOL)isOverlayContentReady {
     if (_tornDown || !_overlayView) return NO;
-    CGRect measured = SGRPlayerCoverFrameIn(_overlayView);
+    CGRect measured = _lyricsOpen ? SGRPlayerLyricsThumbFrameIn(_overlayView) : SGRPlayerCoverFrameIn(_overlayView);
     return !CGRectIsNull(measured) && !CGRectIsEmpty(measured);
 }
 
 - (BOOL)refreshLiveCoverRectIfNeeded {
     if (_tornDown || !_overlayView) return NO;
-    CGRect measured = SGRPlayerCoverFrameIn(_overlayView);
+    CGRect measured = _lyricsOpen ? SGRPlayerLyricsThumbFrameIn(_overlayView) : SGRPlayerCoverFrameIn(_overlayView);
     if (CGRectIsNull(measured) || CGRectIsEmpty(measured)) return NO;
     CGRect containerBounds = _endpoints.containerBounds;
     CGRect normalized = CGRectOffset(measured,
@@ -1163,7 +1250,9 @@ static UIImage *SGRMorphRenderButtonGlyph(UIView *button, UIView *glassSubview) 
     CGRect prev = _endpoints.playerCoverRect;
     if (SGRMorphRectsClose(normalized, prev)) return NO;
     _endpoints.playerCoverRect = normalized;
-    SGRMorphRememberCoverRect(normalized, containerBounds, _endpoints.safeAreaTop, _endpoints.coverScale);
+    if (!_lyricsOpen) {
+        SGRMorphRememberCoverRect(normalized, containerBounds, _endpoints.safeAreaTop, _endpoints.coverScale);
+    }
     CGRect shadowBounds = CGRectMake(0.0, 0.0, fmax(1.0, normalized.size.width), fmax(1.0, normalized.size.height));
     _coverShadowView.bounds = shadowBounds;
     _coverShadowView.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:shadowBounds
@@ -1271,7 +1360,7 @@ static UIImage *SGRMorphRenderButtonGlyph(UIView *button, UIView *glassSubview) 
     if (!CGRectIsNull(cardRect) && !CGRectIsEmpty(cardRect)) {
         _endpoints.cardRect = cardRect;
         _endpoints.cardRadius = cardRadius;
-        CGFloat barOriginX = (_sheetView.bounds.size.width - cardRect.size.width) * 0.5;
+        CGFloat barOriginX = SGRMorphCenteredBarOriginX(_sheetView, cardRect.size.width);
         _barContentView.frame = CGRectMake(barOriginX, 0.0, cardRect.size.width, cardRect.size.height);
         UIView *snap = _barSnapshot;
         if (snap && snap.superview == _barContentView) {
@@ -1290,7 +1379,7 @@ static UIImage *SGRMorphRenderButtonGlyph(UIView *button, UIView *glassSubview) 
     CGRect barArtworkRect = SGRNowPlayingArtworkFrameIn(container);
     if (!CGRectIsNull(barArtworkRect) && !CGRectIsEmpty(barArtworkRect)) {
         _endpoints.barArtworkRect = barArtworkRect;
-        _endpoints.barArtworkRadius = barArtworkRect.size.width * 0.5;
+        _endpoints.barArtworkRadius = SGRNowPlayingArtworkCornerRadius(barArtworkRect.size.width);
         _hasBarArtwork = YES;
     }
 
@@ -1367,14 +1456,25 @@ static UIImage *SGRMorphRenderButtonGlyph(UIView *button, UIView *glassSubview) 
     #endif
     [CATransaction commit];
 
+    #if TARGET_OS_IPHONE && !defined(SGR_MORPH_HOST_TEST)
+    if (_morphActive) {
+        _morphActive = NO;
+        SGRSetPlayerMorphActive(NO);
+    }
+    #endif
+
     if (_hidRealCover) {
         SGRPlayerSetCoverHidden(NO);
         _hidRealCover = NO;
     }
+    if (_hidRealLyricsThumb) {
+        SGRPlayerSetLyricsThumbHidden(NO);
+        _hidRealLyricsThumb = NO;
+    }
 
     // The player is up at full screen: what the cover is now is what the next first open after launch flies to.
     CGRect landedCover = CGRectNull;
-    if (presenting && completed && overlay) {
+    if (presenting && completed && overlay && !_lyricsOpen) {
         CGRect measured = SGRPlayerCoverFrameIn(overlay);
         if (!CGRectIsNull(measured) && !CGRectIsEmpty(measured)) {
             CGRect containerBounds = _endpoints.containerBounds;

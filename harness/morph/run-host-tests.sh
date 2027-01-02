@@ -6,6 +6,14 @@ SRC=$(cd "$DIR/../../tweak/Sources" && pwd)
 OUT=$(mktemp -d "${TMPDIR:-/tmp}/morph-host-tests.XXXXXX")
 trap 'rm -rf "$OUT"' EXIT
 
+if [ -z "${SDKROOT:-}" ]; then
+    if SDK_PATH=$(xcrun --show-sdk-path 2>/dev/null) && [ -d "$SDK_PATH" ]; then
+        export SDKROOT="$SDK_PATH"
+    elif [ -d "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk" ]; then
+        export SDKROOT="/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
+    fi
+fi
+
 echo "Compiling and running test_spec.m..."
 clang -fobjc-arc -Wall -Werror \
     -I"$SRC" \

@@ -21,9 +21,14 @@
 #import "Core/SGCore.h"
 #import "Diagnostics/SGPageLoad.h"
 #import "Navbar.h"
+#import "Shared/Navigation/BarTabs.h"
 #import "Shared/Navigation/Links.h"
+#import "Shared/Navigation/StartPage.h"
+#import "Shared/Navigation/StockTabs.h"
 #import "Shared/Navigation/TabIcons.h"
+#import "Redesigned/Home/Home.h"
 #import "Redesigned/Library/Library.h"
+#import "Redesigned/Search/Search.h"
 #import <objc/message.h>
 
 static const CGFloat kIconSize = 24;
@@ -53,9 +58,11 @@ static UIColor *itemColor(void) { return [UIColor colorWithWhite:0xB3 / 255.0 al
 
 // A page pushed this soon after a tap on a tab of the mod's own is the page the tab opened.
 static const CFTimeInterval kTabPush = 1;
-static __weak UIView *sg_tappedTab, *sg_pageTab;
+static __weak UIView *sg_tappedTab;
+static __weak UIView *sg_pageTab;
 static CFTimeInterval sg_tappedAt;
 static __weak UIViewController *sg_tabPage;
+static __weak UIViewController *sg_tabLibraryPage;
 
 static BOOL tabPageShowing(void) {
     UIViewController *page = sg_tabPage;
@@ -70,7 +77,7 @@ static UIViewController *visibleLibraryPage(UIWindow *window) {
     UIViewController *found = nil;
     CGFloat area = 0;
     NSMutableArray<UIView *> *level = window ? [NSMutableArray arrayWithObject:window] : [NSMutableArray array];
-    for (NSUInteger depth = 0; depth < 14 && level.count; depth++) {
+    for (NSUInteger depth = 0; depth < 32 && level.count; depth++) {
         NSMutableArray<UIView *> *next = [NSMutableArray array];
         for (UIView *view in level) {
             if (view.hidden || view.alpha < 0.01) continue;
@@ -106,16 +113,24 @@ static void adoptLibraryPage(UIView *tab, NSString *uri) {
         SGLog(@"navbar: %@ pushed no page and no library page is up, the light stays Spotify's", uri);
         return;
     }
+    UINavigationController *nav = page.navigationController;
+    UIViewController *stackPage = page;
+    while (stackPage.parentViewController && stackPage.parentViewController != nav) {
+        stackPage = stackPage.parentViewController;
+    }
+    if (!nav || !stackPage || ![nav.viewControllers containsObject:stackPage]) {
+        SGLog(@"navbar: %@ found %@ outside its navigation stack, the light stays Spotify's", uri, name);
+        return;
+    }
     sg_pageTab = tab;
-    sg_tabPage = page;
+    sg_tabPage = stackPage;
+    sg_tabLibraryPage = page;
     sg_tappedTab = nil;
     SGLog(@"navbar: %@ is the tab's page (Spotify's own Library tab, no push)", name);
 }
 
 #pragma mark - the mod's own items
 
-// Drawn the way Spotify's own are, an Encore glyph or an SF Symbol at the glyphs' size
-// (Shared/Navigation/TabIcons.h).
 static UIView *iconView(NSDictionary *entry) {
     return SGTabIconView(entry[SGRNavbarIcon], [entry[SGRNavbarIconSet] isEqual:SGTabIconSetSymbols], itemColor());
 }
@@ -124,6 +139,8 @@ static UIView *iconView(NSDictionary *entry) {
 @property (nonatomic, copy) NSString *uri;
 - (instancetype)initWithEntry:(NSDictionary *)entry;
 - (void)applyEntry:(NSDictionary *)entry;
+- (void)open;
+- (void)openFromView:(UIView *)anchor;
 @end
 
 @implementation SGRTabItemView {
@@ -184,6 +201,15 @@ static UIView *iconView(NSDictionary *entry) {
 // Through the app's own link dispatcher (Shared/Navigation/Links.h). What the dispatcher makes of the
 // URI goes to the log first, so a tab that ends in Spotify's "Couldn't open link" says why.
 - (void)open {
+    [self openFromView:self];
+}
+
+- (void)openFromView:(UIView *)anchor {
+    if (SGRIsFriendsTabURI(self.uri)) {
+        UIView *target = anchor.window ? anchor : (self.window ? self : sg_navbarRoot);
+        SGRHomeFriendsToggleFromView(target);
+        return;
+    }
     UIViewController *page = sg_tabPage;
     if (sg_pageTab == self && tabPageShowing()) {
         UINavigationController *nav = page.navigationController;
@@ -191,16 +217,39 @@ static UIView *iconView(NSDictionary *entry) {
         SGLog(@"navbar: back to the tab's page %@", NSStringFromClass(page.class));
         return;
     }
+    NSURL *url = SGRNavbarTabURL(self.uri);
+    if (!url) {
+        SGLog(@"navbar: cannot open %@, invalid URI", self.uri);
+        sg_tappedTab = nil;
+        SGRRefreshTabBar();
+        return;
+    }
+    if (!SGLinkDispatcher()) {
+        SGLog(@"navbar: deferring %@, dispatcher not ready yet", self.uri);
+        sg_tappedTab = nil;
+        SGRRefreshTabBar();
+        __weak SGRTabItemView *weakSelf = self;
+        SGWhenLinkDispatcherReady(8.0, ^{
+            SGRTabItemView *tab = weakSelf;
+            if (tab) [tab open];
+        });
+        return;
+    }
+    SGCancelLinkDispatcherReady();
     sg_tappedTab = self;
-    sg_tappedAt = CACurrentMediaTime();
+    CFTimeInterval tappedAt = CACurrentMediaTime();
+    sg_tappedAt = tappedAt;
+    SGRRefreshTabBar();
     // A link that pushes no page leaves the light where Spotify has it, unless it landed on Your Library.
     __weak SGRTabItemView *weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((kTabPush + 0.05) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kTabPush * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         SGRTabItemView *tab = weakSelf;
-        if (tab && sg_tappedTab == tab) adoptLibraryPage(tab, SGRNavbarTabURL(tab.uri).absoluteString);
+        if (tab && sg_tappedTab == tab && sg_tappedAt == tappedAt) {
+            adoptLibraryPage(tab, SGRNavbarTabURL(tab.uri).absoluteString);
+            if (sg_tappedTab == tab && sg_tappedAt == tappedAt) sg_tappedTab = nil;
+        }
         SGRRefreshTabBar();
     });
-    NSURL *url = SGRNavbarTabURL(self.uri);
     NSString *via = nil;
     SGLinkRoute route = SGSpotifyURIRoute(url, &via);
     SGLog(@"navbar: open %@ -> %@", url.absoluteString ?: self.uri,
@@ -210,28 +259,55 @@ static UIView *iconView(NSDictionary *entry) {
     // Before the open: a link that lands on a tab of Spotify's (spotify:playlists:by-you) pushes nothing, and one that
     // pushes a page replaces this watch with the page's, from inside the open.
     SGPageLoadWatch(self, url.absoluteString ?: self.uri);
-    if (!SGOpenSpotifyURI(url)) SGLog(@"navbar: cannot open %@, dispatcher %@", self.uri, SGLinkDispatcher());
+    if (!SGOpenSpotifyURI(url)) {
+        SGLog(@"navbar: cannot open %@, dispatcher %@", self.uri, SGLinkDispatcher());
+        if (sg_tappedTab == self) sg_tappedTab = nil;
+        SGRRefreshTabBar();
+    }
 }
 
 @end
 
+void SGRNavbarOpenEntry(NSDictionary *entry) {
+    SGRNavbarOpenEntryFromView(entry, nil);
+}
+
+void SGRNavbarOpenEntryFromView(NSDictionary *entry, UIView *anchor) {
+    if (SGRIsFriendsTabURI(entry[SGRNavbarURI])) {
+        SGRHomeFriendsToggleFromView(anchor.window ? anchor : sg_navbarRoot);
+        return;
+    }
+    static NSMutableDictionary<NSString *, SGRTabItemView *> *items;
+    if (!items) items = [NSMutableDictionary dictionary];
+    NSString *ident = entry[SGRNavbarID];
+    if (items[ident]) [items[ident] applyEntry:entry];
+    else items[ident] = [[SGRTabItemView alloc] initWithEntry:entry];
+    [items[ident] openFromView:anchor];
+}
+
+BOOL SGRIsFriendsTabSource(UIView *source) {
+    return [source isKindOfClass:SGRTabItemView.class] && SGRIsFriendsTabURI(((SGRTabItemView *)source).uri);
+}
+
 #pragma mark - composition
 
-// Spotify's items are told apart by the label under the icon: it survives the element views being
-// rebuilt, and it is the name the Navbar page lists them under.
+// Spotify's items are told apart by the label under the icon, looked up in Spotify's strings so that it is the same
+// tab in every language (Shared/Navigation/StockTabs.h): it survives the element views being rebuilt.
 static NSString *stockID(UIView *item) {
     __block NSString *text = nil;
-    SGForEachView(item, ^(UIView *v) {
-        if (!text && [v isKindOfClass:UILabel.class] && ((UILabel *)v).text.length) text = ((UILabel *)v).text;
+    SGFirstView(item, ^BOOL(UIView *v) {
+        if ([v isKindOfClass:UILabel.class] && ((UILabel *)v).text.length) text = ((UILabel *)v).text;
+        return text != nil;
     });
-    return text ?: NSStringFromClass(item.class);
+    return text ? SGStockTabOnBar(text) : NSStringFromClass(item.class);
 }
 
 static void measureItem(UIView *item) {
     __block UIView *icon = nil, *label = nil;
-    SGForEachView(item, ^(UIView *v) {
-        if (!icon && [NSStringFromClass(v.class) containsString:@"IconView"] && v.bounds.size.width > 1) icon = v;
+    SGFirstView(item, ^BOOL(UIView *v) {
+        if (!icon && SGClassNamed(v.class, @"IconView") && v.bounds.size.width > 1) icon = v;
         if (!label && [v isKindOfClass:UILabel.class] && ((UILabel *)v).text.length) label = v;
+        return icon && label;
     });
     if (icon) sg_iconBox = SGFrameIn(icon, item);
     if (!label) return;
@@ -248,10 +324,17 @@ static NSMutableDictionary<NSString *, SGRTabItemView *> *customItems(UIStackVie
     return items;
 }
 
+BOOL SGRLegacyGroupsShortTabs(NSUInteger count) {
+    return count <= SGRLegacyFoldLimit && !SGHidden(SGRKeyNavbarKeepShortTabsSplit);
+}
+
 void SGRComposeTabBar(UIView *tabBar) {
     UIStackView *stack = SGRowIn(tabBar);
     if (!stack) return;
     sg_navbarRoot = tabBar;
+    // Before the lists are read, and not at launch: Spotify's strings are read for it.
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ SGRMigrateNavbarNames(); });
 
     NSMutableDictionary<NSString *, UIView *> *stockViews = [NSMutableDictionary dictionary];
     for (UIView *item in stack.arrangedSubviews) {
@@ -259,6 +342,7 @@ void SGRComposeTabBar(UIView *tabBar) {
         NSString *ident = stockID(item);
         if (stockViews[ident]) continue;
         stockViews[ident] = item;
+        SGBarTabPlaced(ident, item);
         measureItem(item);
         if (!sg_stockOrder) sg_stockOrder = [NSMutableArray array];
         if (![sg_stockOrder containsObject:ident]) [sg_stockOrder addObject:ident];
@@ -355,7 +439,7 @@ void SGRComposeTabBar(UIView *tabBar) {
     // The fallback bar folds a short bar's split tab into its one capsule (TabBarLegacy.x), and there it is a tab
     // like the rest: it stands where the tab list in the settings puts it, not at the end. A split tab the list
     // does not name (one of the mod's own picked only for the split) has no place there and stays last.
-    BOOL fold = apartCount && SGRLegacyTabBarOn() && order.count + trailing.count <= SGRLegacyFoldLimit;
+    BOOL fold = apartCount && SGRLegacyTabBarOn() && SGRLegacyGroupsShortTabs(order.count + trailing.count);
     NSSet<UIView *> *apartSet = [NSSet setWithArray:trailing];
     if (fold) {
         for (UIView *item in trailing) {
@@ -374,6 +458,8 @@ void SGRComposeTabBar(UIView *tabBar) {
     for (UIView *item in order) {
         objc_setAssociatedObject(item, &kApartKey, apartCount && [apartSet containsObject:item] ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    [custom enumerateKeysAndObjectsUsingBlock:^(NSString *ident, SGRTabItemView *item, BOOL *stop) { SGBarTabPlaced(ident, item); }];
+    if (SGStartPagePending) SGStartPageTabsPlaced();
     sg_row = stack;
     if (![order isEqualToArray:objc_getAssociatedObject(stack, &kOrderKey)] || apartCount != sg_apartCount) {
         sg_apartCount = apartCount;
@@ -468,12 +554,19 @@ static CGFloat slotCentreX(UIView *view) {
 UIView *SGRNavbarLitTab(void) {
     if (tabPageShowing()) return sg_pageTab;
     // From the tap until its page comes, so the bar does not go back to Spotify's tab in between.
-    return CACurrentMediaTime() - sg_tappedAt < kTabPush ? sg_tappedTab : nil;
+    return CACurrentMediaTime() - sg_tappedAt < kTabPush + 0.15 ? sg_tappedTab : nil;
+}
+
+void SGRNavbarForgetTap(void) {
+    sg_tappedTab = nil;
+    SGCancelLinkDispatcherReady();
 }
 
 void SGRNavbarForgetTab(void) {
     sg_tappedTab = sg_pageTab = nil;
     sg_tabPage = nil;
+    sg_tabLibraryPage = nil;
+    SGCancelLinkDispatcherReady();
 }
 
 %hook SPNavigationController
@@ -482,6 +575,7 @@ void SGRNavbarForgetTab(void) {
     if (tab && CACurrentMediaTime() - sg_tappedAt < kTabPush) {
         sg_pageTab = tab;
         sg_tabPage = page;
+        sg_tabLibraryPage = nil;
         sg_tappedTab = nil;
         SGLog(@"navbar: %@ is the tab's page", NSStringFromClass(page.class));
     }
@@ -500,7 +594,7 @@ void SGRNavbarForgetTab(void) {
 // on it; both paths a control fires by (a target's action, a UIAction) come here. Spotify's own setting of the
 // filter, before the page is adopted, comes with no page lit.
 static BOOL isLitLibraryChip(UIControl *control) {
-    UIViewController *page = sg_tabPage;
+    UIViewController *page = sg_tabLibraryPage ?: sg_tabPage;
     if (!sg_pageTab || ![NSStringFromClass(page.class) containsString:@"YourLibrary"]) return NO;
     UIView *root = page.viewIfLoaded;
     if (!root || ![control isDescendantOfView:root]) return NO;
@@ -535,6 +629,10 @@ BOOL SGRTabIsApart(UIView *item) {
 
 void SGRRefreshTabBar(void) {
     [sg_navbarRoot setNeedsLayout];
+    SGRRefreshSystemTabBar();
+    SGRHomeHeaderRefresh();
+    SGRLibraryHeaderRefresh();
+    SGRSearchHeaderRefresh();
 }
 
 // What the row settled on, logged whenever it changes: `make log` then says whether the items fit,
@@ -615,7 +713,7 @@ void SGRLogTabBarRow(UIView *tabBar) {
 %ctor {
     if (!SGRedesignedUI()) return;
     SGRMigrateNavbarSplit();
-    %init;
+    %init(_TtC28NavigationUI_TabBarItemsImpl29TabBarItemsNavigationListImpl = SGFindClass(@"_TtC28NavigationUI_TabBarItemsImpl29TabBarItemsNavigationListImpl"));   // not in 9.2
     SGRequireClasses(@[
         @"SPNavigationController",
         @"SPTEncoreIcon",

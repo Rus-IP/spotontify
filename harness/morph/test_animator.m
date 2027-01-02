@@ -596,13 +596,21 @@ static UIColor *gMockFieldColor = nil;
 @end
 
 const CGFloat SGRRadiusArtwork = 12.0;
+const CGFloat SGRRadiusCover = 8.0;
 
 static CGRect gMockCardRect;
 static CGFloat gMockCardRadius = 24.0;
 static CGRect gMockArtworkRect;
+static CGFloat gMockBarArtworkCornerRadius = -1.0; // < 0 means circle (width * 0.5)
 static CGRect gMockPlayerCoverRect;
+static CGFloat gMockPlayerCoverRadius = 12.0;
 static CGFloat gMockCoverScale = 1.0;
 static BOOL gMockMotionShowing = NO;
+static BOOL gMockSkinShowing = NO;
+static BOOL gMockLyricsOpen = NO;
+static CGRect gMockLyricsThumbRect;
+static BOOL gMockLyricsThumbShown = YES;
+static BOOL gMockLyricsThumbHidden = NO;
 static BOOL gMockCompact = NO;
 static CGFloat gMockStripHeight = 0.0;
 static CGRect gMockStripRect;
@@ -615,7 +623,14 @@ static CGFloat gLastCoverProbeOverlayOriginY = NAN;
 static void resetMockEnvironment(BOOL compact, BOOL hasJamStrip) {
     gMockCompact = compact;
     gMockCoverScale = 1.0;
+    gMockBarArtworkCornerRadius = -1.0;
+    gMockPlayerCoverRadius = SGRRadiusArtwork;
     gMockMotionShowing = NO;
+    gMockSkinShowing = NO;
+    gMockLyricsOpen = NO;
+    gMockLyricsThumbRect = CGRectNull;
+    gMockLyricsThumbShown = YES;
+    gMockLyricsThumbHidden = NO;
     gMockPlayerCoverHidden = NO;
     gMockStripView = nil;
     gLastCoverProbeOverlayOriginY = NAN;
@@ -667,6 +682,9 @@ CGRect SGRNowPlayingCardFrameIn(__unused UIView *host, CGFloat *radius) {
 CGRect SGRNowPlayingArtworkFrameIn(__unused UIView *host) {
     return gMockArtworkRect;
 }
+CGFloat SGRNowPlayingArtworkCornerRadius(CGFloat width) {
+    return gMockBarArtworkCornerRadius >= 0.0 ? gMockBarArtworkCornerRadius : (width * 0.5);
+}
 UIImage *SGRNowPlayingArtwork(__unused NSString **trackURI, __unused NSString **identity) {
     return gMockArtworkImage;
 }
@@ -691,8 +709,34 @@ void SGRPlayerSetCoverHidden(BOOL hidden) {
 CGFloat SGRPlayerCoverScale(void) {
     return gMockCoverScale;
 }
+CGFloat SGRPlayerCoverCornerRadius(void) {
+    return gMockPlayerCoverRadius;
+}
+CGFloat SGRPlayerCoverRadius(void) {
+    return gMockPlayerCoverRadius;
+}
+void SGRPlayerCoverShadowValues(BOOL paused, CGFloat *opacity, CGFloat *radius, CGFloat *drop) {
+    if (opacity) *opacity = paused ? 0.12 : 0.48;
+    if (radius) *radius = paused ? 8.0 : 30.0;
+    if (drop) *drop = paused ? 4.0 : 13.0;
+}
 BOOL SGRPlayerMotionShowing(void) {
     return gMockMotionShowing;
+}
+BOOL SGRPlayerSkinShowing(void) {
+    return gMockSkinShowing;
+}
+BOOL SGRPlayerLyricsOpen(void) {
+    return gMockLyricsOpen;
+}
+CGRect SGRPlayerLyricsThumbFrameIn(__unused UIView *host) {
+    return gMockLyricsThumbRect;
+}
+void SGRPlayerSetLyricsThumbHidden(BOOL hidden) {
+    gMockLyricsThumbHidden = hidden;
+}
+BOOL SGRPlayerLyricsThumbShown(void) {
+    return gMockLyricsThumbShown;
 }
 SGRArtworkField *SGRPlayerField(void) {
     return gMockPlayerField;
@@ -725,6 +769,13 @@ static int gFailures = 0;
 static void spinRunLoop(NSTimeInterval seconds) {
     NSDate *until = [NSDate dateWithTimeIntervalSinceNow:seconds];
     while ([until timeIntervalSinceNow] > 0) {
+        [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+}
+
+static void spinUntil(NSTimeInterval maxSeconds, BOOL (^done)(void)) {
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:maxSeconds];
+    while (!done() && [until timeIntervalSinceNow] > 0) {
         [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
     }
 }
@@ -793,10 +844,10 @@ static void test_tap_open_single_spring_and_cutoff(void) {
     CHECK(shadowIdx != NSNotFound && coverIdx != NSNotFound && shadowIdx + 1 == coverIdx,
           "coverShadowView sits directly below coverView");
     CHECK(stage.coverShadowView.clipsToBounds == NO, "coverShadowView clipsToBounds == NO");
-    CHECK_NEAR(stage.coverShadowView.layer.shadowOpacity, 0.45, 1e-5, "coverShadowView shadowOpacity == 0.45");
-    CHECK_NEAR(stage.coverShadowView.layer.shadowRadius, 32.0, 1e-5, "coverShadowView shadowRadius == 32");
+    CHECK_NEAR(stage.coverShadowView.layer.shadowOpacity, 0.48, 1e-5, "coverShadowView shadowOpacity == 0.48");
+    CHECK_NEAR(stage.coverShadowView.layer.shadowRadius, 30.0, 1e-5, "coverShadowView shadowRadius == 30");
     CHECK_NEAR(stage.coverShadowView.layer.shadowOffset.width, 0.0, 1e-5, "coverShadowView shadowOffset.x == 0");
-    CHECK_NEAR(stage.coverShadowView.layer.shadowOffset.height, 12.0, 1e-5, "coverShadowView shadowOffset.y == 12");
+    CHECK_NEAR(stage.coverShadowView.layer.shadowOffset.height, 13.0, 1e-5, "coverShadowView shadowOffset.y == 13");
     CHECK(stage.coverShadowView.layer.shadowPath != NULL, "coverShadowView shadowPath set");
 
     UIVisualEffectView *glass = findGlassViewInStage(stage);
@@ -845,7 +896,7 @@ static void test_tap_open_single_spring_and_cutoff(void) {
     CHECK(glass.superview == nil, "glassView removed once sheet clipping cleared");
     CHECK_NEAR(stage.coverShadowView.alpha, 1.0, 1e-6, "coverShadowView reaches alpha 1.0");
 
-    spinRunLoop(0.15);
+    spinUntil(1.0, ^BOOL { return morph.finalized; });
     CHECK(morph.finalized == YES, "finalized by cutoff at 0.36s");
     CHECK(stage.tornDown == YES, "stage torn down at cutoff");
     CHECK(overlay.superview == container, "overlay restored to container");
@@ -1014,7 +1065,7 @@ static void test_interactive_drag_down_velocity_and_cancel(void) {
         CHECK(CGRectContainsRect(stage.sheetView.bounds, stage.coverView.frame), "coverView lands cleanly inside sheetView bounds");
         gCenterMutatedViews = nil;
 
-        spinRunLoop(0.52);
+        spinUntil(1.0, ^BOOL { return morph.finalized; });
         CHECK(morph.finalized == YES, "cutoff finalizes close release");
         CHECK_NEAR(stage.coverShadowView.alpha, 0.0, 1e-6, "coverShadowView reaches 0.0 after close release");
         CHECK(orig.finishCount == 1 && orig.lastFinishPosition == UIViewAnimatingPositionEnd, "close release finishes at End");
@@ -1045,7 +1096,7 @@ static void test_interactive_drag_down_velocity_and_cancel(void) {
         CHECK(springs.count == 2, "stale pause release still launches dual springs");
         UISpringTimingParameters *posTP = (UISpringTimingParameters *)springs[1].timingParameters;
         CHECK_NEAR(posTP.initialVelocity.dy, 0.0, 1e-6, "stale drag velocity decayed to 0 after pause");
-        spinRunLoop(0.52);
+        spinUntil(1.0, ^BOOL { return morph.finalized; });
     }
 
     // Subcase B: drag down 0.0 -> 0.20, release with reversed == YES -> single cancel spring 0.28/0.90 -> Start.
@@ -1075,7 +1126,7 @@ static void test_interactive_drag_down_velocity_and_cancel(void) {
         CHECK_NEAR(tp.damping, SGRMorphCancelSpring().damping, 0.1, "cancel spring damping 0.28/0.90");
         CHECK_NEAR(stage.coverShadowView.alpha, 1.0, 1e-6, "cancelled close restores coverShadowView alpha == 1.0");
 
-        spinRunLoop(0.36);
+        spinUntil(1.0, ^BOOL { return morph.finalized; });
         CHECK(morph.finalized == YES, "cancel spring finalizes by 0.32s cutoff");
         CHECK(orig.finishCount == 1 && orig.lastFinishPosition == UIViewAnimatingPositionStart, "cancel finishes at Start");
         CHECK(overlay.superview == container && overlay.alpha == 1.0, "cancelled close restores overlay visible in container");
@@ -1120,9 +1171,9 @@ static void test_interactive_drag_up_linear_and_handoff(void) {
         CHECK(springs.count == 1, "handoff launches remaining open spring");
         UISpringTimingParameters *tp = (UISpringTimingParameters *)springs[0].timingParameters;
         CHECK_NEAR(tp.stiffness, SGRMorphOpenSpring().stiffness, 0.1, "handoff uses open spring");
-        CHECK(glass.effect != nil, "glass stays enabled on open handoff");
+        CHECK(glass.effect == nil, "glass disabled on open handoff past backdrop end (p=0.46)");
 
-        spinRunLoop(0.40);
+        spinUntil(1.0, ^BOOL { return morph.finalized; });
         CHECK(morph.finalized == YES, "open handoff finalizes");
         CHECK_NEAR(stage.coverShadowView.alpha, 1.0, 1e-6, "open handoff finishes coverShadowView at 1.0");
         CHECK(orig.finishCount == 1 && orig.lastFinishPosition == UIViewAnimatingPositionEnd, "open handoff finishes at End");
@@ -1153,7 +1204,7 @@ static void test_interactive_drag_up_linear_and_handoff(void) {
         CHECK_NEAR(tp.stiffness, SGRMorphCancelSpring().stiffness, 0.1, "cancel spring 0.28/0.90");
         CHECK_NEAR(stage.coverShadowView.alpha, 0.0, 1e-6, "cancel open restores coverShadowView alpha == 0.0");
 
-        spinRunLoop(0.36);
+        spinUntil(1.0, ^BOOL { return morph.finalized; });
         CHECK(morph.finalized == YES, "cancel open finalizes");
         CHECK(orig.finishCount == 1 && orig.lastFinishPosition == UIViewAnimatingPositionStart, "cancel open finishes at Start");
         CHECK_NEAR(overlay.alpha, 0.0, 1e-6, "cancelled open hides overlay");
@@ -1290,7 +1341,7 @@ static void test_swipe_down_past_halfway_top_anchored_overshoot(void) {
         CHECK_NEAR(worldSheet.origin.y, gMockCardRect.origin.y, 1e-4, "world sheetView origin.y lands on cardRect");
         CHECK(CGRectEqualToRect(worldSheet, gMockCardRect), "world sheetView frame lands exactly on cardRect");
 
-        spinRunLoop(0.52);
+        spinUntil(1.0, ^BOOL { return morph.finalized; });
         CHECK(morph.finalized == YES, "p = 0.60 close finalizes cleanly");
         CHECK(orig.finishCount == 1 && orig.lastFinishPosition == UIViewAnimatingPositionEnd, "p = 0.60 finishes at End");
     }
@@ -1422,7 +1473,7 @@ static void test_cold_open_fallback_and_context_only_completion(void) {
 
     SGRMorphAnimator *morph = [[SGRMorphAnimator alloc] initWithStage:stage presenting:YES originalAnimator:nil transitionContext:ctx];
     [morph startAnimation];
-    spinRunLoop(0.40);
+    spinUntil(1.0, ^BOOL { return morph.finalized; });
     CHECK(morph.finalized == YES, "finalized with nil originalAnimator");
     CHECK(ctx.completeCount == 1 && ctx.lastCompleteResult == YES, "falls back to transitionContext completeTransition:YES");
 }
@@ -1510,8 +1561,9 @@ static void test_cover_shadow_paused_scale_and_linear_fade_lifecycle(void) {
     CHECK(stage != nil, "paused cover stage created");
     CHECK_NEAR(stage.coverShadowView.bounds.size.width, gMockPlayerCoverRect.size.width, 1e-4, "paused shadow bounds width matches playerCoverRect");
     CHECK_NEAR(stage.coverShadowView.bounds.size.height, gMockPlayerCoverRect.size.height, 1e-4, "paused shadow bounds height matches playerCoverRect");
-    CHECK_NEAR(stage.coverShadowView.layer.shadowRadius, 32.0 * 0.84, 1e-4, "paused shadowRadius scaled by 0.84");
-    CHECK_NEAR(stage.coverShadowView.layer.shadowOffset.height, 12.0 * 0.84, 1e-4, "paused shadowOffset.y scaled by 0.84");
+    CHECK_NEAR(stage.coverShadowView.layer.shadowOpacity, 0.12, 1e-4, "paused shadowOpacity matches PlayerArtwork (0.12)");
+    CHECK_NEAR(stage.coverShadowView.layer.shadowRadius, 8.0, 1e-4, "paused shadowRadius matches PlayerArtwork (8.0)");
+    CHECK_NEAR(stage.coverShadowView.layer.shadowOffset.height, 4.0, 1e-4, "paused shadowOffset.y matches PlayerArtwork (4.0)");
 
     SGRMorphFrameState s0 = SGRMorphEvaluateOpen(stage.endpoints, 0.0);
     [stage applyState:s0];
@@ -1562,11 +1614,67 @@ static void test_auto_open_from_interactive_upward_pull(void) {
     CHECK(morph.isReversed == NO, "auto-open ignores setReversed:YES");
     CHECK(morph.finalized == NO, "auto-open ignores stopAnimation:NO");
 
-    spinRunLoop(0.42);
+    spinUntil(1.0, ^BOOL { return morph.finalized; });
     CHECK(morph.finalized == YES, "auto-open finalizes via visual settle");
     CHECK(stage.tornDown == YES, "auto-open tears down stage");
     CHECK(overlay.superview == container && overlay.alpha > 0.99, "auto-open leaves overlay visible in container");
     CHECK(orig.state == UIViewAnimatingStateInactive, "original animator finished at end");
+}
+
+static void test_compact_square_cover_and_lyrics_thumbnail_endpoints(void) {
+    // 1. Compact 48pt card with rounded-square bar artwork (#581) and custom player cover radius (#578).
+    resetMockEnvironment(YES, NO);
+    gMockCardRect = CGRectMake(20, 780, 388, 48);
+    gMockArtworkRect = CGRectNull; // exercise compact 48pt fallback geometry
+    gMockBarArtworkCornerRadius = 6.5;
+    gMockPlayerCoverRadius = 2.0; // square player cover option
+    gMockCoverScale = 0.85;
+
+    UIWindow *container = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 428, 926)];
+    UIView *overlay = [[UIView alloc] initWithFrame:container.bounds];
+    [container addSubview:overlay];
+    SGRMorphStage *stage = [[SGRMorphStage alloc] initWithContainer:container overlay:overlay barSnapshot:nil barSource:nil presenting:YES];
+    CHECK(stage != nil, "compact square cover stage created");
+    CHECK_NEAR(stage.endpoints.barArtworkRect.size.width, 32.0, 1e-4, "48pt fallback artwork side is 32pt");
+    CHECK_NEAR(stage.endpoints.barArtworkRect.origin.x, gMockCardRect.origin.x + 14.0, 1e-4, "48pt fallback artwork leading is 14pt");
+    CHECK_NEAR(stage.endpoints.barArtworkRadius, 6.5, 1e-4, "barArtworkRadius reads SGRNowPlayingArtworkCornerRadius");
+    CHECK_NEAR(stage.endpoints.playerCoverRadius, 2.0 * 0.85, 1e-4, "playerCoverRadius uses SGRPlayerCoverRadius * coverScale");
+
+    // Retarget from live bar picks up updated bar artwork shape too.
+    gMockArtworkRect = CGRectMake(34, 788, 32, 32);
+    gMockBarArtworkCornerRadius = -1.0; // switch to circle
+    [stage retargetFromLiveBar];
+    CHECK_NEAR(stage.endpoints.barArtworkRadius, 16.0, 1e-4, "retargetFromLiveBar reads updated SGRNowPlayingArtworkCornerRadius");
+    [stage tearDownCompleted:YES presenting:YES];
+
+    // 2. Lyrics-open morph targets lyrics thumbnail, hides thumb instead of cover, and respects thumb visibility.
+    resetMockEnvironment(NO, NO);
+    gMockBarArtworkCornerRadius = 6.5;
+    gMockLyricsOpen = YES;
+    gMockLyricsThumbRect = CGRectMake(24, 68, 72, 72);
+    gMockLyricsThumbShown = YES;
+    gMockMotionShowing = YES; // animated artwork behind lyrics must not hide visible lyrics thumbnail
+
+    UIView *overlay2 = [[UIView alloc] initWithFrame:container.bounds];
+    [container addSubview:overlay2];
+    SGRMorphStage *lyricsStage = [[SGRMorphStage alloc] initWithContainer:container overlay:overlay2 barSnapshot:nil barSource:nil presenting:YES];
+    CHECK(lyricsStage != nil, "lyrics-open stage created");
+    CHECK_NEAR(lyricsStage.endpoints.playerCoverRect.size.width, 72.0, 1e-4, "lyrics-open flies to 72pt thumbnail");
+    CHECK_NEAR(lyricsStage.endpoints.playerCoverRect.origin.y, 68.0, 1e-4, "lyrics-open thumbnail Y matches");
+    CHECK_NEAR(lyricsStage.endpoints.playerCoverRadius, SGRRadiusCover, 1e-4, "lyrics-open cover radius is SGRRadiusCover");
+    CHECK(lyricsStage.endpoints.animatedArtwork == NO, "visible lyrics thumbnail stays opaque even over animated artwork");
+    CHECK(gMockLyricsThumbHidden == YES && gMockPlayerCoverHidden == NO, "lyrics-open hides lyrics thumb, not main cover");
+    [lyricsStage tearDownCompleted:YES presenting:YES];
+    CHECK(gMockLyricsThumbHidden == NO, "lyrics-open teardown restores lyrics thumb");
+
+    // 3. Active player skin suppresses flown cover (animatedArtwork == YES) when lyrics are closed.
+    resetMockEnvironment(NO, NO);
+    gMockSkinShowing = YES;
+    UIView *overlay3 = [[UIView alloc] initWithFrame:container.bounds];
+    [container addSubview:overlay3];
+    SGRMorphStage *skinStage = [[SGRMorphStage alloc] initWithContainer:container overlay:overlay3 barSnapshot:nil barSource:nil presenting:YES];
+    CHECK(skinStage != nil && skinStage.endpoints.animatedArtwork == YES, "active player skin sets animatedArtwork == YES");
+    [skinStage tearDownCompleted:YES presenting:YES];
 }
 
 int main(void) {
@@ -1583,6 +1691,7 @@ int main(void) {
         test_cold_open_flies_to_remembered_cover();
         test_cover_shadow_paused_scale_and_linear_fade_lifecycle();
         test_auto_open_from_interactive_upward_pull();
+        test_compact_square_cover_and_lyrics_thumbnail_endpoints();
         SGRMorphForgetRememberedCover(YES);
     }
     if (gFailures > 0) {

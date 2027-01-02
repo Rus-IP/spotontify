@@ -47,20 +47,73 @@ CGRect SGRNowPlayingCardFrameIn(UIView *host, CGFloat *radius) {
 CGRect SGRNowPlayingArtworkFrameIn(UIView *host) {
     return sg_barArt.window ? [host convertRect:sg_barArt.bounds fromView:sg_barArt] : CGRectNull;
 }
+CGFloat SGRNowPlayingArtworkCornerRadius(CGFloat width) { return 6.5; }
 CGRect SGRPlayerCoverFrameIn(UIView *host) {
     return sg_cover.window ? [host convertRect:sg_cover.bounds fromView:sg_cover] : CGRectNull;
 }
 void SGRPlayerSetCoverHidden(BOOL hidden) { sg_cover.alpha = hidden ? 0 : 1; }
+BOOL SGRPlayerLyricsOpen(void) { return NO; }
+CGRect SGRPlayerLyricsThumbFrameIn(UIView *host) { return CGRectNull; }
+void SGRPlayerSetLyricsThumbHidden(BOOL hidden) {}
+BOOL SGRPlayerLyricsThumbShown(void) { return NO; }
+void SGRPlayerLyricLineUpdate(void) {}
+BOOL SGRPlayerSkinShowing(void) { return NO; }
 // A playing cover at full size, and no animated artwork over it (PlayerMotion.x).
 CGFloat SGRPlayerCoverScale(void) { return 1; }
+CGFloat SGRPlayerCoverCornerRadius(void) { return 12; }
+CGFloat SGRPlayerCoverRadius(void) { return SGRPlayerCoverCornerRadius(); }
+void SGRPlayerCoverShadowValues(BOOL paused, CGFloat *opacity, CGFloat *radius, CGFloat *drop) {
+    if (opacity) *opacity = paused ? 0.12 : 0.48;
+    if (radius) *radius = paused ? 8.0 : 30.0;
+    if (drop) *drop = paused ? 4.0 : 13.0;
+}
 BOOL SGRPlayerMotionShowing(void) { return NO; }
+BOOL SGRPlayerCoverReplaced(void) { return NO; }
+@class SPTPlayerState;
+SPTPlayerState *SGPlayerState(void) { return nil; }
 id SGRPlayerField(void) { return nil; }
 UIImage *SGRNowPlayingArtwork(NSString **uri, NSString **identity) { return sg_art; }
 const CGFloat SGRRadiusArtwork = 12;
+const CGFloat SGRRadiusCover = 8;
 BOOL SGRReduceMotion(void) { return NO; }
 BOOL SGRedesignedUI(void) { return YES; }
 BOOL SGRedesignAvailable(void) { return YES; }
+BOOL SGHidden(NSString *key) { return NO; }
 void SGRequireClasses(NSArray *names) {}
+void SGLogRemember(NSString *line) {}
+void SGPrefsWriteUnmemoized(void (^write)(void)) { if (write) write(); }
+BOOL SGRSideways(UIView *view) { return NO; }
+NSInteger SGRPlayerBackground(void) { return 0; }
+void SGRPlayerFieldSetBackground(id field, NSInteger background) {}
+UIColor *SGRNeutralField(void) { return [UIColor colorWithWhite:0x12 / 255.0 alpha:1]; }
+UIImage *SGRNowPlayingBarCleanContentImage(void) { return nil; }
+UIImage *SGRNowPlayingBarLiveContentImage(void) { return nil; }
+void SGRSetPlayerMorphActive(BOOL active) {}
+
+@interface SGRArtworkField : UIView
+@property (nonatomic) UIEdgeInsets bleed;
+@property (nonatomic) BOOL solidBlack;
+@property (nonatomic, strong) UIImage *photo;
+@property (nonatomic) BOOL motionHeld;
+@property (nonatomic) CGFloat backdropHeight;
+@property (nonatomic, readonly) UIColor *fieldColor;
+@property (nonatomic, readonly, getter=isArtworkRead) BOOL artworkRead;
+- (void)copyVisualStateFrom:(SGRArtworkField *)source;
+@end
+@implementation SGRArtworkField
+- (UIColor *)fieldColor { return nil; }
+- (BOOL)isArtworkRead { return NO; }
+- (void)copyVisualStateFrom:(SGRArtworkField *)source {}
+@end
+
+@interface SGRMovingCover : UIView
++ (instancetype)playing;
+- (void)leaveOver:(NSTimeInterval)duration;
+@end
+@implementation SGRMovingCover
++ (instancetype)playing { return nil; }
+- (void)leaveOver:(NSTimeInterval)duration {}
+@end
 
 BOOL SGUseLegacyGlass(void) { return NO; }
 UIVisualEffect *SGGlassEffect(void) {
@@ -203,6 +256,28 @@ UIView *SGRDarkenGlass(UIView *pane, const void *key, CGFloat radius, CGFloat al
 - (void)destroyTransitioningContext {
     self.transitioningContext = nil;
 }
+@end
+
+// A property animator slides the player between the top and the bar, and a drag sets how far it is (see PlayerMorph.x).
+@interface SGHarnessCompactContext : NSObject <UIViewControllerContextTransitioning>
+@property (nonatomic, strong) UIView *containerView;
+@property (nonatomic, strong) UIViewController *from, *to;
+@property (nonatomic, getter=isInteractive) BOOL interactive;
+@property (nonatomic) BOOL transitionWasCancelled;
+@end
+@implementation SGHarnessCompactContext
+- (BOOL)isAnimated { return YES; }
+- (UIModalPresentationStyle)presentationStyle { return UIModalPresentationFullScreen; }
+- (CGAffineTransform)targetTransform { return CGAffineTransformIdentity; }
+- (UIViewController *)viewControllerForKey:(UITransitionContextViewControllerKey)key { return [key isEqual:UITransitionContextFromViewControllerKey] ? self.from : self.to; }
+- (UIView *)viewForKey:(UITransitionContextViewKey)key { return [key isEqual:UITransitionContextFromViewKey] ? self.from.view : self.to.view; }
+- (CGRect)initialFrameForViewController:(UIViewController *)vc { return self.containerView.bounds; }
+- (CGRect)finalFrameForViewController:(UIViewController *)vc { return self.containerView.bounds; }
+- (void)updateInteractiveTransition:(CGFloat)progress {}
+- (void)finishInteractiveTransition { self.interactive = NO; }
+- (void)cancelInteractiveTransition { self.interactive = NO; }
+- (void)pauseInteractiveTransition {}
+- (void)completeTransition:(BOOL)complete {}
 @end
 
 #pragma mark - Spotify's transition, as 9.1.90+ runs it (CompactOverlayTransition)
@@ -450,10 +525,14 @@ static UILabel *label(NSString *text, CGRect frame, CGFloat size, UIColor *color
     _container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, kW, kH)];
     _container.userInteractionEnabled = NO;
     [self.view addSubview:_container];
+    // SIMCTL_CHILD_MORPH_DRAG=1 drags the player down to the bar, 9.1.90's way, and holds it there.
+    if (NSProcessInfo.processInfo.environment[@"MORPH_DRAG"]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self drag]; });
+        return;
+    }
 
     NSString *mode = NSProcessInfo.processInfo.environment[@"MORPH_MODE"];
     _compactMode = [mode isEqualToString:@"compact"];
-
     // SIMCTL_CHILD_MORPH_T=0.4 holds the open at that progress, for a screenshot.
     NSString *hold = NSProcessInfo.processInfo.environment[@"MORPH_T"];
     if (hold) {
@@ -552,6 +631,43 @@ static UILabel *label(NSString *text, CGRect frame, CGFloat size, UIColor *color
               NSStringFromCGPoint([cover.layer.presentationLayer convertPoint:CGPointZero toLayer:shown]));
         for (UIView *v in container.subviews) NSLog(@"MORPH sub %@ %@", v.class, NSStringFromCGRect(v.frame));
     });
+}
+
+// How far the morph's sheet, as drawn, is from the bar's card with the finger held at each of these places.
+- (void)drag {
+    static _TtC19MainUI_TabBarUIImpl24CompactOverlayTransition *transition;
+    static SGHarnessCompactContext *context;
+    [_container addSubview:_player];
+    context = [SGHarnessCompactContext new];
+    context.containerView = _container;
+    context.from = [UIViewController new];
+    context.from.view = _player;
+    context.to = [UIViewController new];
+    context.interactive = YES;
+    CGRect card = [_container convertRect:sg_card.bounds fromView:sg_card];
+    transition = [_TtC19MainUI_TabBarUIImpl24CompactOverlayTransition new];
+    transition->npbFrame = card;
+    transition->npbView = _bar;
+    [transition startInteractiveTransition:context];
+    UIView *player = _player, *container = _container;
+    NSArray<NSNumber *> *places = @[@0.5, @0.9, @0.99, @0.999, @1];
+    __block CGFloat last = 0;
+    [places enumerateObjectsUsingBlock:^(NSNumber *place, NSUInteger i, BOOL *stop) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(i * 0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ transition->animator.fractionComplete = place.doubleValue; });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((i * 0.6 + 0.4) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            CALayer *shown = container.layer.presentationLayer, *sheet = player.layer.mask.presentationLayer;
+            CGFloat y = player.layer.presentationLayer.frame.origin.y;
+            // The mask is the sheet in the player's own space, under its sublayer transform.
+            CGPoint corner = [player.layer.presentationLayer convertPoint:CGPointZero toLayer:shown];
+            CATransform3D moved = player.layer.sublayerTransform;
+            CGSize size = player.bounds.size;
+            CGFloat top = corner.y + moved.m42 + size.height / 2 * (1 - moved.m22);
+            CGFloat width = sheet.bounds.size.width * moved.m11;
+            last = top - card.origin.y;
+            NSLog(@"MORPH drag at %@: player y %.3f, sheet top %.3f width %.3f, card top %.3f width %.3f, off by %.3f", place, y, top, width, card.origin.y, card.size.width, last);
+            if (i + 1 == places.count) NSLog(@"MORPH drag -- %@", fabs(last) < 0.34 ? @"PASS" : @"FAIL");
+        });
+    }];
 }
 
 - (void)cycle {

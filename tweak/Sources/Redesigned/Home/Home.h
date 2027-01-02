@@ -5,6 +5,7 @@
 //                      cards stay unless switched off; video and playlist previews and the song suggestions
 //                      stay only when switched on; episode cards and any new kind collapse. The DJ loses its
 //                      heading, and the flags the redesign forces on Home
+//     HomePreviews.m   whether the preview cards are taken out of the feed before Spotify builds them
 //     HomeShelves.m    a shelf's identity from its heading, the shelves seen lately and which are hidden
 //     HomeFeed.swift   every section's shelf identity from Spotify's model of the feed, built or not
 //     HomeSettings.m   the Home page of Mod Settings: Top picks, what stays on Home, one switch per shelf
@@ -17,6 +18,7 @@
 //     HomeTopPicks.x   Top picks: the shelf nearest the top drawn large and moved above the shortcuts, each card
 //                      the cover over a footer in its color
 //     MadeForYouCovers.x  Made For You, a Hub page opened from Home: its cards' covers at Home's radius
+//     HomeMovingCovers.m  the album cards whose covers move while Home rests, each read by HomeCardAlbum.swift
 //     HomePerf.x       FLEX builds: the frames of each scroll of Home and the time the hooks above took
 //
 // Every hook installs only while Redesigned UI is on (SGRedesignedUI).
@@ -36,6 +38,18 @@ void SGRHomeLegacyResetFilterSelection(void);
 // nothing unless Friends Activity and the Home look were on at launch (SGRHomeFriendsOn). Safe on every pass.
 BOOL SGRHomeFriendsOn(void);
 void SGRHomeFriendsLayout(UIView *host, CGRect face, UIView *faceView);
+// Caches the user's real avatar photo and remembers the weak side-drawer face control, even when the header hides it.
+void SGRHomeFriendsCaptureFace(UIView *face);
+UIImage *SGRHomeFriendsOwnPicture(void);
+// Opens or closes the Friends popover anchored to a view (e.g. a bottom tab bar item or circle).
+void SGRHomeFriendsToggleFromView(UIView *anchor);
+// Renders the live avatar, listening badge, and comet ring on a tab bar button or circle platter.
+void SGRHomeFriendsLayoutTabOverlay(UIView *buttonOrPlatter, BOOL isCircle);
+void SGRHomeFriendsClearTabOverlay(UIView *buttonOrPlatter);
+// Optional per-host callback invoked on main when friends listening state changes (e.g. to refresh a header ring).
+void SGRHomeFriendsRegisterRefresh(UIView *host, dispatch_block_t refresh);
+// Draws Home's revolving green comet ring around a header glass capsule while friends are listening now.
+void SGRHomeFriendsLayoutRing(UIView *holder, CGSize size, CGFloat opacity);
 // How many friends are listening now, as the badge shows them (0 with others' activity hidden or the feature off).
 NSUInteger SGRHomeFriendsListening(void);
 // HomeHeader.x: asks Home's page for a header pass, for the capsule's ring to follow the friends listening now.
@@ -57,6 +71,12 @@ BOOL SGRHomeFollowingFeed(UIView *view);
 // The title row stays where it is as the feed scrolls under it, over the feed's soft top edge and dark gradient band
 // (HomeHeader.x), rather than rising and fading away. Off until switched on; read at launch.
 #define SGRKeyHomeKeepTitle @"spotifyglass.redesign.home.keepTitle"
+// The New Music Friday ring turns without end when set, as it did before it turned once as a greeting (HomeHeader.x). Off
+// until switched on; a change posts SGMotionChangedNotification and applies at once.
+#define SGRKeyHomeFridayRing @"spotifyglass.redesign.home.fridayRing"
+// The shortcut tiles are clear Liquid Glass when set, with no fill or cover color (HomeTiles.m). Needs the Home look.
+// Off until switched on; read at launch.
+#define SGRKeyHomeGlassTiles @"spotifyglass.redesign.home.glassTiles"
 // Parts of Home hidden when set (HomeSections.x): the shortcuts grid and the DJ.
 #define SGRKeyHomeHideShortcuts @"spotifyglass.redesign.home.hide.shortcuts"
 #define SGRKeyHomeHideDJ @"spotifyglass.redesign.home.hide.dj"
@@ -69,6 +89,10 @@ BOOL SGRHomeFollowingFeed(UIView *view);
 #define SGRKeyHomeShelfHidePrefix @"spotifyglass.redesign.home.hide.shelf."
 // The shelves seen lately: identity -> the date it was last on Home (HomeShelves.m).
 #define SGRKeyHomeShelvesSeen @"spotifyglass.redesign.home.shelvesSeen"
+
+// HomeMovingCovers.m: a shelf card was laid out, or came on screen (`entered`), and an album's cover on it may move while
+// the page rests (Kit/SGRRestingCovers.h).
+void SGRHomeNoteMovingCard(UIView *card, BOOL entered);
 
 @class SGModRow;
 SGModRow *SGRHomeTopPicksRow(void);
@@ -103,7 +127,8 @@ void SGRHomeStyleTile(UIView *tile);
 // tile's surface and rim otherwise.
 void SGRHomeUnstyleTile(UIView *button);
 // A tile's corner radius: 14, measured off the reference's 48pt pills (41px at 3px/pt), continuous.
-extern const CGFloat SGRHomeTileRadius;
+extern CGFloat SGRHomeTileRadius;   // a look with square tiles takes it to 0 at launch (Theme/LookPages.x)
+extern CGFloat SGRHomeCardRadius;   // Top picks' cards', the same way
 
 // The surface color a cover gives a tile or a card (Kit/SGRPalette.h, +tintForImage:), kept by the image while it
 // lives: from the cache at once, else worked out off the main thread. nil when the image has no bitmap to read.
@@ -113,6 +138,7 @@ void SGRHomeTintForCover(UIImage *image, void (^completion)(UIColor *color));
 // Styles a shelf card (id=Components.UI.HomeCard) drawn large by Top picks (HomeTopPicks.x): a footer in the
 // cover's color under the cover. NO, and the card left as Spotify's, for one at Spotify's own size.
 BOOL SGRHomeStyleLargeCard(UIView *card);
+UIImageView *SGRHomeLargeCardCover(UIView *card);   // what it draws the cover with; nil for a card at Spotify's own size
 
 // Whether `view` is in the shelf Top picks draws large (HomeTopPicks.x), whose heading goes unless Show Top picks
 // heading is on (HomeHeadings.x).

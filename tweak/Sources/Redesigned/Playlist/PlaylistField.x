@@ -9,7 +9,7 @@
 //
 // So the field is the page's bottom-most view, the size of the view and bleeding past it, with no backdrop
 // of its own: the sharp cover at the top of the header is the picture, and PlaylistHeader.x fades it into
-// exactly this field's color. What Spotify paints over the field -- the page, the list and every row, all
+// exactly this field's color. Liked Songs has no cover of Spotify's and is given one (PlaylistLiked.x). What Spotify paints over the field -- the page, the list and every row, all
 // of them the base surface -- is kept clear by the Kit's repaint hook while sgr_playlistRoot is this page.
 //
 // The color is the main color of the cover the header shows (PlaylistHeader.x hands it over), not its
@@ -29,7 +29,7 @@ static char kFieldKey;
 
 #pragma mark - the page's field
 
-static SGRArtworkField *fieldOn(UIView *view) {
+SGRArtworkField *SGRPlaylistFieldOn(UIView *view) {
     for (UIView *v = view; v; v = v.superview) {
         SGRArtworkField *field = objc_getAssociatedObject(v, &kFieldKey);
         if (field) return field;
@@ -38,16 +38,16 @@ static SGRArtworkField *fieldOn(UIView *view) {
 }
 
 UIColor *SGRPlaylistFieldColor(UIView *view) {
-    SGRArtworkField *field = fieldOn(view);
+    SGRArtworkField *field = SGRPlaylistFieldOn(view);
     return field.fieldColor ?: SGRNeutralField();
 }
 
 void SGRPlaylistSetArtwork(UIView *view, UIImage *image) {
-    if (image) [fieldOn(view) setArtwork:image identity:nil animated:YES];
+    if (image) [SGRPlaylistFieldOn(view) setArtwork:image identity:nil animated:YES];
 }
 
 void SGRPlaylistShowPage(UIView *view) {
-    [fieldOn(view) showPage];
+    [SGRPlaylistFieldOn(view) showPage];
 }
 
 static SGRArtworkField *fieldIn(UIView *page) {
@@ -63,7 +63,7 @@ static SGRArtworkField *fieldIn(UIView *page) {
 
 // The field goes under the page as its bottom-most view and the repaint hook keeps what Spotify paints over it
 // clear. The same for the playlist page and for the page of the songs the user liked by one artist, which is
-// Liked Songs' header kit with no cover: its field stays the neutral one.
+// Liked Songs' header kit and is given the artist's photo.
 static SGRArtworkField *putFieldUnder(UIView *page) {
     sgr_playlistRoot = page;
     SGRArtworkField *field = fieldIn(page);
@@ -107,8 +107,7 @@ static NSInteger compactStateFromModel(UIViewController *vc) {
         if (!model) continue;
         if (![model respondsToSelector:typeSel]) return 0;
         id type = ((id (*)(id, SEL))objc_msgSend)(model, typeSel);
-        if ([type isKindOfClass:NSString.class] &&
-            ([(NSString *)type isEqualToString:@"liked-songs"] || [(NSString *)type isEqualToString:@"your-episodes"])) {
+        if ([type isKindOfClass:NSString.class] && [(NSString *)type isEqualToString:@"your-episodes"]) {
             return 1;
         }
         return 0;
@@ -133,44 +132,11 @@ static NSInteger playlistCompactState(UIViewController *vc, UIView *page, BOOL *
     return -1;
 }
 
-static NSString *playlistSkeletonKey(UIView *view, CGSize size, BOOL compact) {
-    CGFloat safeTop = SGRSkeletonSafeTop(view);
-    BOOL fullBleed = SGRFullBleedCovers();
-    BOOL curationVisible = !compact && SGBelowiOS26();
-    return [NSString stringWithFormat:@"playlist %.0fx%.0f s%.0f c%d fb%d cur%d",
-            size.width, size.height, safeTop, compact, fullBleed, curationVisible];
-}
-
-static void drawPlaylistSkeletonInto(SGRSkeleton *skeleton, UIView *view, BOOL compact) {
-    CGFloat safeTop = SGRSkeletonSafeTop(view);
-    BOOL fullBleed = SGRFullBleedCovers();
-    BOOL curationVisible = !compact && SGBelowiOS26();
-    CGFloat width = skeleton.bounds.size.width;
-    CGFloat headerH = compact ? 0 : round(safeTop + width + 62);
-    CGFloat rowsTop = 0;
-    [skeleton drawHeader:compact ? SGRSkeletonHeaderCompact : SGRSkeletonHeaderMedia
-                 safeTop:safeTop
-            headerHeight:headerH
-               fullBleed:fullBleed
-              artistLogo:NO
-               showsTabs:NO
-               rowsStart:&rowsTop];
-    if (curationVisible) rowsTop += 52;
-    [skeleton addRowsFromY:rowsTop
-                 rowHeight:64
-                 thumbSize:48
-               thumbRadius:SGRRadiusThumb
-             leadingNumber:NO
-                  twoLines:YES];
-}
-
-// -1 = not a playlist page, 0 = media playlist, 1 = compact coverless playlist.
+// -1 = not a playlist page, 0 = media playlist (including Liked Songs and Local Files), 1 = compact coverless playlist.
 static NSInteger playlistKindForURI(NSString *uri) {
     if (!uri.length) return -1;
-    if ([uri isEqualToString:@"spotify:collection:tracks"] ||
-        [uri isEqualToString:@"spotify:collection:your-episodes"]) {
-        return 1;
-    }
+    if ([uri isEqualToString:@"spotify:collection:your-episodes"]) return 1;
+    if ([uri isEqualToString:@"spotify:collection:tracks"] || [uri containsString:@"local-files"]) return 0;
     NSArray<NSString *> *parts = [uri componentsSeparatedByString:@":"];
     if (parts.count == 3 && [parts[0] isEqualToString:@"spotify"] && [parts[1] isEqualToString:@"playlist"] && parts[2].length) {
         return 0;
@@ -181,21 +147,55 @@ static NSInteger playlistKindForURI(NSString *uri) {
     }
     if (parts.count == 4 && [parts[0] isEqualToString:@"spotify"] && [parts[1] isEqualToString:@"collection"] &&
         [parts[2] isEqualToString:@"artist"] && parts[3].length) {
-        return 1;
+        return 0;
     }
     if (parts.count == 4 && [parts[0] isEqualToString:@"spotify"] && [parts[1] isEqualToString:@"user"] &&
         parts[2].length && [parts[3] isEqualToString:@"collection"]) {
-        return 1;
+        return 0;
     }
     return -1;
 }
 
-static void drawPlaylistSkeleton(SGRArtworkField *field, UIView *page, BOOL compact) {
-    if (!field.holding || page.bounds.size.width < 1 || page.bounds.size.height < 1) return;
-    NSString *key = playlistSkeletonKey(page, page.bounds.size, compact);
-    [field drawSkeletonFor:key draw:^(SGRSkeleton *skeleton) {
-        drawPlaylistSkeletonInto(skeleton, page, compact);
-    }];
+static NSString *diagSafePlaylistURI(NSString *uri) {
+    if (!uri.length) return @"(nil)";
+    if ([uri hasPrefix:@"spotify:local:"]) return @"spotify:local:(redacted)";
+    NSArray<NSString *> *parts = [uri componentsSeparatedByString:@":"];
+    if (parts.count >= 3 && [parts[0] isEqualToString:@"spotify"] && [parts[1] isEqualToString:@"user"]) {
+        NSMutableArray<NSString *> *masked = [parts mutableCopy];
+        masked[2] = @"<user>";
+        return [masked componentsJoinedByString:@":"];
+    }
+    return uri;
+}
+
+static NSString *diagColorString(UIColor *color) {
+    if (!color) return @"nil";
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if ([color getRed:&r green:&g blue:&b alpha:&a]) {
+        return [NSString stringWithFormat:@"rgba(%.3f,%.3f,%.3f,%.2f)", r, g, b, a];
+    }
+    CGFloat w = 0;
+    if ([color getWhite:&w alpha:&a]) {
+        return [NSString stringWithFormat:@"white(%.3f,%.2f)", w, a];
+    }
+    return @"non-rgb";
+}
+
+static UIColor *seedColorForPlaylistURI(NSString *uri) {
+    if (!uri.length) return nil;
+    BOOL isLiked = [uri isEqualToString:@"spotify:collection:tracks"];
+    if (!isLiked) {
+        NSArray<NSString *> *parts = [uri componentsSeparatedByString:@":"];
+        isLiked = parts.count == 4 && [parts[0] isEqualToString:@"spotify"] &&
+                  [parts[1] isEqualToString:@"user"] && [parts[3] isEqualToString:@"collection"];
+    }
+    BOOL isLocal = !isLiked && [uri containsString:@"local-files"];
+    UIImage *cover = (isLiked || isLocal) ? (isLiked ? SGRLikedSongsCover() : SGRLocalFilesCover()) : nil;
+    UIColor *color = cover ? SGRPageColorForImage(cover) : nil;
+    SGLog(@"[DIAG:liked-veil] seed uri=%@ isLiked=%d isLocal=%d cover=%d(%.0fx%.0f) color=%@",
+          diagSafePlaylistURI(uri), isLiked, isLocal, cover != nil,
+          cover ? cover.size.width : 0, cover ? cover.size.height : 0, diagColorString(color));
+    return color;
 }
 
 %hook _TtC35ListUXPlatform_FreeTierPlaylistImpl17FTPViewController
@@ -207,11 +207,8 @@ static void drawPlaylistSkeleton(SGRArtworkField *field, UIView *page, BOOL comp
     SGRArtworkField *field = putFieldUnder(page);
     [field holdPage:page list:list];
     BOOL explicitArtless = NO;
-    NSInteger compactState = playlistCompactState((UIViewController *)self, page, &explicitArtless);
+    playlistCompactState((UIViewController *)self, page, &explicitArtless);
     if (explicitArtless) [field showPage];
-    if (compactState >= 0 || !SGRFieldHasSkeleton(field)) {
-        drawPlaylistSkeleton(field, page, compactState == 1);
-    }
 }
 
 // The page the repaint hook keeps clear is the one on screen; another playlist pushed over this one sets
@@ -220,6 +217,10 @@ static void drawPlaylistSkeleton(SGRArtworkField *field, UIView *page, BOOL comp
     %orig;
     UIView *page = ((UIViewController *)self).viewIfLoaded;
     if (page) sgr_playlistRoot = page;
+}
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    if (SGBelowiOS26()) SGRPlaylistFindDidReturn(((UIViewController *)self).viewIfLoaded);
 }
 %end
 
@@ -234,7 +235,6 @@ static void drawPlaylistSkeleton(SGRArtworkField *field, UIView *page, BOOL comp
     SGRArtworkField *field = putFieldUnder(page);
     [field holdPage:page list:table];
     [field showPage];
-    drawPlaylistSkeleton(field, page, YES);
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -252,13 +252,23 @@ static void drawPlaylistSkeleton(SGRArtworkField *field, UIView *page, BOOL comp
 // The class is FTPTouchCancellingCollectionView up to 9.2.2 and FTPPlaylistCollectionView in 9.2.4 (the %ctor).
 %hook SGRPlaylistList
 - (void)layoutSubviews {
+    // On its side 9.1.x adds the notch to margins that already hold the songs in a column (seen on 9.1.90, 2026-12-22).
+    if (SGRAppTurns()) ((UIView *)self).insetsLayoutMarginsFromSafeArea = NO;
     %orig;
     UIScrollView *list = (UIScrollView *)self;
     if (list.backgroundColor && SGIsBaseSurface(list.backgroundColor.CGColor)) list.backgroundColor = UIColor.clearColor;
+    SGRPlaylistLikedScrolled(list);
+    SGRPlaylistSquareScrolled(list);
     for (UIView *sub in list.subviews) {
-        if ([sub isMemberOfClass:UICollectionViewCell.class]) SGRClearCellPaint(sub);
+        if (![sub isMemberOfClass:UICollectionViewCell.class]) continue;
+        SGRClearCellPaint(sub);
+        // A new one gets its label after this pass, and a playlist too short to need a scroll has no next one.
+        static char kSeenKey;
+        if (objc_getAssociatedObject(sub, &kSeenKey)) continue;
+        objc_setAssociatedObject(sub, &kSeenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        dispatch_async(dispatch_get_main_queue(), ^{ SGRClearCellPaint(sub); });
     }
-    [fieldOn(list) attachHeldList:list];
+    [SGRPlaylistFieldOn(list) attachHeldList:list];
 }
 %end
 
@@ -269,8 +279,10 @@ static void drawPlaylistSkeleton(SGRArtworkField *field, UIView *page, BOOL comp
     %orig;
     UIView *list = (UIView *)self;
     if (![list.accessibilityIdentifier isEqualToString:@"CollectionArtistView.tableView"]) return;
+    SGRPlaylistCoverScrolled((UIScrollView *)self, 0);
+    SGRPlaylistArtistListed((UITableView *)self);
     if (list.backgroundColor && SGIsBaseSurface(list.backgroundColor.CGColor)) list.backgroundColor = UIColor.clearColor;
-    if ([list isKindOfClass:UIScrollView.class]) [fieldOn(list) attachHeldList:(UIScrollView *)list];
+    if ([list isKindOfClass:UIScrollView.class]) [SGRPlaylistFieldOn(list) attachHeldList:(UIScrollView *)list];
 }
 %end
 
@@ -292,19 +304,15 @@ static void drawPlaylistSkeleton(SGRArtworkField *field, UIView *page, BOOL comp
         @"ios-feature-freetierplaylist.pin_curation_actions": @NO,
     });
     if (!SGRedesignedUI()) return;
-    NSString *list = NSClassFromString(@"_TtC35ListUXPlatform_FreeTierPlaylistImpl25FTPPlaylistCollectionView")
+    NSString *list = SGFindClass(@"_TtC35ListUXPlatform_FreeTierPlaylistImpl25FTPPlaylistCollectionView")
         ? @"_TtC35ListUXPlatform_FreeTierPlaylistImpl25FTPPlaylistCollectionView"
         : @"_TtC35ListUXPlatform_FreeTierPlaylistImpl32FTPTouchCancellingCollectionView";
     %init(SGRPlaylistList = NSClassFromString(list));
     SGRRegisterPushSkeleton(^BOOL(UIViewController *page, NSString *uri, CGRect fallbackBounds) {
-        NSInteger kind = playlistKindForURI(uri);
-        if (kind < 0) return NO;
+        if (playlistKindForURI(uri) < 0) return NO;
         UIView *hostView = page.view;
         if (!hostView) return NO;
-        BOOL compact = (kind == 1);
-        SGRFieldMountHostSkeleton(hostView, fallbackBounds,
-                                  ^NSString *(UIView *host, CGSize size) { return playlistSkeletonKey(host, size, compact); },
-                                  ^(SGRSkeleton *skeleton, UIView *host) { drawPlaylistSkeletonInto(skeleton, host, compact); });
+        SGRFieldMountHostVeil(hostView, uri, fallbackBounds, seedColorForPlaylistURI(uri));
         return YES;
     });
     SGRequireClasses(@[

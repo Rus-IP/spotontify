@@ -12,6 +12,21 @@
 #import <objc/message.h>
 
 static const CFTimeInterval kRecentNavAge = 0.45;
+static BOOL sg_diagTapHasCover;
+static CGSize sg_diagTapCoverSize;
+static CFTimeInterval sg_diagTapAt;
+
+static NSString *diagSafeURI(NSString *uri) {
+    if (!uri.length) return @"(nil)";
+    if ([uri hasPrefix:@"spotify:local:"]) return @"spotify:local:(redacted)";
+    NSArray<NSString *> *parts = [uri componentsSeparatedByString:@":"];
+    if (parts.count >= 3 && [parts[0] isEqualToString:@"spotify"] && [parts[1] isEqualToString:@"user"]) {
+        NSMutableArray<NSString *> *masked = [parts mutableCopy];
+        masked[2] = @"<user>";
+        return [masked componentsJoinedByString:@":"];
+    }
+    return uri;
+}
 
 static NSString *uriFromController(UIViewController *vc, int depth) {
     if (!vc || depth > 4) return nil;
@@ -36,6 +51,59 @@ static NSString *stripQueryAndFragment(NSString *uri) {
     return cut.location == NSNotFound ? uri : [uri substringToIndex:cut.location];
 }
 
+static UIImage *coverFromTouchView(UIView *view) {
+    UIImage *best = nil;
+    CGFloat bestArea = 0;
+    UIView *ancestor = view;
+    for (int depth = 0; ancestor && depth < 6; depth++, ancestor = ancestor.superview) {
+        if ([ancestor isKindOfClass:UIWindow.class] || [ancestor isKindOfClass:UICollectionView.class] || [ancestor isKindOfClass:UITableView.class]) break;
+        __block UIImage *found = nil;
+        __block CGFloat foundArea = 0;
+        SGForEachView(ancestor, ^(UIView *v) {
+            if (![v isKindOfClass:UIImageView.class]) return;
+            UIImageView *iv = (UIImageView *)v;
+            UIImage *img = iv.image;
+            if (!img || !img.CGImage || iv.hidden || iv.alpha < 0.1) return;
+            CGSize sz = iv.bounds.size;
+            if (sz.width < 36 || sz.height < 36) return;
+            CGFloat aspect = sz.width / sz.height;
+            if (aspect < 0.7 || aspect > 1.4) return;
+            CGFloat area = sz.width * sz.height;
+            if (area > foundArea) {
+                foundArea = area;
+                found = img;
+            }
+        });
+        if (found && foundArea > bestArea) {
+            best = found;
+            bestArea = foundArea;
+            break;
+        }
+        if ([ancestor isKindOfClass:UICollectionViewCell.class] ||
+            [ancestor isKindOfClass:UITableViewCell.class] ||
+            [ancestor isKindOfClass:UIControl.class]) break;
+    }
+    return best;
+}
+
+%hook UIWindow
+- (void)sendEvent:(UIEvent *)event {
+    if (event.type == UIEventTypeTouches) {
+        for (UITouch *touch in event.allTouches) {
+            if (touch.phase == UITouchPhaseEnded && touch.tapCount > 0 && touch.view) {
+                UIImage *cover = coverFromTouchView(touch.view);
+                sg_diagTapHasCover = (cover != nil);
+                sg_diagTapCoverSize = cover ? cover.size : CGSizeZero;
+                sg_diagTapAt = CACurrentMediaTime();
+                SGRFieldRecordTappedCover(cover);
+                break;
+            }
+        }
+    }
+    %orig;
+}
+%end
+
 %hook SPNavigationController
 - (void)pushViewController:(UIViewController *)page animated:(BOOL)animated {
     %orig;
@@ -43,12 +111,21 @@ static NSString *stripQueryAndFragment(NSString *uri) {
     UIView *loaded = page.viewIfLoaded;
     if (loaded && SGRFieldExistsInSubtree(loaded)) return;
     NSString *uri = uriFromController(page, 0);
-    if (!uri.length && [NSStringFromClass(page.class) containsString:@"MusicAppPageHostingViewController"]) {
-        uri = SGConsumeRecentNavigatedURI(kRecentNavAge);
+    BOOL fromController = (uri.length > 0);
+    BOOL isHosting = NO;
+    if (!uri.length) {
+        isHosting = [NSStringFromClass(page.class) containsString:@"MusicAppPageHostingViewController"];
+        if (isHosting) uri = SGConsumeRecentNavigatedURI(kRecentNavAge);
     }
     NSString *clean = stripQueryAndFragment(uri);
+    BOOL ran = clean.length ? SGRFieldRunPushSkeleton(page, clean, ((UINavigationController *)self).view.bounds) : NO;
+    if (clean.length || isHosting) {
+        CFTimeInterval tapAge = sg_diagTapAt > 0 ? (CACurrentMediaTime() - sg_diagTapAt) : -1;
+        SGLog(@"[DIAG:liked-veil] push uri=%@ src=%@ ran=%d tapCover=%d(%.0fx%.0f age=%.3fs)",
+              diagSafeURI(clean), fromController ? @"vc" : (clean.length ? @"recent" : @"none"),
+              ran, sg_diagTapHasCover, sg_diagTapCoverSize.width, sg_diagTapCoverSize.height, tapAge);
+    }
     if (!clean.length) return;
-    SGRFieldRunPushSkeleton(page, clean, ((UINavigationController *)self).view.bounds);
 }
 %end
 
